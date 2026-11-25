@@ -4,5 +4,5 @@ zuzu_add_program(gui
     app_memory.c
     app_netdiag.c
     app_term.c
-    main.c
-    shell.c)
+    desktop.c
+    main.c)
