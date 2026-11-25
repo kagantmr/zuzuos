@@ -4,4 +4,5 @@ zuzu_add_program(wm
     compose.c
     input.c
     main.c
-    server.c)
+    server.c
+    splash.c)
