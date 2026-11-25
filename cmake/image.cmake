@@ -6,7 +6,7 @@
 #   boot.serial.manifest   optional: UART shell, no display stack; smoke boots it
 #   sd.manifest            programs on the SD card, in /bin
 #   services.manifest      optional: services rootsvc starts from the SD card, in /sbin
-#   rc.boot                optional: zzsh script the boot manifest runs, on the SD card
+#   startup                optional: zzsh script the boot manifest runs, on the SD card
 # ZUZUOS_{BOOT,SD,SVC}_MANIFEST replace the board's (SVC NONE drops it).
 
 set(ZUZUOS_IMAGE_DIR ${CMAKE_BINARY_DIR})
@@ -137,8 +137,8 @@ endif()
 add_custom_target(initrd ALL DEPENDS ${_initrds})
 
 # ---- SD card -------------------------------------------------------------------------
-# /bin and /sbin programs, /etc/services.manifest, the board's rc.boot script as
-# /etc/rc.boot, sdroot/, and the zlibc sysroot (include/, lib/crt0.o, lib/lib*.a)
+# /bin and /sbin programs, /system/services.manifest, the board's startup script as
+# /system/startup, sdroot/, and the zlibc sysroot (include/, lib/crt0.o, lib/lib*.a)
 # for the on-device compiler.
 set(ZUZUOS_SD_IMG ${ZUZUOS_IMAGE_DIR}/sd.img)
 set(ZUZUOS_SD_SIZE_MB 64 CACHE STRING "SD image size in MiB")
@@ -157,8 +157,8 @@ foreach(_p IN LISTS ZUZUOS_SD_PROGS ZUZUOS_SVC_PROGS)
 endforeach()
 file(GLOB_RECURSE _sdroot CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/sdroot/*)
 set(_boot_rc "")
-if(EXISTS ${_bd}/rc.boot)
-  set(_boot_rc ${_bd}/rc.boot)
+if(EXISTS ${_bd}/startup)
+  set(_boot_rc ${_bd}/startup)
 endif()
 
 file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/sdstage-vars.cmake CONTENT
