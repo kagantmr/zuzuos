@@ -41,7 +41,7 @@ include(cmake/sysroot.cmake)
 include(cmake/ZuzuProgram.cmake)
 
 add_subdirectory(lib)
-foreach(_group drivers services shell utils apps tests)
+foreach(_group drivers services shell gui utils apps tests)
   file(GLOB _dirs LIST_DIRECTORIES true ${CMAKE_SOURCE_DIR}/${_group}/*)
   foreach(_d IN LISTS _dirs)
     if(EXISTS ${_d}/CMakeLists.txt)
