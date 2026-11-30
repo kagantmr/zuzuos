@@ -14,6 +14,7 @@ zuzu_add_program(netd
     main.c
     net/icmp.c
     net/ip.c
+    net/route.c
     transport/port.c
     transport/session.c
     transport/socket.c
