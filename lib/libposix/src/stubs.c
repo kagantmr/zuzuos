@@ -504,3 +504,25 @@ int _link(const char *existing, const char *newpath)
     errno = ENOSYS;
     return -1;
 }
+
+int mkdir(const char *path, mode_t mode)
+{
+    (void)path;
+    (void)mode;
+    errno = ENOSYS;
+    return -1;
+}
+
+int rmdir(const char *path)
+{
+    (void)path;
+    errno = ENOSYS;
+    return -1;
+}
+
+int dup(int fd)
+{
+    (void)fd;
+    errno = ENOSYS;
+    return -1;
+}

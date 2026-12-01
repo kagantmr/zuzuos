@@ -2,12 +2,14 @@
 #
 #   zuzu_add_library(<name> SOURCES <src>... [INCLUDE <dir>...] [DEPS <lib>...]
 #                    [LIBC zlibc|newlib] [NEWLIB_EXCLUDE <src>...] [NOINSTALL])
-#   zuzu_add_program(<name> SOURCES <src>... [LIBC zlibc|newlib] [LIBS zuzu::<lib>...])
+#   zuzu_add_program(<name> SOURCES <src>... [LIBC zlibc|newlib] [LIBS zuzu::<lib>...]
+#                    [LINK <item>...])
 #
 # A library builds once per libc (or only for LIBC), as zuzu::<name> for zlibc and
 # zuzu::newlib::<name> for newlib, each compiled against that libc's headers. DEPS
 # names the libraries it calls into. A program sees the ABI headers, its libc,
 # libzuzu, and the headers of the libraries in LIBS and their DEPS, nothing else.
+# LINK items (archives, linker flags) come right after the program's objects.
 #
 # zlibc programs link -nostdlib: crt0, their objects, then their libraries with libc
 # and libzuzu in one group, then libgcc. newlib programs link all of libposix (its
@@ -147,7 +149,7 @@ function(zuzu_add_library name)
 endfunction()
 
 function(zuzu_add_program name)
-  cmake_parse_arguments(PARSE_ARGV 1 A "" "LIBC" "SOURCES;LIBS")
+  cmake_parse_arguments(PARSE_ARGV 1 A "" "LIBC" "SOURCES;LIBS;LINK")
   set(_libc ${A_LIBC})
   if(NOT _libc)
     set(_libc zlibc)
@@ -188,7 +190,7 @@ function(zuzu_add_program name)
       set(ZUZUOS_LIBGCC ${_libgcc} CACHE INTERNAL "")
     endif()
     target_link_options(${name} PRIVATE -nostdlib -T ${ZUZUOS_USER_LD})
-    target_link_libraries(${name} PRIVATE zuzu::crt0
+    target_link_libraries(${name} PRIVATE zuzu::crt0 ${A_LINK}
       -Wl,--start-group ${_group} -Wl,--end-group ${ZUZUOS_LIBGCC})
   else()
     _zuzu_closure(_rt newlib ${_closure} posix)
@@ -200,7 +202,7 @@ function(zuzu_add_program name)
     endforeach()
     target_link_options(${name} PRIVATE -nostartfiles -T ${ZUZUOS_USER_LD}
       ${ZUZU_USER_ISA} ${ZUZU_CPUFLAGS} ${ZUZU_USER_FP})
-    target_link_libraries(${name} PRIVATE zuzu::newlib::crt0
+    target_link_libraries(${name} PRIVATE zuzu::newlib::crt0 ${A_LINK}
       -Wl,--whole-archive $<LINK_ONLY:zuzu::newlib::posix> -Wl,--no-whole-archive
       -Wl,--start-group ${_group} -lc -Wl,--end-group)
   endif()

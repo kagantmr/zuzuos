@@ -1,6 +1,6 @@
 # cmake/sdstage.cmake - cmake -P script: stage the SD card's files. -DVARS=<file>
 # names the generated file that sets STAGE, ZXF_DIR, SD_PROGS, SVC_PROGS,
-# SVC_MANIFEST, BOOT_RC, SDROOT, INCLUDE_DIRS, ARCHIVES and CRT0.
+# SVC_MANIFEST, BOOT_RC, SDROOT, SD_COPY, INCLUDE_DIRS, ARCHIVES and CRT0.
 
 include(${VARS})
 file(REMOVE_RECURSE ${STAGE})
@@ -25,6 +25,13 @@ if(BOOT_RC)
   file(MAKE_DIRECTORY ${STAGE}/system)
   file(COPY_FILE ${BOOT_RC} ${STAGE}/system/startup)
 endif()
+foreach(_c IN LISTS SD_COPY)
+  string(REPLACE "=" ";" _c "${_c}")
+  list(GET _c 0 _dst)
+  list(GET _c 1 _src)
+  file(MAKE_DIRECTORY ${STAGE}/${_dst})
+  file(COPY ${_src}/ DESTINATION ${STAGE}/${_dst})
+endforeach()
 foreach(_d IN LISTS INCLUDE_DIRS)
   file(COPY ${_d}/ DESTINATION ${STAGE}/include)
 endforeach()

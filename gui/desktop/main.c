@@ -31,6 +31,7 @@ typedef struct {
 
 static const Program k_programs[] = {
     {"Files", LV_SYMBOL_DIRECTORY, 0xf2c94c, "/bin/files"},
+    {"Web", LV_SYMBOL_GPS, 0x6ec6f0, "/bin/netsurf"},
     {"Terminal", LV_SYMBOL_KEYBOARD, 0xd8d8d8, "/bin/term"},
     {"Network", LV_SYMBOL_WIFI, 0x6ec6f0, "/bin/netdiag"},
     {"Memory", LV_SYMBOL_SD_CARD, 0x9ccc65, "/bin/memory"},

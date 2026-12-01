@@ -1,0 +1,86 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 1fcc3f9..9fa8c8f 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -54,7 +54,12 @@
+ #include "content/fetchers.h"
+ #include "content/fetchers/resource.h"
+ #include "content/fetchers/about/about.h"
++#ifdef WITH_CURL
+ #include "content/fetchers/curl.h"
++#endif
++#ifdef __zuzu__
++nserror fetch_zuzu_http_register(void);
++#endif
+ #include "content/fetchers/data.h"
+ #include "content/fetchers/file/file.h"
+ #include "javascript/fetcher.h"
+@@ -293,6 +298,13 @@ nserror fetcher_init(void)
+ 	}
+ #endif
+ 
++#ifdef __zuzu__
++	ret = fetch_zuzu_http_register();
++	if (ret != NSERROR_OK) {
++		return ret;
++	}
++#endif
++
+ 	ret = fetch_data_register();
+ 	if (ret != NSERROR_OK) {
+ 		return ret;
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 934ba05..ebf498d 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -485,6 +485,9 @@ process_cmdline(int argc, char** argv)
+ 	NSLOG(netsurf, INFO, "argc %d, argv %p", argc, argv);
+ 
+ 	nsfb_enumerate_surface_types(framebuffer_pick_default_fename, NULL);
++#ifdef __zuzu__
++	fename = "zuzu";
++#endif
+ 
+ 	febpp = 32;
+ 
+diff --git a/utils/config.h b/utils/config.h
+index f54326d..ba8fca2 100644
+--- a/utils/config.h
++++ b/utils/config.h
+@@ -199,4 +199,20 @@ char *realpath(const char *path, char *resolved_path);
+ 	#define NO_IPV6
+ #endif
+ 
++#if defined(__zuzu__)
++#undef HAVE_INETATON
++#undef HAVE_INETPTON
++#undef HAVE_UTSNAME
++#undef HAVE_REALPATH
++#undef HAVE_MMAP
++#undef HAVE_SCANDIR
++#undef HAVE_DIRFD
++#undef HAVE_UNLINKAT
++#undef HAVE_FSTATAT
++#undef HAVE_REGEX
++#undef HAVE_SIGPIPE
++#undef WITH_MMAP
++#define NO_IPV6
++#endif
++
+ #endif
+diff --git a/utils/utils.c b/utils/utils.c
+index c647185..07b7eae 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -457,7 +457,11 @@ char *strchrnul (const char *s, int c_in)
+ #include "utils/utsname.h"
+ 
+ int uname(struct utsname *buf) {
++#if defined(__zuzu__)
++	strcpy(buf->sysname,"zuzuOS");
++#else
+ 	strcpy(buf->sysname,"windows");
++#endif
+ 	strcpy(buf->nodename,"nodename");
+ 	strcpy(buf->release,"release");
+ 	strcpy(buf->version,"version");
