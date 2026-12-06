@@ -43,6 +43,52 @@ uint16_t InetChecksum(uint8_t *data, size_t len)
     return InetCsumFold(InetCsumPartial(data, len, 0));
 }
 
+static inline bool Ipv4IsMulticast(Ipv4Addr ip) { return (ntohl(ip) >> 28) == 0xE; }
+
+static bool IsSubnetBroadcast(Ipv4Addr ip)
+{
+    for (int i = 0; i < NETIF_MAX; i++) {
+        const NetInterface *n = &netifs[i];
+        if (NetifAttached(n) && n->ip && ip == NetifBroadcast(n))
+            return true;
+    }
+    return false;
+}
+
+static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
+{
+    const IpHeader *hdr = (const IpHeader *)pkt;
+    Ipv4Addr dst = hdr->dst_ip;
+    Ipv4Addr src = hdr->src_ip;
+    uint8_t hdr_len = (hdr->version_ihl & 0x0F) * 4;
+
+    if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
+        return;
+    if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
+        IsSubnetBroadcast(dst))
+        return;
+    if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
+        NetifByIp(src))
+        return;
+    if (hdr->ttl <= 1)
+        return;
+    if (len > NIC_MTU)
+        return;
+
+    TxFrame f;
+    if (TxFrameRoute(&f, dst, sizeof(EthHdr)) != ZUZU_OK)
+        return;
+    uint8_t *out = TxFrameAppend(&f, len);
+    if (!out)
+        return;
+    memcpy(out, pkt, len);
+    IpHeader *h = (IpHeader *)out;
+    h->ttl--;
+    h->header_checksum = 0;
+    h->header_checksum = htons(InetChecksum(out, hdr_len));
+    ArpSendFrame(f.next_hop, ETH_TYPE_IP, &f);
+}
+
 void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac)
 {
     if (len < 20) {
@@ -61,7 +107,11 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
     uint16_t cs = InetChecksum(data, hdr_len);
     bool local = nif == &netif_lo || hdr->dst_ip == BROADCAST_IP ||
                  hdr->dst_ip == NetifBroadcast(nif) || NetifByIp(hdr->dst_ip) != NULL;
-    if (cs || !local) {
+    if (cs) {
+        return;
+    }
+    if (!local) {
+        IpForward(nif, data, ntohs(hdr->total_length));
         return;
     }
 
