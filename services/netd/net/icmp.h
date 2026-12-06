@@ -30,6 +30,7 @@ void IcmpSendError(uint8_t type, uint8_t code, uint16_t mtu, const uint8_t *orig
 #define ICMP_DEST_UNREACH_FRAG 4
 
 #define ICMP_TIME_EXCEEDED 11
+#define ICMP_TIME_EXCEEDED_REASM 1
 
 _Static_assert(sizeof(IcmpHdr) == 8, "ICMP header is not sized correctly");
 

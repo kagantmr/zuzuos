@@ -6,6 +6,7 @@
 #include "../net/route.h"
 #include <convert.h>
 #include "../common/netif.h"
+#include <malloc.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -132,11 +133,35 @@ static int UdpFinish(TxFrame *f, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_
     return IpSend(f, src_ip, dst_ip, IP_PROTO_UDP);
 }
 
+/** @brief Builds a datagram too big for one frame in memory and sends it through IpTx's fragmenting path. */
+static int UdpSendLarge(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
+                        const uint8_t *payload, uint16_t payload_len)
+{
+    if (payload_len > UDP_MAX_DGRAM)
+        return ERR_OVERFLOW;
+    uint16_t seg_len = (uint16_t)(sizeof(UdpHeader) + payload_len);
+    uint8_t *seg = malloc(seg_len);
+    if (!seg)
+        return ERR_NOMEM;
+    UdpHeader *hdr = (UdpHeader *)seg;
+    hdr->src_port = htons(src_port);
+    hdr->dst_port = htons(dst_port);
+    hdr->length = htons(seg_len);
+    hdr->checksum = 0;
+    memcpy(seg + sizeof(UdpHeader), payload, payload_len);
+    Ipv4Addr src_ip = NetifSource(NetifRoute(dst_ip), dst_ip);
+    uint16_t cs = htons(UdpChecksum(src_ip, dst_ip, seg, seg_len));
+    hdr->checksum = cs ? cs : 0xFFFF;
+    int rc = IpTx(seg, seg_len, src_ip, dst_ip, IP_PROTO_UDP);
+    free(seg);
+    return rc;
+}
+
 int UdpSend(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port, const uint8_t *payload,
             uint16_t payload_len)
 {
     if (payload_len > UDP_MAX_PAYLOAD)
-        return ERR_OVERFLOW;
+        return UdpSendLarge(dst_ip, src_port, dst_port, payload, payload_len);
     TxFrame f;
     int rc = TxFrameRoute(&f, dst_ip, sizeof(EthHdr) + sizeof(IpHeader) + sizeof(UdpHeader));
     if (rc != ZUZU_OK)

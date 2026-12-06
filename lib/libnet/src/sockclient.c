@@ -246,7 +246,7 @@ Err SockSendTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t l
     SockConn *s = Conn(sock);
     if (!s)
         return ERR_BADARG;
-    if (len > SOCK_DGRAM_MAX)
+    if (len > SOCK_DGRAM_LIMIT)
         return ERR_OVERFLOW;
     if (s->shm->state == SOCK_STATE_CLOSED)
         return ERR_NOTCONN;
@@ -282,7 +282,7 @@ int SockRecvFrom(int sock, void *buf, uint16_t cap, uint32_t *ip, uint16_t *port
             SockDgramHdr h;
             ShmRingReadAt(ring, SOCK_RING_SIZE, s->rx_tail, &h, sizeof(h));
             uint32_t rec = (sizeof(h) + h.len + 3u) & ~3u;
-            if (h.len > SOCK_DGRAM_MAX || rec > avail) {
+            if (h.len > SOCK_DGRAM_LIMIT || rec > avail) {
                 s->rx_tail = head;
                 ShmRingPublishTail(&s->shm->rx, head);
                 return ERR_MALFORMED;

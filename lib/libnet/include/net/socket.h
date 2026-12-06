@@ -178,8 +178,11 @@ typedef struct {
     uint32_t b;       /**< Second argument: backlog (listen) or port (connect). */
 } SockRequest;
 
-/** @brief Largest UDP payload: a 1500-byte MTU minus IP and UDP headers. */
+/** @brief Largest UDP payload that fits one 1500-byte frame: the MTU minus IP and UDP headers. */
 #define SOCK_DGRAM_MAX 1472u
+
+/** @brief Largest UDP payload a datagram may carry; netd fragments anything over SOCK_DGRAM_MAX. */
+#define SOCK_DGRAM_LIMIT 65507u
 
 /**
  * @brief Picks the netd instance this app attaches to; call before the first SockOpen().
@@ -215,10 +218,10 @@ Err SockBind(int sock, uint16_t port);
  * @param[in] ip   Destination address.
  * @param[in] port Destination port.
  * @param[in] buf  Payload.
- * @param[in] len  Payload length, at most SOCK_DGRAM_MAX.
+ * @param[in] len  Payload length, at most SOCK_DGRAM_LIMIT.
  * @return ZUZU_OK, or an error code.
  * @retval ERR_BADARG   @p sock is not an open socket.
- * @retval ERR_OVERFLOW @p len is larger than SOCK_DGRAM_MAX.
+ * @retval ERR_OVERFLOW @p len is larger than SOCK_DGRAM_LIMIT.
  * @retval ERR_NOTCONN  The socket is closed.
  * @retval ERR_BUFFULL  The tx ring has no room; try again later.
  */

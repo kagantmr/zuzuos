@@ -23,7 +23,7 @@ typedef struct __attribute__((packed)) {
 } ArpPacket;
 
 #define ARP_MAX_ENTRIES 64 /* bound the table itself (this is also fix #6) */
-#define ARP_MAX_QUEUE 3    /* pending packets per unresolved IP */
+#define ARP_MAX_QUEUE 8    /* pending packets per unresolved IP */
 #define ARP_MAX_PROBES 2
 #define ARP_PROBE_MS 500
 #define ARP_REACHABLE_MS 60000

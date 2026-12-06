@@ -16,6 +16,8 @@ _Static_assert(sizeof(UdpHeader) == 8, "UdpHdr size");
 
 #define UDP_MAX_TABLE 64
 #define UDP_MAX_PAYLOAD (NIC_MTU - 20 - 8) // 1472
+/** @brief Largest UDP payload with fragmentation: 65535 minus the IP and UDP headers. */
+#define UDP_MAX_DGRAM 65507u
 
 typedef void (*UdpCallback)(Ipv4Addr src_ip, NetPort src_port, NetPort dst_port,
                             const uint8_t *data, uint16_t len);
