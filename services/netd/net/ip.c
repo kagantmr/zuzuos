@@ -1,12 +1,12 @@
-#include "ip.h"
+#include "../common/netif.h"
 #include "../link/arp.h"
 #include "../link/eth.h"
 #include "../transport/tcp.h"
 #include "../transport/udp.h"
 #include "icmp.h"
-#include <convert.h>
-#include "../common/netif.h"
+#include "ip.h"
 #include "route.h"
+#include <convert.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,8 +43,6 @@ uint16_t InetChecksum(uint8_t *data, size_t len)
     return InetCsumFold(InetCsumPartial(data, len, 0));
 }
 
-static inline bool Ipv4IsMulticast(Ipv4Addr ip) { return (ntohl(ip) >> 28) == 0xE; }
-
 static bool IsSubnetBroadcast(Ipv4Addr ip)
 {
     for (int i = 0; i < NETIF_MAX; i++) {
@@ -70,14 +68,25 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
     if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
         NetifByIp(src))
         return;
-    if (hdr->ttl <= 1)
+    if (hdr->ttl <= 1) {
+        IcmpSendError(ICMP_TIME_EXCEEDED, 0, 0, pkt, len);
         return;
-    if (len > NIC_MTU)
+    }
+    if (len > NIC_MTU) {
+        if (ntohs(hdr->flags_fragment_offset) & IP_FLAG_DF) {
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_FRAG, NIC_MTU, pkt, len);
+        }
         return;
+    }
 
     TxFrame f;
-    if (TxFrameRoute(&f, dst, sizeof(EthHdr)) != ZUZU_OK)
+    Err rc = TxFrameRoute(&f, dst, sizeof(EthHdr));
+    if (rc != ZUZU_OK) {
+        if (rc == ERR_NOENT) {
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
+        }
         return;
+    }
     uint8_t *out = TxFrameAppend(&f, len);
     if (!out)
         return;
@@ -132,7 +141,8 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
         IcmpRx(payload, payload_len, hdr->src_ip);
         break;
     case IP_PROTO_UDP:
-        UdpRecv(payload, payload_len, hdr->src_ip, hdr->dst_ip);
+        if (!UdpRecv(payload, payload_len, hdr->src_ip, hdr->dst_ip) && NetifByIp(hdr->dst_ip))
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_PORT, 0, data, len);
         break;
     case IP_PROTO_TCP:
         TcpRx(hdr->src_ip, hdr->dst_ip, payload, payload_len);

@@ -73,21 +73,21 @@ void UdpUnbind(NetPort port) {
     }
 }
 
-void UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
+bool UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
 {
     if (len < 8) {
-        return;
+        return true;
     }
     UdpHeader *hdr = (UdpHeader *)data;
     uint16_t ulen = ntohs(hdr->length);
     if (ulen < 8 || len < ulen) {
-        return;
+        return true;
     }
     if (hdr->checksum != 0) {
         /* A zero checksum means the sender opted out (legal in IPv4); otherwise
            verify it over the pseudo-header + segment and drop on mismatch. */
         if (UdpChecksum(src_ip, dst_ip, (const uint8_t *)data, ulen) != 0) {
-            return;
+            return true;
         }
     }
     // demux
@@ -96,9 +96,10 @@ void UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
         if (udp_table[i].port == dport && udp_table[i].handler) {
             udp_table[i].handler(src_ip, ntohs(hdr->src_port), dport, (uint8_t *)data + 8,
                                  ulen - 8);
-            break;
+            return true;
         }
     }
+    return false;
 }
 
 /** @brief Copies the payload into @p f, prepends the UDP header and hands it to IpSend. */

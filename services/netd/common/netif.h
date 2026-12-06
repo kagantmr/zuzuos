@@ -19,12 +19,13 @@
 #define NETIF_NAME_MAX 8
 
 /** @brief Shared memory and doorbell from the driver handshake. */
-typedef struct {    
+typedef struct {
     NicRing *tx_ring;     /**< Frames netd produces for the driver. */
     NicRing *rx_ring;     /**< Frames the driver produces for netd. */
     NicStatsBlock *stats; /**< Driver counters and link state, inside the rx ring's MemObject. */
-    NicCntlBlock *cntl;   /**< RX filter netd publishes to the driver, inside the rx ring's MemObject. */
-    Handle doorbell;      /**< Driver's event: netd signals NIC_DOORBELL_* bits on it. */
+    NicCntlBlock
+        *cntl;       /**< RX filter netd publishes to the driver, inside the rx ring's MemObject. */
+    Handle doorbell; /**< Driver's event: netd signals NIC_DOORBELL_* bits on it. */
 } NetifDriver;
 
 /** @brief One network interface. */
@@ -76,7 +77,11 @@ static inline Ipv4Addr NetifSource(const NetInterface *n, Ipv4Addr dst)
     return n == &netif_lo ? dst : n->ip;
 }
 
-/** @brief Interface to send to @p dst on: lo for local addresses, else the one the route table picks. */
+/** @brief Whether @p ip is in 224.0.0.0/4. */
+static inline bool Ipv4IsMulticast(Ipv4Addr ip) { return (ntohl(ip) >> 28) == 0xE; }
+
+/** @brief Interface to send to @p dst on: lo for local addresses, else the one the route table
+ * picks. */
 NetInterface *NetifRoute(Ipv4Addr dst);
 
 /** @brief The attached interface that owns address @p ip, or NULL. */
