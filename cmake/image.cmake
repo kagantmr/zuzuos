@@ -191,7 +191,10 @@ add_custom_target(sdimg DEPENDS ${ZUZUOS_SD_IMG})
 # fetched into firmware/ by the rpi4-firmware target.
 if(ZUZU_BOOT_FILES)
   set(ZUZUOS_BOOTFS ${ZUZUOS_IMAGE_DIR}/bootfs)
-  set(_fw ${CMAKE_SOURCE_DIR}/firmware)
+  set(_fw ${ZUZUOS_FIRMWARE_DIR})
+  if(NOT _fw)
+    set(_fw ${CMAKE_SOURCE_DIR}/firmware)
+  endif()
   add_custom_target(bootfs
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${ZUZUOS_BOOTFS}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${ZUZUOS_BOOTFS}

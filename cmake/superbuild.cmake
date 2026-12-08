@@ -9,13 +9,21 @@
 # that bundles newlib; ZUZU_KERNEL_CROSS, when set, replaces the kernel's
 # default toolchain prefix.
 #
+# Another project can build on zuzuOS by including this file from its own
+# top-level CMakeLists.txt (zuzuOS as a submodule): ZUZUOS_EXTRA_DIRS adds its
+# program directories to the userland, ZUZUOS_BOARDS_DIR replaces boards/ with
+# its own boards/<arch>/<board>/ manifests.
+#
 # Targets forwarded to the userland build: run, debug, smoke, sdimg, bootfs,
 # bootimg, sysroot, sep-check, doc-check, doc-report. kernel-menuconfig and
 # menuconfig edit the kernel and zuzuOS configs. smoke-all smokes every preset.
 
 include(ExternalProject)
 
-set(ZUZU_SOURCE_DIR ${CMAKE_SOURCE_DIR}/zuzu CACHE PATH "zuzu kernel source tree")
+get_filename_component(ZUZUOS_SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
+set(ZUZU_SOURCE_DIR ${ZUZUOS_SOURCE_DIR}/zuzu CACHE PATH "zuzu kernel source tree")
+set(ZUZUOS_EXTRA_DIRS "" CACHE STRING "Extra program directories for the userland")
+set(ZUZUOS_BOARDS_DIR ${ZUZUOS_SOURCE_DIR}/boards CACHE PATH "Directory of boards/<arch>/<board>/ manifests")
 set(ZUZU_ARCH "" CACHE STRING "Target architecture")
 set(ZUZU_BOARD "" CACHE STRING "Target board")
 set(ZUZU_KERNEL_CROSS "" CACHE STRING "Kernel toolchain prefix; empty for the kernel's default")
@@ -96,8 +104,10 @@ set(ZUZUOS_SD_MANIFEST   "" CACHE FILEPATH "SD manifest; empty for the board's")
 set(ZUZUOS_SVC_MANIFEST  "" CACHE STRING "SD services manifest; empty for the board's, NONE for none")
 set(ZUZUOS_SMOKE_TIMEOUT 90 CACHE STRING "Seconds smoke waits for the system to come up")
 
+string(REPLACE ";" "|" _extra "${ZUZUOS_EXTRA_DIRS}")
 ExternalProject_Add(userland
-  SOURCE_DIR ${CMAKE_SOURCE_DIR}
+  SOURCE_DIR ${ZUZUOS_SOURCE_DIR}
+  LIST_SEPARATOR |
   BINARY_DIR ${ZUZUOS_OS_BIN}
   CMAKE_ARGS
     -DZUZUOS_USERLAND=ON
@@ -109,6 +119,9 @@ ExternalProject_Add(userland
     -DZUZUOS_SD_MANIFEST=${ZUZUOS_SD_MANIFEST}
     -DZUZUOS_SVC_MANIFEST=${ZUZUOS_SVC_MANIFEST}
     -DZUZUOS_SMOKE_TIMEOUT=${ZUZUOS_SMOKE_TIMEOUT}
+    -DZUZUOS_EXTRA_DIRS=${_extra}
+    -DZUZUOS_BOARDS_DIR=${ZUZUOS_BOARDS_DIR}
+    -DZUZUOS_FIRMWARE_DIR=${CMAKE_SOURCE_DIR}/firmware
     -DCMAKE_EXPORT_COMPILE_COMMANDS=${CMAKE_EXPORT_COMPILE_COMMANDS}
   INSTALL_COMMAND ""
   BUILD_ALWAYS ON
@@ -144,7 +157,7 @@ if(ZUZU_BOARD STREQUAL "rpi4")
 endif()
 
 add_custom_target(smoke-all
-  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -P ${CMAKE_SOURCE_DIR}/cmake/smoke_all.cmake
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -P ${ZUZUOS_SOURCE_DIR}/cmake/smoke_all.cmake
   USES_TERMINAL
   VERBATIM)
 
