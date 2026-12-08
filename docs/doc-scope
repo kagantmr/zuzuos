@@ -3,10 +3,8 @@
 # -Wdocumentation must be clean. Add a directory or file once it fully passes
 # (`make doc-report DIR=<path>` shows what is left); never remove one.
 #
-# Goal: kernel/ core/ klib/ arch/ abi/ common/ lib/
+# Goal: lib/ drivers/ services/ shell/ utils/ apps/ tests/
 
-abi
-common
 lib/libzuzu
 lib/libc/include
 lib/libc/src/stdlib.c
@@ -17,7 +15,6 @@ lib/libdev
 lib/libutil
 lib/libposix/include
 lib/liblvgl/include
-arch
-core
-kernel
-klib
+
+# Declared in the kernel ABI, implemented in libzuzu.
+zuzu/abi/include/zuzu/err.h

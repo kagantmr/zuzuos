@@ -4,10 +4,6 @@
 # header a page under Reference > Libraries; arch/ headers go under
 # Internals > Arch layer.
 lib/libzuzu/include/zuzu/*.h
-abi/include/zuzu/*.h
-abi/arch/arm/include/zuzu/arch/*.h
-common/include/*.h
-common/arch/arm/include/cpu/*.h
 lib/libztask/include/ztask/*.h
 lib/libutil/include/util/*.h
 lib/libnet/include/net/*.h
@@ -20,6 +16,3 @@ lib/libc/include/*.h
 lib/libposix/include/*.h
 lib/libposix/include/sys/*.h
 lib/liblvgl/include/*.h
-arch/include/arch/*.h
-arch/arm/include/arch_impl/*.h
-arch/arm/include/gicv2.h
