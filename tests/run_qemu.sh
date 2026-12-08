@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: tests/run_qemu.sh <board> <boot-manifest> [timeout-seconds] [log-file]
+#   PRESET=<name>       CMake preset whose kernel to boot (default: arm-<board>)
 #   VERDICT=<name>      test whose "<name>: PASSED|FAILED" line ends the run
 #                       (default: schedtest)
 #   ALLOW_USER_FAULTS=1 tolerate "Oops! Segmentation fault" and "Oops! '...' killed:" lines,
@@ -7,8 +8,9 @@
 #   SD_MANIFEST=<file>  build a fresh SD image from this manifest and boot with it
 #   SVC_MANIFEST=<file> with SD_MANIFEST: also stage these SD services (default: none)
 #
-# Builds <board> with the given boot manifest, boots it under QEMU and waits
-# for a "<VERDICT>: PASSED|FAILED" line. Exit status:
+# Builds the preset's kernel, then a throwaway userland with the given boot
+# manifest against its SDK, boots it under QEMU and waits for a
+# "<VERDICT>: PASSED|FAILED" line. Exit status:
 #   0  PASSED and no kernel fault in the log
 #   1  FAILED, or "Oops!" / "Kernel fault" / "panic" in the log
 #   2  timeout, bad arguments, or the build/boot did not start
@@ -26,37 +28,49 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/zuzu-run.XXXXXX")
 LOG=${4:-$OUT/qemu.log}
 VERDICT=${VERDICT:-schedtest}
-MAKE=$(command -v gmake || command -v make)
+PRESET=${PRESET:-arm-$BOARD}
+SB=$ROOT/build/$PRESET
 
 cd "$ROOT" || exit 2
 
-SD_IMG=$ROOT/build/arm-$BOARD/sd.img
+if ! { cmake --preset "$PRESET" && cmake --build --preset "$PRESET" --target kernel; } \
+        >"$OUT/kernel.log" 2>&1; then
+    echo "kernel build failed; see $OUT/kernel.log" >&2
+    exit 2
+fi
+cache() { sed -n "s/^$1:[A-Z]*=//p" "$SB/CMakeCache.txt"; }
+ARCH=$(cache ZUZU_ARCH)
+SDK=$SB/sdk/lib/cmake/ZuzuKernel
+
+SD_ARGS=
+SD_IMG=$SB/os/sd.img
 if [ -n "${SD_MANIFEST:-}" ]; then
     SD_MANIFEST=$(cd "$(dirname "$SD_MANIFEST")" && pwd)/$(basename "$SD_MANIFEST")
-    SVC=
+    SVC=NONE
     if [ -n "${SVC_MANIFEST:-}" ]; then
         SVC=$(cd "$(dirname "$SVC_MANIFEST")" && pwd)/$(basename "$SVC_MANIFEST")
     fi
-    if ! "$MAKE" BOARD="$BOARD" BOOT_MANIFEST="$MANIFEST" SD_MANIFEST="$SD_MANIFEST" \
-            SVC_MANIFEST="$SVC" O="$OUT" sdimg >"$OUT/sdimg.log" 2>&1; then
-        echo "sdimg failed; see $OUT/sdimg.log" >&2
-        exit 2
-    fi
-    SD_IMG=$OUT/sd.img
+    SD_ARGS="-DZUZUOS_SD_MANIFEST=$SD_MANIFEST -DZUZUOS_SVC_MANIFEST=$SVC"
+    SD_IMG=$OUT/build/sd.img
+fi
+
+# shellcheck disable=SC2086
+if ! { cmake -S "$ROOT" -B "$OUT/build" -G Ninja -DZUZUOS_USERLAND=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$SDK/toolchain-$ARCH.cmake" -DZuzuKernel_DIR="$SDK" \
+            -DZUZU_CROSS="$(cache ZUZUOS_CROSS)" -DZUZU_SOURCE_DIR="$(cache ZUZU_SOURCE_DIR)" \
+            -DZUZUOS_BOOT_MANIFEST="$MANIFEST" $SD_ARGS &&
+        cmake --build "$OUT/build" --target initrd $([ -n "$SD_ARGS" ] && echo sdimg); } \
+        >"$OUT/build.log" 2>&1; then
+    echo "build failed; see $OUT/build.log" >&2
+    exit 2
 fi
 DRIVE=
 [ -f "$SD_IMG" ] && DRIVE="-snapshot -drive file=$SD_IMG,if=sd,format=raw"
 
-if ! "$MAKE" BOARD="$BOARD" BOOT_MANIFEST="$MANIFEST" O="$OUT" \
-        "$OUT/zuzu.img" "$OUT/initrd.cpio" >"$OUT/build.log" 2>&1; then
-    echo "build failed; see $OUT/build.log" >&2
-    exit 2
-fi
-
 : >"$LOG"
-"$MAKE" BOARD="$BOARD" BOOT_MANIFEST="$MANIFEST" O="$OUT" QEMU_DRIVE="$DRIVE" \
-    run-direct >"$LOG" 2>&1 </dev/null &
-MAKE_PID=$!
+QEMU_SD_DRIVE="$DRIVE" sh "$ROOT/scripts/qemu.sh" run "$OUT/build/qemu.vars" \
+    >"$LOG" 2>&1 </dev/null &
+QEMU_PID=$!
 
 FaultLines()
 {
@@ -70,9 +84,9 @@ FaultLines()
 
 stop_qemu()
 {
-    pkill -f "$OUT/zuzu.img" 2>/dev/null
-    kill "$MAKE_PID" 2>/dev/null
-    wait "$MAKE_PID" 2>/dev/null
+    pkill -f "$(basename "$OUT")/build/initrd.cpio" 2>/dev/null
+    kill "$QEMU_PID" 2>/dev/null
+    wait "$QEMU_PID" 2>/dev/null
 }
 trap stop_qemu EXIT
 
@@ -86,7 +100,7 @@ while [ $SECONDS -lt $deadline ]; do
     if [ -n "$(FaultLines)" ]; then
         break
     fi
-    kill -0 "$MAKE_PID" 2>/dev/null || break
+    kill -0 "$QEMU_PID" 2>/dev/null || break
     sleep 1
 done
 
