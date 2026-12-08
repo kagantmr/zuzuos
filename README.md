@@ -28,6 +28,12 @@ gmake BOARD=vexpress-a15
 gmake BOARD=vexpress-a15 smoke
 ```
 
+To build against a kernel checkout next to this one instead of the submodule:
+
+```bash
+echo 'ZUZU := ../zuzu' > local.mk
+```
+
 `gmake help` lists the targets. Kernel configuration lives in the kernel build:
 `gmake BOARD=<board> menuconfig`.
 

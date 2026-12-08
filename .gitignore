@@ -95,3 +95,6 @@ docs/*.md
 __pycache__/
 *.pyc
 docs/prowl-plan.md
+
+# Per-checkout build overrides
+local.mk

@@ -171,7 +171,8 @@ ZLIBC_LIBS  := zuzu c $(ZUZU_LIBS)
 NEWLIB_LIBS := zuzu posix $(ZUZU_LIBS)
 
 lib-archive = $(O)/user/$(1)/lib$(2).a
-lib-objs    = $(patsubst %,$(O)/user/$(1)/%.o,$(basename $(filter-out $(LIB_FILTER_$(1)),$(LIB_SRCS_$(2)))))
+lib-objs    = $(patsubst %,$(O)/user/$(1)/%.o,$(basename $(patsubst $(ZUZU)/%,zuzu/%,\
+                $(filter-out $(LIB_FILTER_$(1)),$(LIB_SRCS_$(2))))))
 
 define LIB_ARCHIVE
 $(call lib-archive,$(1),$(2)): $(call lib-objs,$(1),$(2))
@@ -269,6 +270,21 @@ $(O)/user/zlibc/%.o: %.S $(FLAGS_STAMP) $(USER_CONFIG_H)
 	@echo "  AS      $<"
 	@$(USER_CC) $(USER_CFLAGS) -x assembler-with-cpp -c $< -o $@
 	@$(call record-cmd,$(USER_CC) $(USER_CFLAGS) -x assembler-with-cpp -c $< -o $@)
+
+# Sources from the kernel tree build under zuzu/, wherever ZUZU points.
+ifneq ($(ZUZU),zuzu)
+$(O)/user/zlibc/zuzu/%.o: $(ZUZU)/%.c $(FLAGS_STAMP) $(USER_CONFIG_H)
+	@mkdir -p $(dir $@)
+	@echo "  CC      $<"
+	@$(USER_CC) $(USER_CFLAGS) -c $< -o $@
+	@$(call record-cmd,$(USER_CC) $(USER_CFLAGS) -c $< -o $@)
+
+$(O)/user/zlibc/zuzu/%.o: $(ZUZU)/%.S $(FLAGS_STAMP) $(USER_CONFIG_H)
+	@mkdir -p $(dir $@)
+	@echo "  AS      $<"
+	@$(USER_CC) $(USER_CFLAGS) -x assembler-with-cpp -c $< -o $@
+	@$(call record-cmd,$(USER_CC) $(USER_CFLAGS) -x assembler-with-cpp -c $< -o $@)
+endif
 
 $(USER_CRT0): $(CRT0_SRC) $(USER_CONFIG_H)
 	@mkdir -p $(dir $@)

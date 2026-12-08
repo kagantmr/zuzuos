@@ -22,6 +22,8 @@ endif
 
 ARCH  ?= arm
 BOARD ?= vexpress-a15
+# local.mk (untracked) may point ZUZU at a sibling checkout, e.g. ZUZU := ../zuzu.
+-include local.mk
 ZUZU  ?= zuzu
 
 .DEFAULT_GOAL := all
