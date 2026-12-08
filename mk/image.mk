@@ -1,20 +1,4 @@
-# Makefile.image - packaging: device trees, raw image, initrd, SD card.
-
-# ---- device tree / raw image ---------------------------------------------------
-build/dtb/%.dtb: %.dts
-	$(call check-tool,dtc,install it via your package manager (e.g. apt install device-tree-compiler / brew install dtc).)
-	@mkdir -p $(dir $@)
-	@echo "  DTC     $@"
-	@dtc -I dts -O dtb -o $@ $<
-
-# Raw kernel image for real hardware (e.g. kernel= in the Pi 4 config.txt).
-# IMG itself is defined in config.mk.
-$(IMG): $(TARGET)
-	@echo "  OBJCOPY $@"
-	@$(OBJCOPY) -O binary $(TARGET) $(IMG)
-
-.PHONY: img
-img: $(IMG) links
+# image.mk - packaging: initrd, SD card, boot partition.
 
 # ---- initrd --------------------------------------------------------------------
 INITRD = $(O)/initrd.cpio
@@ -144,7 +128,7 @@ BOOT_IMG    = $(O)/boot.img
 ifeq ($(BOOT_FILES),)
 bootfs bootimg:
 	$(error BOARD '$(BOARD)' boots via QEMU -kernel and has no boot partition; \
-	  set BOOT_FILES_$(BOARD) in $(BOARD_DIR)/board.mk if it needs one)
+	  set BOOT_FILES_$(BOARD) in $(KBOARD_DIR)/board.mk if it needs one)
 else
 
 bootfs: $(BOOT_FILES)

@@ -1,4 +1,4 @@
-# Makefile.run - running zuzu: QEMU direct boot, smoke tests, U-Boot.
+# run.mk - running zuzuOS: QEMU direct boot, smoke tests, U-Boot.
 
 # ---- QEMU ----------------------------------------------------------------------
 .PHONY: run run-bridged run-pcap debug
@@ -89,7 +89,7 @@ else
 smoke: $(SMOKE_DEPS)
 	$(call check-tool,python3,install Python 3.)
 	@echo "  SMOKE   $(BOARD) $(if $(SMOKE_MODE),(prompt only),(zztest))"
-	@python3 scripts/smoke.py $(SMOKE_MODE) --timeout $(SMOKE_TIMEOUT) -- \
+	@python3 $(ZUZU)/scripts/smoke.py $(SMOKE_MODE) --timeout $(SMOKE_TIMEOUT) -- \
 	    $(QEMU_BIN) $(QEMU_ARGS) -no-reboot -kernel $(QEMU_KERNEL) $(QEMU_NET)
 endif
 
@@ -153,7 +153,7 @@ UBOOT_MKIMAGE     ?= mkimage
 UBOOT_BIN         ?= $(UBOOT_SRC_DIR)/u-boot
 UBOOT_IMG         ?= $(O)/zuzu.uImage
 UBOOT_INITRD_IMG  ?= $(O)/initrd.uImage
-UBOOT_BOOT_CMD    ?= scripts/uboot-vexpress.cmd
+UBOOT_BOOT_CMD    ?= $(ZUZU)/scripts/uboot-vexpress.cmd
 UBOOT_BOOT_SCR    ?= $(O)/boot.scr
 UBOOT_SD_IMG      ?= $(O)/sd-uboot.img
 # Must match arch/arm/vexpress-a15/linker.ld's BOOT_PA — that's where the

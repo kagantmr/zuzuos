@@ -1,4 +1,4 @@
-# Makefile.user - user programs: tier-1 (zcrt libc) and tier-2 (newlib).
+# user.mk - libraries and programs: tier-1 (zcrt libc) and tier-2 (newlib).
 
 # ---- user (tier-1, zuzu libc) flags ----------------------------------------
 USER_LIBGCC = $(shell $(USER_CC) $(CPUFLAGS) $(ARCH_USER_FP) -print-libgcc-file-name)
@@ -13,14 +13,14 @@ USER_CONFIG_H    = $(O)/user/include/zuzuos/config.h
 
 lib-inc = $(foreach l,$(1),$(if $(filter lvgl,$(l)),-Ilib/liblvgl/include -Ivendor/lvgl,-Ilib/lib$(l)/include))
 
-USER_BASE_INCLUDES = $(ABI_INCLUDES) $(COMMON_INCLUDES) $(EXT_INCLUDES)
+USER_BASE_INCLUDES = $(ABI_INCLUDES) $(COMMON_INCLUDES)
 ZLIBC_INCLUDES     = $(USER_BASE_INCLUDES) $(call lib-inc,zuzu c)
 OBJ_LIB_INC        =
 
 USER_CFLAGS  = -ffreestanding -nostdlib -O$(CONFIG_USER_CC_OPT_LEVEL) -Wall -Wextra -Wshadow \
                $(CPUFLAGS) $(ZLIBC_INCLUDES) $(OBJ_LIB_INC) -MMD -MP -g $(ARCH_USER_FP) \
                -include $(USER_CONFIG_H)
-USER_LDFLAGS = -nostdlib -Wl,-T,user/user.ld
+USER_LDFLAGS = -nostdlib -Wl,-T,$(USER_LD_SCRIPT)
 
 ifeq ($(CONFIG_DEBUG_BUILD),y)
     USER_CFLAGS += -DDEBUG
@@ -41,7 +41,7 @@ NEWLIB_USER_CFLAGS = -O$(CONFIG_USER_CC_OPT_LEVEL) -Wall -Wextra $(ARCH_USER_ISA
 NEWLIB_USER_CFLAGS_C = $(NEWLIB_USER_CFLAGS) \
                         -include lib/libposix/include/newlib_compat.h -DSSIZE_MAX=0x7fffffff
 
-NEWLIB_USER_LDFLAGS = -nostartfiles -Wl,-T,user/user.ld \
+NEWLIB_USER_LDFLAGS = -nostartfiles -Wl,-T,$(USER_LD_SCRIPT) \
                       $(ARCH_USER_ISA) $(CPUFLAGS) $(ARCH_USER_FP)
 
 # Fails only when a tier-2 recipe actually runs, so kernel/tier-1-only
@@ -55,19 +55,19 @@ define check-newlib-toolchain
 endef
 
 # ---- user programs ----------------------------------------------------------
-# A program is any user/<group>/<prog>/ with a build.mk declaring:
+# A program is any <group>/<prog>/ (PROG_GROUPS) with a build.mk declaring:
 #   prog-y    := <name>        ELF/initrd name (defaults to the directory name)
 #   prog-tier := zcrt|newlib   which libc it links against
 #   prog-libs := <name> ...    libraries it uses: ztask net fs dev util, and
 #                              lvgl (zcrt tier). libc and libzuzu are implied.
-#                              EXT programs that declare none get every zuzu library.
 # or, for a static archive:
 #   lib-y     := <name>
 #
 # <group> is organisational only. What gets packaged where is the board's
 # call, not the directory's -- see BOOT_PROGS/SD_PROGS below.
-USER_PROG_DIRS := $(patsubst %/build.mk,%,$(wildcard user/*/*/build.mk) \
-                  $(if $(EXT),$(wildcard $(EXT)/user/*/*/build.mk)))
+PROG_GROUPS    := drivers services shell utils apps tests
+USER_LD_SCRIPT := lib/libzuzu/user.ld
+USER_PROG_DIRS := $(patsubst %/build.mk,%,$(wildcard $(PROG_GROUPS:%=%/*/build.mk)))
 
 define read-prog
 prog-y :=
@@ -83,7 +83,7 @@ _prog := $$(if $$(prog-y),$$(prog-y),$$(notdir $(1)))
 USER_PROGS += $$(_prog)
 USER_DIR_$$(_prog) := $(1)
 USER_TIER_$$(_prog) := $$(if $$(prog-tier),$$(prog-tier),zcrt)
-USER_LIBS_$$(_prog) := $$(or $$(prog-libs),$$(if $$(filter $(EXT)/%,$(1)),$$(ZUZU_LIBS)))
+USER_LIBS_$$(_prog) := $$(prog-libs)
 endif
 endef
 
@@ -123,14 +123,20 @@ SVC_PROGS  := $(if $(SVC_MANIFEST),$(call manifest-progs,$(SVC_MANIFEST)))
 
 $(foreach p,$(BOOT_PROGS) $(SD_PROGS) $(SVC_PROGS),$(if $(USER_DIR_$(p)),,\
   $(error $(p) is listed in a manifest for BOARD=$(BOARD) but no \
-    user/*/$(p)/build.mk declares it)))
+    <group>/$(p)/build.mk declares it)))
 
 $(foreach p,$(USER_PROGS) $(LIB_PROGS),\
   $(eval USER_$(p)_SRCS := $(shell find $(USER_DIR_$(p)) -name '*.c')))
 $(foreach p,$(USER_PROGS) $(LIB_PROGS),\
-  $(eval USER_$(p)_OBJS := $(patsubst user/%.c,$(O)/user/%.o,\
-    $(if $(EXT),$(patsubst $(EXT)/user/%.c,$(O)/user/ext/%.o,$(USER_$(p)_SRCS)),\
-      $(USER_$(p)_SRCS)))))
+  $(eval USER_$(p)_OBJS := $(patsubst %.c,$(O)/user/%.o,$(USER_$(p)_SRCS))))
+
+# Each program's objects build with its libc's compiler and flags.
+PROG_CC     = $(USER_CC)
+PROG_CFLAGS = $(USER_CFLAGS)
+$(foreach p,$(NEWLIB_PROGS),$(if $(USER_$(p)_OBJS),\
+  $(eval $(USER_$(p)_OBJS): PROG_CC = $$(NEWLIB_CC))\
+  $(eval $(USER_$(p)_OBJS): PROG_CFLAGS = $$(NEWLIB_USER_CFLAGS_C))\
+  $(eval $(USER_$(p)_OBJS): | newlib-toolchain-check $$(NEWLIB_INC_STAMPS))))
 
 $(foreach p,$(USER_PROGS),$(if $(USER_$(p)_OBJS),\
   $(eval $(USER_$(p)_OBJS): OBJ_LIB_INC = $$(call lib-inc,$$(call lib-closure,$(USER_LIBS_$(p)))))))
@@ -153,8 +159,8 @@ LIB_DEPS_posix := fs util
 lib-closure = $(sort $(1) $(foreach l,$(1),$(call lib-closure,$(LIB_DEPS_$(l)))))
 
 LIB_SRCS_zuzu  := $(wildcard lib/libzuzu/src/*.c)
-LIB_SRCS_c     := $(wildcard lib/libc/src/*.c) $(wildcard common/src/*.c) \
-                  $(wildcard common/arch/$(ARCH)/src/*.S)
+LIB_SRCS_c     := $(wildcard lib/libc/src/*.c) $(wildcard $(COMMON_SRC_DIR)/*.c) \
+                  $(wildcard $(COMMON_ARCH_SRC_DIR)/*.S)
 LIB_SRCS_posix := $(wildcard lib/libposix/src/*.c)
 $(foreach l,$(ZUZU_LIBS),$(eval LIB_SRCS_$(l) := $(shell find lib/lib$(l)/src -name '*.c' 2>/dev/null)))
 
@@ -187,8 +193,7 @@ ZCRT_ARCHIVE = $(call lib-archive,zlibc,c)
 
 # Libraries an on-device compiler links against, and the headers it sees.
 SYSROOT_LIB_ARCHIVES := $(foreach l,$(ZLIBC_LIBS),$(call lib-archive,zlibc,$(l)))
-SYSROOT_INCLUDE_DIRS := abi/include abi/arch/$(ARCH)/include common/include \
-                        common/arch/$(ARCH)/include \
+SYSROOT_INCLUDE_DIRS := $(patsubst -I%,%,$(ABI_INCLUDES) $(COMMON_INCLUDES)) \
                         $(foreach l,$(ZLIBC_LIBS),lib/lib$(l)/include)
 
 CRT0_SRC              = lib/libzuzu/src/arch/$(ARCH)/crt0.S
@@ -236,33 +241,15 @@ $(NEWLIB_INC)/syslog.h:
 NEWLIB_INC_STAMPS = $(NEWLIB_INC)/dirent.h $(NEWLIB_INC)/termios.h \
                     $(NEWLIB_INC)/syslog.h
 
-$(O)/user/newlib_apps/%.o: user/newlib_apps/%.c $(FLAGS_STAMP) $(USER_CONFIG_H) $(NEWLIB_INC_STAMPS)
+.PHONY: newlib-toolchain-check
+newlib-toolchain-check:
 	$(call check-newlib-toolchain)
-	@mkdir -p $(dir $@)
-	@echo "  CC[nl]  $<"
-	@$(NEWLIB_CC) $(NEWLIB_USER_CFLAGS_C) -c $< -o $@
-	@$(call record-cmd,$(NEWLIB_CC) $(NEWLIB_USER_CFLAGS_C) -c $< -o $@)
 
-ifneq ($(EXT),)
-$(O)/user/ext/newlib_apps/%.o: $(EXT)/user/newlib_apps/%.c $(FLAGS_STAMP) $(USER_CONFIG_H) $(NEWLIB_INC_STAMPS)
-	$(call check-newlib-toolchain)
+$(O)/user/%.o: %.c $(FLAGS_STAMP) $(USER_CONFIG_H)
 	@mkdir -p $(dir $@)
-	@echo "  CC[nl]  $<"
-	@$(NEWLIB_CC) $(NEWLIB_USER_CFLAGS_C) -c $< -o $@
-	@$(call record-cmd,$(NEWLIB_CC) $(NEWLIB_USER_CFLAGS_C) -c $< -o $@)
-
-$(O)/user/ext/%.o: $(EXT)/user/%.c $(FLAGS_STAMP) $(USER_CONFIG_H)
-	@mkdir -p $(dir $@)
-	@echo "  CC      $<"
-	@$(USER_CC) $(USER_CFLAGS) -c $< -o $@
-	@$(call record-cmd,$(USER_CC) $(USER_CFLAGS) -c $< -o $@)
-endif
-
-$(O)/user/%.o: user/%.c $(FLAGS_STAMP) $(USER_CONFIG_H)
-	@mkdir -p $(dir $@)
-	@echo "  CC      $<"
-	@$(USER_CC) $(USER_CFLAGS) -c $< -o $@
-	@$(call record-cmd,$(USER_CC) $(USER_CFLAGS) -c $< -o $@)
+	@echo "  CC$(if $(filter $(NEWLIB_CC),$(PROG_CC)),[nl],    )  $<"
+	@$(PROG_CC) $(PROG_CFLAGS) -c $< -o $@
+	@$(call record-cmd,$(PROG_CC) $(PROG_CFLAGS) -c $< -o $@)
 
 $(O)/user/newlib/%.o: %.c $(FLAGS_STAMP) $(USER_CONFIG_H) $(NEWLIB_INC_STAMPS)
 	$(call check-newlib-toolchain)
@@ -336,7 +323,7 @@ zlibc-prog-archives  = $(foreach l,$(call lib-closure,$(USER_LIBS_$(1))) c zuzu,
 newlib-prog-archives = $(foreach l,$(filter-out posix,$(call lib-closure,$(USER_LIBS_$(1)) posix)) zuzu,$(call lib-path,newlib,$(l)))
 
 define LINK_USER_PROG
-$(O)/user/$(1).elf: $$(USER_$(1)_OBJS) $(USER_CRT0) $(call zlibc-prog-archives,$(1)) user/user.ld
+$(O)/user/$(1).elf: $$(USER_$(1)_OBJS) $(USER_CRT0) $(call zlibc-prog-archives,$(1)) $(USER_LD_SCRIPT)
 	@mkdir -p $$(dir $$@)
 	@echo "  LD      $$@"
 	@$(USER_LD) $(USER_LDFLAGS) $(USER_CRT0) $$(USER_$(1)_OBJS) -Wl,--start-group $(call zlibc-prog-archives,$(1)) -Wl,--end-group $(USER_LIBGCC) -o $$@
@@ -345,7 +332,7 @@ endef
 $(foreach p,$(filter $(ZCRT_PROGS),$(BOARD_PROGS)),$(eval $(call LINK_USER_PROG,$(p))))
 
 define LINK_NEWLIB_PROG
-$(O)/user/$(1).elf: $$(USER_$(1)_OBJS) $(NEWLIB_CRT0) $(call lib-archive,newlib,posix) $(call newlib-prog-archives,$(1)) user/user.ld
+$(O)/user/$(1).elf: $$(USER_$(1)_OBJS) $(NEWLIB_CRT0) $(call lib-archive,newlib,posix) $(call newlib-prog-archives,$(1)) $(USER_LD_SCRIPT)
 	$$(call check-newlib-toolchain)
 	@mkdir -p $$(dir $$@)
 	@echo "  LD[nl]  $$@"
@@ -372,7 +359,7 @@ $(O)/user/%.stripped.elf: $(O)/user/%.elf
 ZXF_PROGS = $(BOOT_PROGS)
 ZXF_PROG_FILES = $(ZXF_PROGS:%=$(O)/user/%.zxf)
 
-$(O)/user/%.zxf: $(O)/user/%.stripped.elf scripts/elf2zxf.py
+$(O)/user/%.zxf: $(O)/user/%.stripped.elf $(ZUZU)/scripts/elf2zxf.py
 	$(call check-tool,python3,install Python 3.)
 	@echo "  ZXF     $@"
-	@python3 scripts/elf2zxf.py $< -o $@ > /dev/null
+	@python3 $(ZUZU)/scripts/elf2zxf.py $< -o $@ > /dev/null

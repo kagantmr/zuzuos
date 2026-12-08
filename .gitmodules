@@ -1,3 +1,6 @@
 [submodule "vendor/lvgl"]
 	path = vendor/lvgl
 	url = https://github.com/lvgl/lvgl.git
+[submodule "zuzu"]
+	path = zuzu
+	url = https://github.com/kagantmr/zuzu.git

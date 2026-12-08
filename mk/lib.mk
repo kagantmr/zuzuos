@@ -1,4 +1,4 @@
-# Makefile.lib - host environment and build-system helpers.
+# lib.mk - host environment and build-system helpers.
 # No zuzu/board knowledge lives here.
 
 # ---- host ----------------------------------------------------------------------
@@ -54,7 +54,7 @@ record-cmd = $(shell mkdir -p $(dir $@))$(file >$@.cmd,$(1))
 .PHONY: links
 links:
 	@mkdir -p build
-	@for f in zuzu.elf zuzu.map zuzu.img; do \
+	@for f in initrd.cpio sd.img; do \
 	    if [ -e $(O)/$$f ]; then ln -sfn $(ARCH)-$(BOARD)/$$f build/$$f; fi; \
 	done
 
@@ -67,4 +67,4 @@ print-%:
 .PHONY: compile_commands.json
 compile_commands.json: all
 	$(call check-tool,python3,install Python 3.)
-	@python3 scripts/ccjson.py $(O) $@
+	@python3 $(ZUZU)/scripts/ccjson.py $(O) $@
