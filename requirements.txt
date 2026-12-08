@@ -1,0 +1,8 @@
+# Host-side Python dependencies.
+#   pip install -r requirements.txt
+#
+# The kernel's kconfiglib is vendored, so a plain build needs only pyelftools;
+# kconfiglib is for the menuconfig UI.
+
+kconfiglib==14.1.0   # menuconfig
+pyelftools==0.31     # elf2zxf.py (ELF -> ZXF container)

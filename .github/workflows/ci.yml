@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "devel/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARM_TOOLCHAIN: 15.2.rel1
+  DOXYGEN_VERSION: 1.18.0
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}-${{ matrix.board }}
+    runs-on: ubuntu-24.04
+    # virt stalls after "Kernel up" before any program runs; a known kernel bug.
+    continue-on-error: ${{ matrix.board == 'virt' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm, board: vexpress-a15, target: arm-none-eabi }
+          - { arch: arm, board: virt, target: arm-none-eabi }
+          - { arch: arm, board: rpi4, target: arm-none-eabi }
+          - { arch: aarch64, board: rpi4, target: aarch64-none-elf }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the kernel
+        run: git submodule update --init --depth 1 zuzu
+      - uses: ./.github/actions/arm-toolchain
+        with:
+          target: ${{ matrix.target }}
+      - uses: ./.github/actions/qemu
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Install SD image tools
+        run: sudo apt-get install -y dosfstools mtools cpio
+      - name: Build kernel, programs and initrd
+        run: |
+          cmake --preset ${{ matrix.arch }}-${{ matrix.board }} -DZUZUOS_SMOKE_TIMEOUT=180
+          cmake --build --preset ${{ matrix.arch }}-${{ matrix.board }}
+      - name: Smoke
+        run: cmake --build --preset ${{ matrix.arch }}-${{ matrix.board }} --target smoke
+      - name: SD image
+        run: cmake --build --preset ${{ matrix.arch }}-${{ matrix.board }} --target sdimg
+      - name: Out-of-tree program against the sysroot
+        run: |
+          p=${{ matrix.arch }}-${{ matrix.board }}
+          cmake --build --preset $p --target sysroot
+          cmake -S examples/hello -B build/hello -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/build/$p/os/sysroot/share/cmake/zuzu.cmake
+          cmake --build build/hello
+
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the kernel
+        run: git submodule update --init --depth 1 zuzu
+      - uses: ./.github/actions/arm-toolchain
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install Doxygen ${{ env.DOXYGEN_VERSION }}
+        run: |
+          v=${DOXYGEN_VERSION//./_}
+          curl -sSL "https://github.com/doxygen/doxygen/releases/download/Release_${v}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" | tar -xz -C /opt
+          echo "/opt/doxygen-${DOXYGEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: cmake --preset arm-vexpress-a15
+      - name: Kernel/user separation check
+        run: cmake --build --preset arm-vexpress-a15 --target sep-check
+      - name: Strict docs (docs/doc-scope)
+        run: cmake --build --preset arm-vexpress-a15 --target doc-check

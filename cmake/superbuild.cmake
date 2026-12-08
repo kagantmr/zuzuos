@@ -94,6 +94,7 @@ ExternalProject_Add(kernel
 set(ZUZUOS_BOOT_MANIFEST "" CACHE FILEPATH "Boot manifest; empty for the board's")
 set(ZUZUOS_SD_MANIFEST   "" CACHE FILEPATH "SD manifest; empty for the board's")
 set(ZUZUOS_SVC_MANIFEST  "" CACHE STRING "SD services manifest; empty for the board's, NONE for none")
+set(ZUZUOS_SMOKE_TIMEOUT 90 CACHE STRING "Seconds smoke waits for the system to come up")
 
 ExternalProject_Add(userland
   SOURCE_DIR ${CMAKE_SOURCE_DIR}
@@ -107,6 +108,7 @@ ExternalProject_Add(userland
     -DZUZUOS_BOOT_MANIFEST=${ZUZUOS_BOOT_MANIFEST}
     -DZUZUOS_SD_MANIFEST=${ZUZUOS_SD_MANIFEST}
     -DZUZUOS_SVC_MANIFEST=${ZUZUOS_SVC_MANIFEST}
+    -DZUZUOS_SMOKE_TIMEOUT=${ZUZUOS_SMOKE_TIMEOUT}
     -DCMAKE_EXPORT_COMPILE_COMMANDS=${CMAKE_EXPORT_COMPILE_COMMANDS}
   INSTALL_COMMAND ""
   BUILD_ALWAYS ON
