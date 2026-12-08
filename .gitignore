@@ -55,7 +55,6 @@ dkms.conf
 *.dwo
 gdb.txt
 *.dts
-!scripts/uboot-vexpress.cmd
 
 # editor stuff
 .vscode/
@@ -97,4 +96,4 @@ __pycache__/
 docs/prowl-plan.md
 
 # Per-checkout build overrides
-local.mk
+local.mk*

@@ -13,7 +13,7 @@
 #   mk/lib.mk      host helpers, compile_commands
 #   mk/user.mk     libraries and programs (zlibc and newlib tiers)
 #   mk/image.mk    initrd, SD card, boot partition
-#   mk/run.mk      QEMU, smoke, U-Boot
+#   mk/run.mk      QEMU, smoke
 
 ifneq ($(firstword $(sort 4.0 $(MAKE_VERSION))),4.0)
 $(error zuzuOS needs GNU Make >= 4.0, this is $(MAKE_VERSION). On macOS: \
