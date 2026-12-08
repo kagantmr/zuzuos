@@ -32,3 +32,10 @@ gmake BOARD=vexpress-a15 smoke
 `gmake BOARD=<board> menuconfig`.
 
 The GNU Make build is temporary; a CMake superbuild will replace it.
+
+## Third-party components
+
+| Component   | Location                   | License       | Upstream                                           |
+| ----------- | -------------------------- | ------------- | -------------------------------------------------- |
+| LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
+| FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
