@@ -1,0 +1,21 @@
+zuzu_add_program(netd
+  LIBS zuzu::dev zuzu::net zuzu::util
+  SOURCES
+    app/dhcp.c
+    common/netrand.c
+    common/timer.c
+    common/txframe.c
+    link/arp.c
+    link/eth.c
+    main.c
+    net/icmp.c
+    net/ip.c
+    transport/port.c
+    transport/session.c
+    transport/socket.c
+    transport/tcp.c
+    transport/tcp_in.c
+    transport/tcp_opts.c
+    transport/tcp_out.c
+    transport/tcp_pcb.c
+    transport/udp.c)

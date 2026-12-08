@@ -1,5 +1,5 @@
 # zuzu initrd boot manifest v3, serial console variant
-# Selected with CONSOLE=serial (make smoke picks it by default): no display stack, the shell runs on
+# Packed as initrd-serial.cpio, which smoke boots: no display stack, the shell runs on
 # the UART. Same format as boot.manifest.
 # format: <program>|<role>[:flags][|<service-path>]
 # a service-path is awaited in nsvc before any "late" entry is spawned

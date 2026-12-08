@@ -1,0 +1,27 @@
+mainmenu "zuzuOS userland configuration"
+
+choice
+	prompt "Optimization level"
+	default OPT_OS
+config OPT_O2
+	bool "-O2"
+config OPT_OS
+	bool "-Os (size)"
+config OPT_OG
+	bool "-Og (debug-friendly)"
+endchoice
+
+config OPT_LEVEL
+	string
+	default "2" if OPT_O2
+	default "s" if OPT_OS
+	default "g" if OPT_OG
+
+config DEBUG
+	bool "Debug build (zlibc programs define DEBUG, else NDEBUG)"
+	default y
+
+config LOG_LEVEL
+	int "Log level (0 = everything incl. trace, 5 = fatal only)"
+	range 0 5
+	default 1

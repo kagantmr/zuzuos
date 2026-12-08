@@ -1,0 +1,33 @@
+# ZuzuOSConfig.cmake - the installed zuzuOS sysroot for @ZUZU_ARCH@ @ZUZU_BOARD@.
+#
+#   find_package(ZuzuOS REQUIRED)     with the toolchain file share/cmake/zuzu.cmake
+#
+# Provides zuzu::<lib> (zlibc) and zuzu::newlib::<lib> library targets and
+# zuzu_add_program() / zuzu_add_library() (see ZuzuProgram.cmake).
+
+get_filename_component(_zuzuos_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+set(ZUZU_ARCH  "@ZUZU_ARCH@")
+set(ZUZU_BOARD "@ZUZU_BOARD@")
+set(ZUZU_CPUFLAGS "@ZUZU_CPUFLAGS@")
+set(ZUZU_USER_FP "@ZUZU_USER_FP@")
+set(ZUZU_USER_ISA "@ZUZU_USER_ISA@")
+set(ZUZU_INCLUDE_DIR "${_zuzuos_prefix}/include")
+
+set(ZUZUOS_OPT_LEVEL "@ZUZUOS_OPT_LEVEL@")
+set(ZUZUOS_DEBUG "@ZUZUOS_DEBUG@")
+set(ZUZUOS_CONFIG_H "${_zuzuos_prefix}/include/zuzuos/config.h")
+set(ZUZUOS_USER_LD "${_zuzuos_prefix}/lib/user.ld")
+set(ZUZUOS_INCLUDES_zlibc "${_zuzuos_prefix}/include/libc" "${_zuzuos_prefix}/include/libzuzu")
+set(ZUZUOS_INCLUDES_newlib "${_zuzuos_prefix}/include/libzuzu" "${_zuzuos_prefix}/include/libposix")
+
+include("${CMAKE_CURRENT_LIST_DIR}/ZuzuOSTargets.cmake")
+if(NOT TARGET zuzu::crt0)
+  add_library(zuzu::crt0 OBJECT IMPORTED)
+  set_target_properties(zuzu::crt0 PROPERTIES IMPORTED_OBJECTS "${_zuzuos_prefix}/lib/crt0.o")
+  add_library(zuzu::newlib::crt0 OBJECT IMPORTED)
+  set_target_properties(zuzu::newlib::crt0 PROPERTIES IMPORTED_OBJECTS "${_zuzuos_prefix}/lib/newlib/crt0.o")
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/ZuzuProgram.cmake")
+unset(_zuzuos_prefix)

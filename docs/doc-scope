@@ -1,7 +1,7 @@
-# Paths `make doc-check` holds to the strict documentation rules: every file
+# Paths the doc-check target holds to the strict documentation rules: every file
 # needs a @file block, Doxygen must report zero warnings, and clang
 # -Wdocumentation must be clean. Add a directory or file once it fully passes
-# (`make doc-report DIR=<path>` shows what is left); never remove one.
+# (the doc-report target with DIR=<path> shows what is left); never remove one.
 #
 # Goal: lib/ drivers/ services/ shell/ utils/ apps/ tests/
 

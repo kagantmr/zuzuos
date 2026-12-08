@@ -1,0 +1,57 @@
+# lib/ - the runtime (libzuzu, zlibc, libposix) and the zuzu libraries.
+# A library is listed after the libraries in its DEPS.
+
+file(GLOB _zuzu_src CONFIGURE_DEPENDS libzuzu/src/*.c)
+zuzu_add_library(zuzu SOURCES ${_zuzu_src} INCLUDE libzuzu/include)
+
+foreach(_libc zlibc newlib)
+  if(_libc STREQUAL "newlib")
+    set(_t zuzu_crt0_newlib)
+    set(_alias zuzu::newlib::crt0)
+  else()
+    set(_t zuzu_crt0)
+    set(_alias zuzu::crt0)
+  endif()
+  add_library(${_t} OBJECT libzuzu/src/arch/${ZUZU_ARCH}/crt0.S)
+  add_library(${_alias} ALIAS ${_t})
+  _zuzu_libc_flags(${_t} ${_libc})
+  if(_libc STREQUAL "newlib")
+    target_compile_definitions(${_t} PRIVATE ZUZU_NEWLIB)
+  endif()
+endforeach()
+
+file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
+zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include)
+
+file(GLOB_RECURSE _dev_src CONFIGURE_DEPENDS libdev/src/*.c)
+zuzu_add_library(dev SOURCES ${_dev_src} INCLUDE libdev/include)
+
+file(GLOB_RECURSE _util_src CONFIGURE_DEPENDS libutil/src/*.c)
+zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev
+  NEWLIB_EXCLUDE libutil/src/spawn.c)
+
+file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)
+zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include)
+
+file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
+zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
+
+file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
+zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
+
+file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
+zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs util)
+
+# LVGL builds only for a program that links it. lv_conf.h and the OS glue are ours.
+set(_lvgl ${CMAKE_SOURCE_DIR}/vendor/lvgl)
+if(EXISTS ${_lvgl}/src)
+  file(GLOB_RECURSE _lvgl_src ${_lvgl}/src/*.c)
+  list(FILTER _lvgl_src EXCLUDE REGEX "^${_lvgl}/src/(drivers|libs)/")
+  zuzu_add_library(lvgl LIBC zlibc NOINSTALL DEPS ztask
+    SOURCES ${_lvgl_src} liblvgl/src/lv_os_zuzu.c
+    INCLUDE liblvgl/include ${_lvgl})
+  set_target_properties(zuzu_lvgl PROPERTIES EXCLUDE_FROM_ALL ON)
+  target_include_directories(zuzu_lvgl PRIVATE ${_lvgl}/src/osal)
+  target_compile_options(zuzu_lvgl PRIVATE -w)
+  target_compile_definitions(zuzu_lvgl PRIVATE LV_CONF_PATH="lv_conf.h")
+endif()

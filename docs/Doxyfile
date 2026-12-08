@@ -1,7 +1,7 @@
 # zuzu documentation: strict. Every function (static ones too), struct, field,
 # enum value, typedef, parameter and return value in scope must be documented;
 # any warning fails the build. INPUT comes from the ratchet list in
-# docs/doc-scope (see `make doc-check` / `make doc-report`).
+# docs/doc-scope (see the doc-check and doc-report targets).
 
 PROJECT_NAME           = zuzu
 PROJECT_BRIEF          = "the Scottish Fold microkernel"

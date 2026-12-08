@@ -1,0 +1,11 @@
+# zuzu.cmake - toolchain file for programs built against this zuzuOS sysroot.
+#
+#   cmake -DCMAKE_TOOLCHAIN_FILE=<sysroot>/share/cmake/zuzu.cmake <src>
+#
+# Then find_package(ZuzuOS REQUIRED) in the project. ZUZU_CROSS defaults to the
+# toolchain the sysroot was built with.
+
+set(ZUZU_CROSS "@ZUZU_CROSS@" CACHE STRING "Cross toolchain prefix")
+include(${CMAKE_CURRENT_LIST_DIR}/toolchain-@ZUZU_ARCH@.cmake)
+get_filename_component(_zuzu_sysroot ${CMAKE_CURRENT_LIST_DIR}/../.. ABSOLUTE)
+list(APPEND CMAKE_PREFIX_PATH ${_zuzu_sysroot})
