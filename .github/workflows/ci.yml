@@ -39,7 +39,7 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
       - name: Install SD image tools
-        run: sudo apt-get install -y dosfstools mtools cpio
+        run: sudo apt-get update && sudo apt-get install -y dosfstools mtools cpio gperf flex bison libpng-dev xxd libhtml-parser-perl
       - name: Build kernel, programs and initrd
         run: |
           cmake --preset ${{ matrix.arch }}-${{ matrix.board }} -DZUZUOS_SMOKE_TIMEOUT=180
@@ -64,7 +64,7 @@ jobs:
         run: git submodule update --init --depth 1 zuzu vendor/lvgl
       - uses: ./.github/actions/arm-toolchain
       - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y clang
+        run: sudo apt-get update && sudo apt-get install -y clang gperf flex bison libpng-dev xxd libhtml-parser-perl
       - name: Install Doxygen ${{ env.DOXYGEN_VERSION }}
         run: |
           v=${DOXYGEN_VERSION//./_}
