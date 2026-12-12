@@ -89,4 +89,4 @@ cmake --build build/hello
 | Component   | Location                   | License       | Upstream                                           |
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
-| FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
+| FatFs R0.16 | `services/fs/fsd/fatfs/`   | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
