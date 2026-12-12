@@ -13,6 +13,9 @@
 #define BROADCAST_MAC {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
 #define BROADCAST_IP 0xFFFFFFFF
 
+#define LOCALHOST_IP 0x7F000001U
+#define LOCALHOST_MASK 0xFF000000U
+
 #define LOG_TAG "netd"
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -45,11 +48,7 @@ static inline bool RateAllow(RateLimiter *rl, uint32_t rate, uint32_t burst)
     return true;
 }
 
-extern NicRing *tx_ring, *rx_ring;
-extern NicStatsBlock *stats;
-extern NicCntlBlock *cntl;
 extern Handle g_svc_port;
 extern Handle g_event;
-extern Handle g_nic_doorbell_ev; /* shared with the NIC driver: RX bit in, TX bit out */
 
 #endif

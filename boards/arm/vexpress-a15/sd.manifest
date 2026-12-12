@@ -5,6 +5,7 @@ hello_newlib
 kilo
 nettest
 ifconfig
+netctl
 cat
 ls
 logs
@@ -12,6 +13,7 @@ grep
 logger
 rm
 termtest
+nc
 vt
 zzsh
 term

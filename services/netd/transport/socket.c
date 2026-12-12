@@ -392,11 +392,11 @@ static void SocketPumpOne(Socket *s)
         SockDgramHdr h;
         ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail, &h, sizeof(h));
         uint32_t rec = (sizeof(h) + h.len + 3) & ~3u;
-        if (h.len > UDP_MAX_PAYLOAD || rec > avail) {
+        if (h.len > SOCK_DGRAM_LIMIT || rec > avail) {
             s->tx_tail = head;
             break;
         }
-        uint8_t buf[UDP_MAX_PAYLOAD];
+        static uint8_t buf[SOCK_DGRAM_LIMIT];
         ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail + sizeof(h), buf, h.len);
         if (s->port) {
             int rc = UdpSend(h.peer_ip, s->port, h.peer_port, buf, h.len);
@@ -442,14 +442,14 @@ Err SocketListen(Socket *s, NetPort port, int backlog)
         return ERR_BUSY;
     if (port == 0)
         return ERR_BADARG;
-    if (TcpPcbFindListener(netif.ip, port) >= 0)
+    if (TcpPcbFindListener(0, port) >= 0)
         return ERR_DUPLICATE;
     int slot = TcpListen(port, backlog, &g_sock_cb, s);
     if (slot < 0)
         return slot;
     s->pcb = slot;
     s->listener = true;
-    s->shm->local_ip = netif.ip;
+    s->shm->local_ip = 0;
     s->shm->local_port = port;
     s->shm->state = SOCK_STATE_LISTENING;
     return ZUZU_OK;

@@ -21,6 +21,7 @@
 #define INITRD_VA (USER_MMAP_BASE + (MAX_TCB_PAGES * PAGE_SIZE))
 #define SD_SERVICES_MANIFEST "/system/services.manifest"
 #define MANIFEST_PATH_MAX 64
+#define MANIFEST_ARGS_MAX 192
 
 typedef enum {
     SOURCE_INITRD,
@@ -33,13 +34,6 @@ typedef struct {
     Handle space;
     char path[48];
 } Kitten;
-
-/** Arguments a manifest line gives after the program's path; none when @c count is 0. */
-typedef struct {
-    char buf[MANIFEST_PATH_MAX];
-    size_t len;
-    uint32_t count;
-} KittenArgs;
 
 static Kitten g_kittens[MAX_KITTENS];
 static uint32_t g_kitten_count;
@@ -67,12 +61,19 @@ static void MonitorKitten(Handle task, Handle space, const char *path)
     Bind(EVENT_SPACE, g_monitor_ev, space, bit);
 }
 
+/** @brief argv for a manifest entry: strings back to back, as SpawnProcessAttr() takes them. */
+typedef struct {
+    char buf[MANIFEST_ARGS_MAX]; /**< argv[0] is the program's base name. */
+    size_t len;                  /**< Bytes used in buf. */
+    uint32_t argc;               /**< Strings in buf. */
+} KittenArgs;
+
 static void SpawnKitten(const void *zxf_data, size_t zxf_size, const char *path,
-                        const KittenArgs *args, const SpawnAttr *attr)
+                        const SpawnAttr *attr, const KittenArgs *args)
 {
     Spid pid;
     Handle task;
-    Err rc = SpawnProcessAttr(zxf_data, zxf_size, path, args->buf, args->len, args->count, attr,
+    Err rc = SpawnProcessAttr(zxf_data, zxf_size, path, args->buf, args->len, args->argc, attr,
                               &pid, &task);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: failed to spawn %s: %d", path, rc);
@@ -82,7 +83,7 @@ static void SpawnKitten(const void *zxf_data, size_t zxf_size, const char *path,
     MonitorKitten(task, (Handle)pid, path);
 }
 
-static void SpawnKittenFromSd(const char *path, const KittenArgs *args, const SpawnAttr *attr)
+static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const KittenArgs *args)
 {
     char sd_path[MANIFEST_PATH_MAX + 1];
     size_t n = strlen(path);
@@ -101,7 +102,7 @@ static void SpawnKittenFromSd(const char *path, const KittenArgs *args, const Sp
 
     Spid pid;
     Handle task;
-    rc = SpawnProcessObjAttr(obj, len, path, args->buf, args->len, args->count, attr, &pid, &task);
+    rc = SpawnProcessObjAttr(obj, len, path, args->buf, args->len, args->argc, attr, &pid, &task);
     HandleClose(obj);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: failed to spawn %s: %d", sd_path, rc);
@@ -207,6 +208,38 @@ static void CheckKittenState(Kitten *k)
     }
 }
 
+/** @brief Put @p n bytes of @p s into @p a as one more argv string; false if they don't fit. */
+static bool ArgsPut(KittenArgs *a, const char *s, size_t n)
+{
+    if (a->len + n + 1 > sizeof(a->buf))
+        return false;
+    memcpy(a->buf + a->len, s, n);
+    a->buf[a->len + n] = '\0';
+    a->len += n + 1;
+    a->argc++;
+    return true;
+}
+
+/** @brief argv from the program's base name and the space-separated words in [p, end). */
+static bool ParseArgs(const char *path, const char *p, const char *end, KittenArgs *a)
+{
+    a->len = 0;
+    a->argc = 0;
+    const char *name = BaseName(path);
+    if (!ArgsPut(a, name, strlen(name)))
+        return false;
+    while (p && p < end) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r'))
+            p++;
+        const char *w = p;
+        while (p < end && *p != ' ' && *p != '\t' && *p != '\r')
+            p++;
+        if (p > w && !ArgsPut(a, w, (size_t)(p - w)))
+            return false;
+    }
+    return true;
+}
+
 static bool VersionOk(void)
 {
     const Syspage *sp = (const Syspage *)SYSPAGE_VA;
@@ -289,33 +322,6 @@ static void AwaitServices(void)
     }
 }
 
-static void ParseArgs(const char *path, const char *rest, KittenArgs *args)
-{
-    const char *slash = strrchr(path, '/');
-    const char *name = slash ? slash + 1 : path;
-    const char *words[2] = {name, rest};
-    for (int w = 0; w < 2; w++) {
-        const char *p = words[w];
-        while (*p) {
-            while (*p == ' ')
-                p++;
-            if (!*p)
-                break;
-            const char *end = w == 0 ? p + strlen(p) : strchr(p, ' ');
-            if (!end)
-                end = p + strlen(p);
-            size_t n = (size_t)(end - p);
-            if (args->len + n + 1 > sizeof(args->buf))
-                return;
-            memcpy(args->buf + args->len, p, n);
-            args->buf[args->len + n] = '\0';
-            args->len += n + 1;
-            args->count++;
-            p = end;
-        }
-    }
-}
-
 static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource source,
                       bool late_pass)
 {
@@ -346,18 +352,27 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
         }
         memcpy(path, line, path_len);
         path[path_len] = '\0';
-        KittenArgs args = {.len = 0, .count = 0};
-        char *space = strchr(path, ' ');
-        if (space) {
-            *space = '\0';
-            ParseArgs(path, space + 1, &args);
-        }
 
         const char *role = pipe + 1;
         const char *field_end = memchr(role, '|', (size_t)(line_end - role));
         const char *svc_path = field_end ? field_end + 1 : NULL;
         if (!field_end)
             field_end = line_end;
+        const char *svc_end = line_end;
+        const char *arg_start = NULL;
+        if (svc_path) {
+            const char *bar = memchr(svc_path, '|', (size_t)(line_end - svc_path));
+            if (bar) {
+                svc_end = bar;
+                arg_start = bar + 1;
+            }
+        }
+        KittenArgs args;
+        if (!ParseArgs(path, arg_start, line_end, &args)) {
+            UserspaceDebugLog("rootsvc: arguments too long for %s, skipping", path);
+            line = next;
+            continue;
+        }
 
         SpawnAttr attr = {.prio = SPAWN_PRIO_INHERIT, .max_prio = SPAWN_PRIO_INHERIT};
         const char *colon = memchr(role, ':', (size_t)(field_end - role));
@@ -377,12 +392,12 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
         }
 
         if (source == SOURCE_SD) {
-            if (KittenNamed(path)) {
+            if (args.argc == 1 && KittenNamed(path)) {
                 UserspaceDebugLog("rootsvc: %s already runs from initrd, skipping SD copy", path);
                 line = next;
                 continue;
             }
-            SpawnKittenFromSd(path, &args, &attr);
+            SpawnKittenFromSd(path, &attr, &args);
         } else {
             const void *zxf_data;
             size_t zxf_size;
@@ -391,11 +406,11 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
                 line = next;
                 continue;
             }
-            SpawnKitten(zxf_data, zxf_size, path, &args, &attr);
+            SpawnKitten(zxf_data, zxf_size, path, &attr, &args);
         }
 
-        if (!late_pass && svc_path && svc_path < line_end && g_awaited_count < MAX_AWAITED) {
-            size_t n = (size_t)(line_end - svc_path);
+        if (!late_pass && svc_path && svc_path < svc_end && g_awaited_count < MAX_AWAITED) {
+            size_t n = (size_t)(svc_end - svc_path);
             while (n > 0 && (svc_path[n - 1] == '\r' || svc_path[n - 1] == ' '))
                 n--;
             if (n > 0 && n < NS_MAX_PATH) {

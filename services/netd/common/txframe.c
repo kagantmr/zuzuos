@@ -1,14 +1,16 @@
 #include "txframe.h"
 #include <zuzu/err.h>
 
-int TxFrameInit(TxFrame *f, uint16_t headroom)
+int TxFrameInit(TxFrame *f, NetInterface *nif, uint16_t headroom)
 {
-    NicFrame *slot = PacketRingReserve(tx_ring);
+    NicFrame *slot = PacketRingReserve(nif->drv.tx_ring);
     if (!slot)
         return ERR_BUFFULL;
     f->slot = slot;
+    f->nif = nif;
     f->front = headroom;
     f->end = headroom;
+    f->next_hop = 0;
     return ZUZU_OK;
 }
 

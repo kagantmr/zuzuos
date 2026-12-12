@@ -1,11 +1,13 @@
-#include "ip.h"
+#include "../common/netif.h"
 #include "../link/arp.h"
 #include "../link/eth.h"
 #include "../transport/tcp.h"
 #include "../transport/udp.h"
 #include "icmp.h"
+#include "ip.h"
+#include "route.h"
+#include "reasm.h"
 #include <convert.h>
-#include "../common/netif.h"
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +44,104 @@ uint16_t InetChecksum(uint8_t *data, size_t len)
     return InetCsumFold(InetCsumPartial(data, len, 0));
 }
 
-void IpRx(uint8_t *data, uint16_t len, const uint8_t *src_mac)
+/** @brief Fills a 20-byte IP header for a @p payload_len byte payload, DF as given. */
+static void IpFillHeader(IpHeader *hdr, Ipv4Addr src_ip, Ipv4Addr dst_ip, uint8_t protocol,
+                         uint16_t payload_len, bool df)
+{
+    hdr->version_ihl = 0x45;
+    hdr->dscp_ecn = 0;
+    hdr->total_length = htons((uint16_t)(sizeof(IpHeader) + payload_len));
+    hdr->identification = htons(id_counter++);
+    hdr->flags_fragment_offset = htons(df ? IP_FLAG_DF : 0);
+    hdr->ttl = 64;
+    hdr->protocol = protocol;
+    hdr->header_checksum = 0;
+    hdr->src_ip = src_ip;
+    hdr->dst_ip = dst_ip;
+    hdr->header_checksum = htons(InetChecksum((uint8_t *)hdr, sizeof(IpHeader)));
+}
+
+/** @brief Hands a built IP frame to lo or to ARP for its next hop. */
+static int IpOutput(TxFrame *f)
+{
+    if (f->nif == &netif_lo) {
+        MacAddr none = {0};
+        return EthSendFrame(f, none, ETH_TYPE_IP);
+    }
+    ArpSendFrame(f->next_hop, ETH_TYPE_IP, f);
+    return ZUZU_OK;
+}
+
+static bool IsSubnetBroadcast(Ipv4Addr ip)
+{
+    for (int i = 0; i < NETIF_MAX; i++) {
+        const NetInterface *n = &netifs[i];
+        if (NetifAttached(n) && n->ip && ip == NetifBroadcast(n))
+            return true;
+    }
+    return false;
+}
+
+static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
+{
+    const IpHeader *hdr = (const IpHeader *)pkt;
+    Ipv4Addr dst = hdr->dst_ip;
+    Ipv4Addr src = hdr->src_ip;
+    uint8_t hdr_len = (hdr->version_ihl & 0x0F) * 4;
+
+    if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
+        return;
+    if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
+        IsSubnetBroadcast(dst))
+        return;
+    if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
+        NetifByIp(src))
+        return;
+    if (hdr->ttl <= 1) {
+        IcmpSendError(ICMP_TIME_EXCEEDED, 0, 0, pkt, len);
+        return;
+    }
+    if (len > NIC_MTU) {
+        if (ntohs(hdr->flags_fragment_offset) & IP_FLAG_DF) {
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_FRAG, NIC_MTU, pkt, len);
+            return;
+        }
+        if (hdr_len != sizeof(IpHeader))
+            return;
+        uint8_t *copy = malloc(len);
+        if (!copy)
+            return;
+        memcpy(copy, pkt, len);
+        IpHeader *h = (IpHeader *)copy;
+        h->ttl--;
+        h->header_checksum = 0;
+        h->header_checksum = htons(InetChecksum(copy, hdr_len));
+        if (IpFragmentSend(copy, len) == ERR_NOENT)
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
+        free(copy);
+        return;
+    }
+
+    TxFrame f;
+    Err rc = TxFrameRoute(&f, dst, sizeof(EthHdr));
+    if (rc != ZUZU_OK) {
+        if (rc == ERR_NOENT) {
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
+        }
+        return;
+    }
+    uint8_t *out = TxFrameAppend(&f, len);
+    if (!out)
+        return;
+    memcpy(out, pkt, len);
+    IpHeader *h = (IpHeader *)out;
+    h->ttl--;
+    h->header_checksum = 0;
+    h->header_checksum = htons(InetChecksum(out, hdr_len));
+    ArpSendFrame(f.next_hop, ETH_TYPE_IP, &f);
+}
+
+void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac)
 {
     if (len < 20) {
         return;
@@ -53,39 +152,54 @@ void IpRx(uint8_t *data, uint16_t len, const uint8_t *src_mac)
         return; // we accept ipv4 only (for now)
     }
     uint8_t hdr_len = (hdr->version_ihl & (0x0F)) * 4;
-    if (len < hdr_len || ntohs(hdr->total_length) < hdr_len || ntohs(hdr->total_length) > len) {
+    uint16_t total_len = ntohs(hdr->total_length);
+    if (len < hdr_len || total_len < hdr_len || total_len > len) {
         return; // anomalies with length?
     }
 
     uint16_t cs = InetChecksum(data, hdr_len);
-    if (cs || (hdr->dst_ip != netif.ip && hdr->dst_ip != BROADCAST_IP)) {
+    bool local = nif == &netif_lo || hdr->dst_ip == BROADCAST_IP ||
+                 hdr->dst_ip == NetifBroadcast(nif) || NetifByIp(hdr->dst_ip) != NULL;
+    if (cs) {
+        return;
+    }
+    if (!local) {
+        IpForward(nif, data, total_len);
         return;
     }
 
     /* Header is valid and addressed to us so it's safe to cache the L2/L3
        mapping of the sender. */
-    ArpLearn(hdr->src_ip, src_mac);
+    if (nif != &netif_lo)
+        ArpLearn(nif, hdr->src_ip, src_mac);
 
-    if (ntohs(hdr->flags_fragment_offset) & IP_FLAG_MF ||
-        ntohs(hdr->flags_fragment_offset) & 0x1FFF) {
-        return; // no reassembly
+    uint8_t *whole = NULL;
+    if (ntohs(hdr->flags_fragment_offset) & (IP_FLAG_MF | IP_FRAG_OFFSET_MASK)) {
+        whole = ReasmInput(data, total_len, &total_len);
+        if (!whole)
+            return;
+        data = whole;
+        hdr = (IpHeader *)whole;
+        hdr_len = (hdr->version_ihl & 0x0F) * 4;
     }
 
     uint8_t *payload = data + hdr_len;
-    size_t payload_len = ntohs(hdr->total_length) - hdr_len;
+    size_t payload_len = total_len - hdr_len;
     switch (hdr->protocol) {
     case IP_PROTO_ICMP:
         IcmpRx(payload, payload_len, hdr->src_ip);
         break;
     case IP_PROTO_UDP:
-        UdpRecv(payload, payload_len, hdr->src_ip, hdr->dst_ip);
+        if (!UdpRecv(payload, payload_len, hdr->src_ip, hdr->dst_ip) && NetifByIp(hdr->dst_ip))
+            IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_PORT, 0, data, total_len);
         break;
     case IP_PROTO_TCP:
         TcpRx(hdr->src_ip, hdr->dst_ip, payload, payload_len);
         break;
     default:
-        return;
+        break;
     }
+    free(whole);
 }
 
 int IpSend(TxFrame *f, Ipv4Addr src_ip, Ipv4Addr dst_ip, uint8_t protocol)
@@ -101,46 +215,74 @@ int IpSend(TxFrame *f, Ipv4Addr src_ip, Ipv4Addr dst_ip, uint8_t protocol)
        header in front of them without copying anything. */
     uint16_t payload_len = TxFrameLen(f);
     if ((size_t)sizeof(IpHeader) + payload_len > NIC_MTU)
-        return ERR_OVERFLOW; /* TODO: fragment here when DF is clear */
+        return ERR_OVERFLOW;
 
     IpHeader *hdr = (IpHeader *)TxFramePrepend(f, sizeof(IpHeader));
     if (!hdr)
         return ERR_OVERFLOW;
+    IpFillHeader(hdr, src_ip, dst_ip, protocol, payload_len, true);
+    return IpOutput(f);
+}
 
-    hdr->version_ihl = 0x45;
-    hdr->dscp_ecn = 0;
-    hdr->total_length = htons(sizeof(IpHeader) + payload_len);
-    hdr->identification = htons(id_counter++);
-    hdr->flags_fragment_offset = htons(IP_FLAG_DF);
-    hdr->ttl = 64;
-    hdr->protocol = protocol;
-    hdr->header_checksum = 0;
-    hdr->src_ip = src_ip;
-    hdr->dst_ip = dst_ip;
-    hdr->header_checksum = htons(InetChecksum((uint8_t *)hdr, sizeof(IpHeader)));
+int IpFragmentSend(const uint8_t *dgram, uint16_t len)
+{
+    const IpHeader *ip = (const IpHeader *)dgram;
+    uint8_t hlen = (ip->version_ihl & 0x0F) * 4;
+    uint16_t frag = ntohs(ip->flags_fragment_offset);
+    if (frag & IP_FLAG_DF)
+        return ERR_OVERFLOW;
+    uint16_t base = frag & IP_FRAG_OFFSET_MASK;
+    bool orig_mf = frag & IP_FLAG_MF;
+    uint32_t payload = len - hlen;
+    uint32_t chunk = (NIC_MTU - hlen) & ~7u;
 
-    /* Next-hop selection: an on-link destination is resolved (ARPed) directly;
-       anything outside our subnet goes via the default gateway. The L3 dst in
-       the header stays the real destination -- only the L2 target changes.
-       Limited broadcast stays direct. Degenerate one-route case of what becomes
-       a route lookup when multiple interfaces/routes exist. */
-    Ipv4Addr next_hop = dst_ip;
-    if (dst_ip != BROADCAST_IP && ((dst_ip ^ netif.ip) & netif.netmask))
-        next_hop = netif.gateway;
-
-    ArpSendFrame(next_hop, ETH_TYPE_IP, f);
+    for (uint32_t p = 0; p < payload; p += chunk) {
+        uint32_t m = MIN(chunk, payload - p);
+        bool last = p + m >= payload;
+        TxFrame f;
+        int rc = TxFrameRoute(&f, ip->dst_ip, sizeof(EthHdr));
+        if (rc != ZUZU_OK)
+            return rc;
+        uint8_t *out = TxFrameAppend(&f, (uint16_t)(hlen + m));
+        if (!out)
+            return ERR_OVERFLOW;
+        memcpy(out, dgram, hlen);
+        memcpy(out + hlen, dgram + hlen + p, m);
+        IpHeader *h = (IpHeader *)out;
+        uint16_t flags = (!last || orig_mf) ? IP_FLAG_MF : 0;
+        h->total_length = htons((uint16_t)(hlen + m));
+        h->flags_fragment_offset = htons((uint16_t)((base + p / 8u) | flags));
+        h->header_checksum = 0;
+        h->header_checksum = htons(InetChecksum(out, hlen));
+        rc = IpOutput(&f);
+        if (rc != ZUZU_OK)
+            return rc;
+    }
     return ZUZU_OK;
 }
 
 int IpTx(uint8_t *payload, uint16_t payload_len, Ipv4Addr src_ip, Ipv4Addr dst_ip, uint8_t protocol)
 {
-    if ((size_t)sizeof(IpHeader) + payload_len > NIC_MTU)
-        return ERR_OVERFLOW; /* TODO: fragment here when DF is clear */
+    if ((size_t)sizeof(IpHeader) + payload_len > NIC_MTU) {
+        if (dst_ip != BROADCAST_IP && src_ip == 0)
+            return ERR_SYSDOWN;
+        uint32_t whole = sizeof(IpHeader) + (uint32_t)payload_len;
+        if (whole > UINT16_MAX)
+            return ERR_OVERFLOW;
+        uint8_t *dgram = malloc(whole);
+        if (!dgram)
+            return ERR_NOMEM;
+        IpFillHeader((IpHeader *)dgram, src_ip, dst_ip, protocol, payload_len, false);
+        memcpy(dgram + sizeof(IpHeader), payload, payload_len);
+        int rc = IpFragmentSend(dgram, (uint16_t)whole);
+        free(dgram);
+        return rc;
+    }
 
     /* Reserve room for the Ethernet + IP headers in front of the payload, then
        copy the caller's payload once into its final position in the slot. */
     TxFrame f;
-    int rc = TxFrameInit(&f, sizeof(EthHdr) + sizeof(IpHeader));
+    int rc = TxFrameRoute(&f, dst_ip, sizeof(EthHdr) + sizeof(IpHeader));
     if (rc != ZUZU_OK)
         return rc;
 

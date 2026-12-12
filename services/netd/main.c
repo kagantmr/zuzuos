@@ -6,6 +6,7 @@
 #include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
+#include "net/route.h"
 #include "common/globals.h"
 #include "common/netrand.h"
 #include "common/timer.h"
@@ -20,14 +21,48 @@
 #include "app/dhcp.h"
 #include "ctl.h"
 
-NicRing *tx_ring, *rx_ring;
-NicStatsBlock *stats;
-NicCntlBlock *cntl;
 Handle g_svc_port = -1;
 Handle g_event = -1;
-Handle g_nic_doorbell_ev = -1;
 
 #define LEGACY_POLL_CAP 50u
+#define NETD_DEFAULT_SERVICE "/svc/netd"
+
+/** @brief An address given on the command line as ifname=a.b.c.d/n. */
+typedef struct {
+    char name[NETIF_NAME_MAX]; /**< Interface it applies to. */
+    Ipv4Addr ip;               /**< Address. */
+    Ipv4Addr netmask;          /**< Mask built from the prefix length. */
+} StaticAddr;
+
+static const char *g_service = NETD_DEFAULT_SERVICE;
+static StaticAddr g_static[NETIF_MAX];
+static int g_static_count;
+
+/** @brief Parse "ifname=a.b.c.d/n" into the next g_static entry; false if malformed. */
+static bool ParseStaticAddr(const char *arg)
+{
+    const char *eq = strchr(arg, '=');
+    if (!eq || eq == arg || (size_t)(eq - arg) >= NETIF_NAME_MAX || g_static_count >= NETIF_MAX)
+        return false;
+
+    StaticAddr *s = &g_static[g_static_count];
+    memset(s, 0, sizeof(*s));
+    uint32_t prefix;
+    if (!Ipv4ParseCidr(eq + 1, &s->ip, &prefix))
+        return false;
+    memcpy(s->name, arg, (size_t)(eq - arg));
+    s->netmask = Ipv4PrefixMask(prefix);
+    g_static_count++;
+    return true;
+}
+
+static const StaticAddr *StaticAddrFor(const char *name)
+{
+    for (int i = 0; i < g_static_count; i++)
+        if (!strncmp(g_static[i].name, name, NETIF_NAME_MAX))
+            return &g_static[i];
+    return NULL;
+}
 
 /**
  * UDP echo handler
@@ -35,34 +70,36 @@ Handle g_nic_doorbell_ev = -1;
 static void UdpEchoHandler(Ipv4Addr src_ip, NetPort src_port, NetPort dst_port, const uint8_t *data,
                            uint16_t len)
 {
-    LOG_DEBUG(LOG_TAG, "UDP packet, from: %u.%u.%u.%u:%d, to: %u.%u.%u.%u:%d", IP4(src_ip), src_port,
-             IP4(netif.ip), dst_port);
+    LOG_DEBUG(LOG_TAG, "UDP echo from %u.%u.%u.%u:%d to port %d", IP4(src_ip), src_port, dst_port);
     UdpSend(src_ip, dst_port, src_port, data, len);
 }
 
-static bool link_up = true;
-
 static void CheckLink(void)
 {
-    bool up = !stats->link_down;
-    if (up == link_up)
-        return;
-    link_up = up;
-    if (!up) {
-        LOG_INFO(LOG_TAG, "link down");
-        ArpFlush();
-        DhcpLinkDown();
-    } else {
-        LOG_INFO(LOG_TAG, "link up");
-        DhcpLinkUp();
+    for (int i = 0; i < NETIF_MAX; i++) {
+        NetInterface *nif = &netifs[i];
+        if (!NetifAttached(nif))
+            continue;
+        bool up = !nif->drv.stats->link_down;
+        if (up == nif->link_up)
+            continue;
+        nif->link_up = up;
+        if (!up) {
+            LOG_INFO(LOG_TAG, "%s: link down", nif->name);
+            ArpFlush(nif);
+            DhcpLinkDown(nif);
+        } else {
+            LOG_INFO(LOG_TAG, "%s: link up", nif->name);
+            DhcpLinkUp(nif);
+        }
     }
 }
 
 /* Fires once the lease is first acquired: the network is now usable. */
-static __attribute__((cold)) void OnDhcpBound(void)
+static __attribute__((cold)) void OnDhcpBound(NetInterface *nif)
 {
-    LOG_INFO(LOG_TAG, "network up: ip %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u", IP4(netif.ip),
-             IP4(netif.gateway), IP4(netif.dns));
+    LOG_INFO(LOG_TAG, "network up: %s ip %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u",
+             nif->name, IP4(nif->ip), IP4(RouteGateway(nif)), IP4(nif->dns));
 }
 
 static Err InitNetdServices(void)
@@ -79,7 +116,7 @@ static Err InitNetdServices(void)
     if (g_event < 0)
         return g_event;
 
-    retval = RegisterService("/svc/netd", g_svc_port);
+    retval = RegisterService(g_service, g_svc_port);
     if (retval < 0) {
         LOG_ERROR(LOG_TAG, "registration failed");
         return retval;
@@ -88,23 +125,118 @@ static Err InitNetdServices(void)
     return retval;
 }
 
-static void RejectCall(Err err, Handle granted)
+/** @brief Publish @p req in @p nif's control block and tell its driver to apply it. */
+static Err SetRxFilter(NetInterface *nif, const NetdRxFilter *req)
 {
-    if (granted >= 0)
-        HandleClose(granted);
-    MsgWrite(&err, sizeof(err));
-    Reply(sizeof(err), -1);
-}
-
-/** @brief Publish @p req in the control block and tell the driver to apply it. */
-static Err SetRxFilter(const NetdRxFilter *req)
-{
+    NicCntlBlock *cntl = nif->drv.cntl;
     for (uint32_t i = 0; i < req->mcast_count; i++)
         for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
             cntl->mcast[i][b] = req->mcast[i][b];
     cntl->mcast_count = req->mcast_count;
     cntl->flags = req->flags & (NIC_CNTL_PROMISC | NIC_CNTL_ALLMULTI);
-    return Signal(g_nic_doorbell_ev, NIC_DOORBELL_CNTL, false);
+    return Signal(nif->drv.doorbell, NIC_DOORBELL_CNTL, false);
+}
+
+/** @brief First attached interface at slot @p start or later, then lo, or NULL. */
+static NetInterface *NetifFrom(unsigned start)
+{
+    for (unsigned i = start; i < NETIF_MAX; i++)
+        if (NetifAttached(&netifs[i]))
+            return &netifs[i];
+    return start <= NETIF_MAX ? &netif_lo : NULL;
+}
+
+/** @brief Bumped on every address or flag change; NETD_GET_NETIF reports it. */
+static uint32_t g_config_gen;
+
+/** @brief Whether the sender of @p call may change interface config; every caller is root for now. */
+static bool NetdMayConfigure(const PortWaitResult *call)
+{
+    (void)call;
+    return true;
+}
+
+/** @brief The configurable interface in slot @p index, or NULL. */
+static NetInterface *NetifAt(unsigned index)
+{
+    return index < NETIF_MAX && NetifAttached(&netifs[index]) ? &netifs[index] : NULL;
+}
+
+/** @brief Apply a NETD_IF_SET_ADDR request to @p nif. */
+static Err SetAddr(NetInterface *nif, const NetdSetAddr *req)
+{
+    if (nif->flags & NETD_IF_F_DHCP)
+        return ERR_BUSY;
+    if (req->prefix_len > 32)
+        return ERR_BADARG;
+
+    ArpFlush(nif);
+    nif->ip = req->ip;
+    nif->netmask = req->ip ? Ipv4PrefixMask(req->prefix_len) : 0;
+    RouteSetConnected(nif);
+    RouteFlush(nif, ROUTE_STATIC);
+    if (nif->ip && req->gateway) {
+        RouteAdd(0, 0, req->gateway, nif, 0, ROUTE_STATIC);
+    }
+    g_config_gen++;
+    if (nif->ip) {
+        ArpRequest(nif, nif->ip);
+        LOG_INFO(LOG_TAG, "%s: address %u.%u.%u.%u/%u", nif->name, IP4(nif->ip),
+                 (unsigned)req->prefix_len);
+    } else {
+        LOG_INFO(LOG_TAG, "%s: address cleared", nif->name);
+    }
+    return ZUZU_OK;
+}
+
+/** @brief Apply a NETD_IF_SET_FLAGS request to @p nif. */
+static Err SetFlags(NetInterface *nif, const NetdSetFlags *req)
+{
+    if ((req->set | req->clear) & ~(uint32_t)NETD_IF_F_SETTABLE)
+        return ERR_BADARG;
+    uint32_t flags = (nif->flags | req->set) & ~req->clear;
+    uint32_t changed = flags ^ nif->flags;
+
+    if (changed & NETD_IF_F_DHCP) {
+        if (flags & NETD_IF_F_DHCP) {
+            ArpFlush(nif);
+            DhcpStart(nif);
+        } else {
+            DhcpStop(nif);
+        }
+    }
+    nif->flags = (nif->flags & ~(uint32_t)NETD_IF_F_FORWARD) | (flags & NETD_IF_F_FORWARD);
+    if (changed) {
+        g_config_gen++;
+        LOG_INFO(LOG_TAG, "%s: flags 0x%x", nif->name, nif->flags);
+    }
+    return ZUZU_OK;
+}
+
+/** @brief Apply a NETD_ROUTE_ADD or NETD_ROUTE_DEL request. */
+static Err SetRoute(uint8_t op, const NetdRouteReq *req)
+{
+    if (req->prefix_len > 32)
+        return ERR_BADARG;
+    if (op == NETD_ROUTE_DEL) {
+        if (!RouteDel(req->dst, (uint8_t)req->prefix_len, ROUTE_STATIC))
+            return ERR_NOENT;
+    } else {
+        NetInterface *nif = NetifAt(req->ifindex);
+        if (!nif)
+            return ERR_NOENT;
+        if (req->gateway && (!nif->ip || !NetifOnLink(nif, req->gateway)))
+            return ERR_BADARG;
+        if (req->metric > UINT16_MAX)
+            return ERR_BADARG;
+        if (!RouteAdd(req->dst, (uint8_t)req->prefix_len, req->gateway, nif,
+                      (uint16_t)req->metric, ROUTE_STATIC))
+            return ERR_BUFFULL;
+    }
+    g_config_gen++;
+    LOG_INFO(LOG_TAG, "route %s %u.%u.%u.%u/%u", op == NETD_ROUTE_DEL ? "del" : "add",
+             IP4(req->dst), (unsigned)req->prefix_len);
+    return ZUZU_OK;
 }
 
 static void CtlReject(Err err, Handle granted)
@@ -123,23 +255,32 @@ static void HandleNetdCall(const PortWaitResult *call)
         if (call->granted >= 0)
             HandleClose(call->granted);
 
-        NetdNetif out = {
-            .ip = netif.ip, .netmask = netif.netmask, .gateway = netif.gateway, .dns = netif.dns};
-        
-        memcpy(out.mac, netif.mac, sizeof(out.mac));
-        strncpy(out.name, "eth0", sizeof(out.name) - 1);
-        if (stats) {
-            out.link_up = !stats->link_down;
-            for (int i = 0; i < NIC_STAT_COUNT; i++)
-                out.stat[i] = stats->stat[i];
+        unsigned start = call->xlen >= 2 ? ((const uint8_t *)GetMessageBox())[1] : 0;
+        NetInterface *nif = NetifFrom(start);
+        if (!nif) {
+            CtlReject(ERR_NOENT, -1);
+            return;
         }
-        if (cntl) {
-            out.rx_flags = cntl->flags;
-            out.mcast_count = cntl->mcast_count > NIC_MCAST_MAX ? NIC_MCAST_MAX : cntl->mcast_count;
-            for (uint32_t i = 0; i < out.mcast_count; i++)
-                for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
-                    out.mcast[i][b] = cntl->mcast[i][b];
-        }
+
+        const NicStatsBlock *stats = nif->drv.stats;
+        const NicCntlBlock *cntl = nif->drv.cntl;
+        NetdNetif out = {.index = nif->index,
+                         .ip = nif->ip,
+                         .netmask = nif->netmask,
+                         .gateway = RouteGateway(nif),
+                         .dns = nif->dns,
+                         .link_up = !stats->link_down,
+                         .rx_flags = cntl->flags,
+                         .flags = nif->flags,
+                         .config_gen = g_config_gen};
+        memcpy(out.mac, nif->mac, sizeof(out.mac));
+        strncpy(out.name, nif->name, sizeof(out.name) - 1);
+        for (int i = 0; i < NIC_STAT_COUNT; i++)
+            out.stat[i] = stats->stat[i];
+        out.mcast_count = cntl->mcast_count > NIC_MCAST_MAX ? NIC_MCAST_MAX : cntl->mcast_count;
+        for (uint32_t i = 0; i < out.mcast_count; i++)
+            for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
+                out.mcast[i][b] = cntl->mcast[i][b];
         MsgWrite(&out, sizeof(out));
         CtlReply(sizeof(out), -1);
     } break;
@@ -149,16 +290,81 @@ static void HandleNetdCall(const PortWaitResult *call)
 
         Err rc = ZUZU_OK;
         NetdRxFilter req;
-        if (!cntl || g_nic_doorbell_ev < 0) {
-            rc = ERR_SYSDOWN;
-        } else if (call->xlen < sizeof(req)) {
+        if (call->xlen < sizeof(req)) {
             rc = ERR_BADARG;
         } else {
             memcpy(&req, GetMessageBox(), sizeof(req));
-            if (req.mcast_count > NIC_MCAST_MAX)
+            if (!NetdMayConfigure(call))
+                rc = ERR_NOPERM;
+            else if (!NetifAt(req.index))
+                rc = ERR_NOENT;
+            else if (req.mcast_count > NIC_MCAST_MAX)
                 rc = ERR_BADARG;
             else
-                rc = SetRxFilter(&req);
+                rc = SetRxFilter(&netifs[req.index], &req);
+        }
+        MsgWrite(&rc, sizeof(rc));
+        CtlReply(sizeof(rc), -1);
+    } break;
+    case NETD_IF_SET_ADDR:
+    case NETD_IF_SET_FLAGS: {
+        if (call->granted >= 0)
+            HandleClose(call->granted);
+
+        Err rc;
+        NetInterface *nif = NULL;
+        size_t need = op == NETD_IF_SET_ADDR ? sizeof(NetdSetAddr) : sizeof(NetdSetFlags);
+        if (call->xlen < need)
+            rc = ERR_BADARG;
+        else if (!NetdMayConfigure(call))
+            rc = ERR_NOPERM;
+        else if (!(nif = NetifAt(((const uint8_t *)GetMessageBox())[3])))
+            rc = ERR_NOENT;
+        else if (op == NETD_IF_SET_ADDR) {
+            NetdSetAddr req;
+            memcpy(&req, GetMessageBox(), sizeof(req));
+            rc = SetAddr(nif, &req);
+        } else {
+            NetdSetFlags req;
+            memcpy(&req, GetMessageBox(), sizeof(req));
+            rc = SetFlags(nif, &req);
+        }
+        MsgWrite(&rc, sizeof(rc));
+        CtlReply(sizeof(rc), -1);
+    } break;
+    case NETD_ROUTE_GET: {
+        if (call->granted >= 0)
+            HandleClose(call->granted);
+
+        unsigned index = call->xlen >= sizeof(NetdGetRoute) ? ((const uint8_t *)GetMessageBox())[3] : 0;
+        const Route *r = RouteAt(index);
+        if (!r) {
+            CtlReject(ERR_NOENT, -1);
+            return;
+        }
+        NetdRoute out = {.dst = r->dst,
+                         .prefix_len = r->prefix_len,
+                         .gateway = r->gateway,
+                         .ifindex = r->nif->index,
+                         .metric = r->metric,
+                         .origin = r->origin};
+        MsgWrite(&out, sizeof(out));
+        CtlReply(sizeof(out), -1);
+    } break;
+    case NETD_ROUTE_ADD:
+    case NETD_ROUTE_DEL: {
+        if (call->granted >= 0)
+            HandleClose(call->granted);
+
+        Err rc;
+        NetdRouteReq req;
+        if (call->xlen < sizeof(req)) {
+            rc = ERR_BADARG;
+        } else if (!NetdMayConfigure(call)) {
+            rc = ERR_NOPERM;
+        } else {
+            memcpy(&req, GetMessageBox(), sizeof(req));
+            rc = SetRoute(op, &req);
         }
         MsgWrite(&rc, sizeof(rc));
         CtlReply(sizeof(rc), -1);
@@ -170,113 +376,70 @@ static void HandleNetdCall(const PortWaitResult *call)
     }
 }
 
-static Err CheckStage(const PortWaitResult *r, uint8_t opcode, Marker drv_marker)
+/** @brief tcpip side of a driver handshake: installs the rings the ctl thread mapped. */
+static __attribute__((cold)) void ApplyAttach(const CtlAttach *a)
 {
-    if (r->xlen != 1 || *(uint8_t *)GetMessageBox() != opcode)
-        return ERR_BADARG;
-    if (r->granted < 0)
-        return ERR_BADHANDLE;
-    if (r->sender != drv_marker)
-        return ERR_BADHANDLE;
-    return ZUZU_OK;
-}
+    NetInterface *nif = &netifs[a->slot];
+    NetifDriver old = nif->drv;
 
-/**
- * @brief Whenever a NIC sends NETD_DRVHANDSHAKE_INIT, does the 3-message handshake.
- */
-static __attribute__((cold)) Err PerformDriverHandshake(PortWaitResult res)
-{
-    if (res.granted < 0) {
-        RejectCall(ERR_BADHANDLE, -1);
-        return ERR_BADHANDLE;
-    }
-    g_nic_doorbell_ev = res.granted;
+    memcpy(nif->mac, a->mac, sizeof(nif->mac));
+    memcpy(nif->name, a->name, sizeof(nif->name));
+    nif->drv.tx_ring = a->tx_ring;
+    nif->drv.rx_ring = a->rx_ring;
+    nif->drv.stats = (NicStatsBlock *)((uint8_t *)a->rx_ring + NIC_STATS_OFFSET);
+    nif->drv.cntl = (NicCntlBlock *)((uint8_t *)a->rx_ring + NIC_CNTL_OFFSET);
+    nif->drv.doorbell = a->doorbell;
+    nif->link_up = !nif->drv.stats->link_down;
 
-    Marker drv_marker = res.sender;
-    const uint8_t *msg = GetMessageBox();
-    memcpy(&netif.mac[0], msg + 1, 4); // mac lo
-    memcpy(&netif.mac[4], msg + 5, 2); // low 16 bits of mac hi
-
-    Err rc = ZUZU_OK;
-    MsgWrite(&rc, sizeof(rc));
-    PortWaitResult r = ReplyRecvPort(sizeof(rc), -1, g_svc_port, TIMEOUT_INFINITE);
-    if (r.status != ZUZU_OK)
-        return r.status;
-    rc = CheckStage(&r, NETD_DRVHANDSHAKE_STAGE2, drv_marker);
-    if (rc != ZUZU_OK) {
-        RejectCall(rc, r.granted);
-        return rc;
-    }
-    tx_ring = (NicRing *)MemMap(r.granted, 0, PROT_RW);
-    if (PtrIsErr(tx_ring)) {
-        RejectCall(ERR_BADHANDLE, r.granted);
-        return ERR_BADHANDLE;
-    }
-
-    rc = ZUZU_OK;
-    MsgWrite(&rc, sizeof(rc));
-    r = ReplyRecvPort(sizeof(rc), -1, g_svc_port, TIMEOUT_INFINITE);
-    if (r.status != ZUZU_OK)
-        return r.status;
-    rc = CheckStage(&r, NETD_DRVHANDSHAKE_STAGE3, drv_marker);
-    if (rc != ZUZU_OK) {
-        RejectCall(rc, r.granted);
-        return rc;
-    }
-    rx_ring = (NicRing *)MemMap(r.granted, 0, PROT_RW);
-    if (PtrIsErr(rx_ring)) {
-        RejectCall(ERR_BADHANDLE, r.granted);
-        return ERR_BADHANDLE;
-    }
-    stats = (NicStatsBlock *)((uint8_t *)rx_ring + NIC_STATS_OFFSET);
-    cntl = (NicCntlBlock *)((uint8_t *)rx_ring + NIC_CNTL_OFFSET);
-
-    Handle bell;
-    rc = HandleDup(g_event, PERM_SEND | PERM_TXFR, MARKER_NONE, &bell);
-    if (rc != ZUZU_OK) {
-        RejectCall(rc, -1);
-        return rc;
-    }
-
-    MsgWriter w;
-    MsgWriterInit(&w);
-    MsgPutU32(&w, ZUZU_OK);
-    MsgPutStr(&w, "eth0");
-    rc = Reply(w.off, bell);
-    HandleClose(bell);
-    return rc;
-}
-
-static Err WaitForDriver(void)
-{
-    Err retval = ZUZU_OK;
-    while (1) {
-        PortWaitResult res = WaitOnPort(g_svc_port, TIMEOUT_INFINITE);
-        if (res.status != ZUZU_OK)
-            return res.status;
-        // see if we got a proper handshake initiation
-        if (res.xlen >= 9 && *((uint8_t *)GetMessageBox()) == NETD_DRVHANDSHAKE_INIT) {
-            retval = PerformDriverHandshake(res);
-            if (retval < 0)
-                return retval;
-            break;
+    if (!a->reattach) {
+        const StaticAddr *s = StaticAddrFor(nif->name);
+        if (!s) {
+            DhcpStart(nif);
+            return;
         }
-
-        RejectCall(ERR_BADARG, res.granted);
+        nif->ip = s->ip;
+        nif->netmask = s->netmask;
+        RouteSetConnected(nif);
+        LOG_INFO(LOG_TAG, "%s: static %u.%u.%u.%u mask %u.%u.%u.%u", nif->name, IP4(nif->ip),
+                 IP4(nif->netmask));
+        return;
     }
-    return retval;
+
+    if (old.cntl) {
+        for (uint32_t i = 0; i < NIC_MCAST_MAX; i++)
+            for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
+                nif->drv.cntl->mcast[i][b] = old.cntl->mcast[i][b];
+        nif->drv.cntl->mcast_count = old.cntl->mcast_count;
+        nif->drv.cntl->flags = old.cntl->flags;
+        Signal(nif->drv.doorbell, NIC_DOORBELL_CNTL, false);
+    }
+    if (old.tx_ring)
+        MemUnmap(old.tx_ring);
+    if (old.rx_ring)
+        MemUnmap(old.rx_ring);
+    if (old.doorbell >= 0)
+        HandleClose(old.doorbell);
+
+    ArpFlush(nif);
+    DhcpLinkUp(nif);
 }
 
-int main()
+int main(int argc, char **argv)
 {
     Err retval = ZUZU_OK;
+
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '/') {
+            g_service = argv[i];
+        } else if (!ParseStaticAddr(argv[i])) {
+            LOG_ERROR(LOG_TAG, "bad argument %s (want /svc/name or ifname=a.b.c.d/n)", argv[i]);
+            return ERR_BADARG;
+        }
+    }
+
+    NetifInit();
 
     retval = InitNetdServices();
-    if (retval < 0)
-        return retval;
-
-    /* then wait for a driver to register, because without a driver netd wouldnt do anything */
-    retval = WaitForDriver();
     if (retval < 0)
         return retval;
 
@@ -291,7 +454,7 @@ int main()
     UdpInit();
     PortInit();
     DnsInit();
-    DhcpInit(OnDhcpBound); /* kicks off DORA; OnDhcpBound fires when bound */
+    DhcpInit(OnDhcpBound); /* each attached netif starts its client; OnDhcpBound fires when bound */
     
     UdpBind(7, UdpEchoHandler);
 
@@ -305,7 +468,7 @@ int main()
         /* 1. size the sleep: until the next timer, but never longer than the
             cap, so the legacy pollers still get serviced. */
         uint32_t now = NetNowMs();
-        uint32_t next = TimerNextDeadline();
+        uint32_t next = TimerNextDeadline(LEGACY_POLL_CAP);
         uint32_t sleep_ms;
         if (next == TIMER_NO_DEADLINE)
             sleep_ms = LEGACY_POLL_CAP;
@@ -313,6 +476,8 @@ int main()
             sleep_ms = TIMEOUT_POLL; /* already overdue: don't block */
         else
             sleep_ms = next - now > LEGACY_POLL_CAP ? LEGACY_POLL_CAP : next - now;
+        if (PacketRingPeek(netif_lo.drv.rx_ring))
+            sleep_ms = TIMEOUT_POLL;
 
         /* 2. one wait for the driver, the ctl mailbox and every session */
         EventWaitResult ev = WaitOnEvent(g_event, sleep_ms, 0, false);
@@ -320,13 +485,29 @@ int main()
 
         /* 3. DRAIN RX FIRST: process inbound before any timer fires */
         NicFrame *frame;
-        while ((frame = PacketRingPeek(rx_ring)) != NULL) {
-            EthRx(frame->data, (uint16_t)frame->len);
-            PacketRingConsume(rx_ring);
+        for (int i = 0; i < NETIF_MAX; i++) {
+            while ((frame = PacketRingPeek(netifs[i].drv.rx_ring)) != NULL) {
+                EthRx(&netifs[i], frame->data, (uint16_t)frame->len);
+                PacketRingConsume(netifs[i].drv.rx_ring);
+            }
+        }
+        for (int budget = NIC_RING_DEPTH;
+             budget > 0 && (frame = PacketRingPeek(netif_lo.drv.rx_ring)) != NULL; budget--) {
+            netif_lo.drv.stats->stat[NIC_STAT_TX_PACKETS]++;
+            netif_lo.drv.stats->stat[NIC_STAT_RX_PACKETS]++;
+            EthRx(&netif_lo, frame->data, (uint16_t)frame->len);
+            PacketRingConsume(netif_lo.drv.rx_ring);
         }
 
         PortWaitResult call;
         while (CtlNextCall(&call)) {
+            if (call.xlen == sizeof(CtlAttach) &&
+                *(const uint8_t *)GetMessageBox() == CTL_OP_ATTACH) {
+                CtlAttach a;
+                memcpy(&a, GetMessageBox(), sizeof(a));
+                ApplyAttach(&a);
+                continue;
+            }
             if (!SessionHandle(&call))
                 HandleNetdCall(&call);
         }
