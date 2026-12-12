@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check out the kernel
-        run: git submodule update --init --depth 1 zuzu
+        run: git submodule update --init --depth 1 zuzu vendor/lvgl
       - uses: ./.github/actions/arm-toolchain
         with:
           target: ${{ matrix.target }}
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check out the kernel
-        run: git submodule update --init --depth 1 zuzu
+        run: git submodule update --init --depth 1 zuzu vendor/lvgl
       - uses: ./.github/actions/arm-toolchain
       - name: Install clang
         run: sudo apt-get update && sudo apt-get install -y clang
