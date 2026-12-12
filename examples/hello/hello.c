@@ -8,7 +8,7 @@
 int main(int argc, char **argv)
 {
     char out[128];
-    const char *in = argc > 1 ? argv[1] : "/bin/../etc/./services.manifest";
+    const char *in = argc > 1 ? argv[1] : "/bin/../system/./services.manifest";
 
     if (!PathNormalize(in, out, sizeof(out))) {
         printf("hello: %s does not fit\n", in);
