@@ -6,6 +6,7 @@
 #   boot.serial.manifest   optional: UART shell, no display stack; smoke boots it
 #   sd.manifest            programs on the SD card, in /bin
 #   services.manifest      optional: services rootsvc starts from the SD card, in /sbin
+#   startup                optional: zzsh script the boot manifest runs, on the SD card
 # ZUZUOS_{BOOT,SD,SVC}_MANIFEST replace the board's (SVC NONE drops it).
 
 set(ZUZUOS_IMAGE_DIR ${CMAKE_BINARY_DIR})
@@ -20,7 +21,8 @@ function(_zuzuos_manifest_progs out file)
       continue()
     endif()
     string(REGEX REPLACE "\\|.*" "" _p "${_l}")
-    string(REGEX REPLACE "[ \t]" "" _p "${_p}")
+    string(STRIP "${_p}" _p)
+    string(REGEX REPLACE "[ \t].*" "" _p "${_p}")
     get_filename_component(_p "${_p}" NAME)
     if(NOT TARGET ${_p})
       message(FATAL_ERROR "${file} lists ${_p}, but no zuzu_add_program() declares it")
@@ -135,8 +137,10 @@ endif()
 add_custom_target(initrd ALL DEPENDS ${_initrds})
 
 # ---- SD card -------------------------------------------------------------------------
-# /bin and /sbin programs, /etc/services.manifest, sdroot/, and the zlibc sysroot
-# (include/, lib/crt0.o, lib/lib*.a) for the on-device compiler.
+# /bin and /sbin programs, /system/services.manifest, the board's startup script as
+# /system/startup, sdroot/, and the zlibc sysroot (include/, lib/crt0.o, lib/lib*.a)
+# for the on-device compiler. A program's ZUZUOS_SD_COPY property lists
+# <dir>=<src> pairs: every file under <src> is copied into <dir>.
 set(ZUZUOS_SD_IMG ${ZUZUOS_IMAGE_DIR}/sd.img)
 set(ZUZUOS_SD_SIZE_MB 64 CACHE STRING "SD image size in MiB")
 set(_sd_stage ${ZUZUOS_IMAGE_DIR}/sdcard)
@@ -149,10 +153,19 @@ foreach(_l IN LISTS _sd_libs)
   list(APPEND _sd_archives $<TARGET_FILE:zuzu_${_l}>)
 endforeach()
 set(_sd_zxf)
+set(_sd_copy)
 foreach(_p IN LISTS ZUZUOS_SD_PROGS ZUZUOS_SVC_PROGS)
   list(APPEND _sd_zxf ${_zxf_dir}/${_p}.zxf)
+  get_target_property(_c ${_p} ZUZUOS_SD_COPY)
+  if(_c)
+    list(APPEND _sd_copy ${_c})
+  endif()
 endforeach()
 file(GLOB_RECURSE _sdroot CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/sdroot/*)
+set(_boot_rc "")
+if(EXISTS ${_bd}/startup)
+  set(_boot_rc ${_bd}/startup)
+endif()
 
 file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/sdstage-vars.cmake CONTENT
 "set(STAGE [[${_sd_stage}]])
@@ -160,7 +173,9 @@ set(ZXF_DIR [[${_zxf_dir}]])
 set(SD_PROGS [[${ZUZUOS_SD_PROGS}]])
 set(SVC_PROGS [[${ZUZUOS_SVC_PROGS}]])
 set(SVC_MANIFEST [[${_svc}]])
+set(BOOT_RC [[${_boot_rc}]])
 set(SDROOT [[${CMAKE_SOURCE_DIR}/sdroot]])
+set(SD_COPY [[${_sd_copy}]])
 set(INCLUDE_DIRS [[${_sd_inc}]])
 set(ARCHIVES [[${_sd_archives}]])
 set(CRT0 [[$<TARGET_OBJECTS:zuzu_crt0>]])
@@ -178,7 +193,7 @@ add_custom_command(
           -P ${CMAKE_SOURCE_DIR}/cmake/sdstage.cmake
   COMMAND ${ZUZUOS_SH} ${CMAKE_SOURCE_DIR}/scripts/mkfatimg.sh
           ${ZUZUOS_SD_IMG} ${_sd_stage} ${ZUZUOS_SD_SIZE_MB} ZUZU
-  DEPENDS ${_sd_zxf} ${_svc} ${_sdroot} ${_sd_lib_tgts} $<TARGET_OBJECTS:zuzu_crt0>
+  DEPENDS ${_sd_zxf} ${_svc} ${_boot_rc} ${_sdroot} ${_sd_lib_tgts} $<TARGET_OBJECTS:zuzu_crt0>
           ${CMAKE_BINARY_DIR}/sdstage-vars.cmake
           ${CMAKE_SOURCE_DIR}/cmake/sdstage.cmake ${CMAKE_SOURCE_DIR}/scripts/mkfatimg.sh
   COMMENT "IMG ${ZUZUOS_SD_IMG}"

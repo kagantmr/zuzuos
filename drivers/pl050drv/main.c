@@ -1,8 +1,8 @@
 #include "kmi.h"
 #include "ps2dec.h"
 #include <dev/devm.h>
-#include <dev/keymap.h>
-#include <zuzu/tty.h>
+#include <dev/protocols/input.h>
+#include <stddef.h>
 #include <util/log.h>
 #include <zuzu/shm_ring.h>
 #include <zuzu/service.h>
@@ -18,10 +18,21 @@ typedef struct {
     volatile Pl050Mmio *kmi;
     Handle kmi_dev_h;
     Ps2Decoder dec;
-    KeymapState keymap;
     KmiRole role;
     uint8_t irq_pos;
+    uint8_t pkt[3];
+    uint8_t pkt_len;
+    uint8_t buttons;
 } KmiPort;
+
+#define MOUSE_SYNC 0x08u
+#define MOUSE_X_SIGN 0x10u
+#define MOUSE_Y_SIGN 0x20u
+#define MOUSE_OVERFLOW 0xC0u
+#define MOUSE_BUTTONS 0x07u
+
+static Handle g_gfx = -1;
+static InputPush g_push = {.cmd = INPUT_CMD_PUSH};
 
 /**
  * shared, we bind 2 irqs into 1 event
@@ -30,10 +41,6 @@ static Handle g_kmi_irq_ev = -1;
 static KmiPort ports[2];
 static Handle g_devsvc_port = -1;
 
-#define BIT_TTY 2
-#define TTY_ALIAS "fbcons"
-static TtyConn g_tty;
-static bool g_tty_up;
 
 #define KMI_TX_TIMEOUT_MS 20
 
@@ -192,6 +199,17 @@ static Err PortProbe(KmiPort *p)
         p->role = KMI_ROLE_KBD;
     }
 
+    if (p->role == KMI_ROLE_MOUSE) {
+        rc = KmiSendAck(p, 0xF4);
+        if (rc != ZUZU_OK) {
+            LOG_ERROR(LOG_TAG, "port %u: enable reporting failed: %s", n, StrToError(rc));
+            p->role = KMI_ROLE_NONE;
+            return rc;
+        }
+        p->pkt_len = 0;
+        p->buttons = 0;
+    }
+
     if (p->role == KMI_ROLE_KBD) {
         rc = KmiSendAck(p, 0xF4);
         if (rc != ZUZU_OK) {
@@ -200,54 +218,88 @@ static Err PortProbe(KmiPort *p)
             return rc;
         }
         Ps2DecoderInit(&p->dec);
-        KeymapInit(&p->keymap);
     }
     return ZUZU_OK;
 }
 
+static void FlushInput(void)
+{
+    if (g_push.count == 0)
+        return;
+    if (g_gfx < 0)
+        g_gfx = LookupService("/svc/gfx");
+    if (g_gfx >= 0) {
+        uint32_t len = (uint32_t)(offsetof(InputPush, ev) + g_push.count * sizeof(InputEvent));
+        MsgWrite(&g_push, len);
+        uint32_t got = 0;
+        Err rc = CallPort(g_gfx, len, -1, &got, NULL);
+        if (rc != ZUZU_OK) {
+            HandleClose(g_gfx);
+            g_gfx = -1;
+        }
+    }
+    g_push.count = 0;
+}
+
+static void QueueInput(uint16_t type, uint16_t code, int32_t value)
+{
+    if (g_push.count == INPUT_PUSH_MAX)
+        FlushInput();
+    g_push.ev[g_push.count++] =
+        (InputEvent){.type = type, .code = code, .value = value, .time_ms = (uint32_t)UptimeMs()};
+}
+
+static void MouseFeed(KmiPort *p, uint8_t byte)
+{
+    if (p->pkt_len == 0 && !(byte & MOUSE_SYNC))
+        return;
+    p->pkt[p->pkt_len++] = byte;
+    if (p->pkt_len < sizeof(p->pkt))
+        return;
+    p->pkt_len = 0;
+
+    uint8_t b0 = p->pkt[0];
+    if (b0 & MOUSE_OVERFLOW)
+        return;
+    int32_t dx = (int32_t)p->pkt[1] - ((b0 & MOUSE_X_SIGN) ? 256 : 0);
+    int32_t dy = (int32_t)p->pkt[2] - ((b0 & MOUSE_Y_SIGN) ? 256 : 0);
+
+    uint8_t buttons = b0 & MOUSE_BUTTONS;
+    uint8_t changed = buttons ^ p->buttons;
+    p->buttons = buttons;
+
+    if (dx)
+        QueueInput(INPUT_EV_REL, INPUT_REL_X, dx);
+    if (dy)
+        QueueInput(INPUT_EV_REL, INPUT_REL_Y, -dy);
+    if (changed & 0x01u)
+        QueueInput(INPUT_EV_BTN, INPUT_BTN_LEFT, (buttons & 0x01u) != 0);
+    if (changed & 0x02u)
+        QueueInput(INPUT_EV_BTN, INPUT_BTN_RIGHT, (buttons & 0x02u) != 0);
+    if (changed & 0x04u)
+        QueueInput(INPUT_EV_BTN, INPUT_BTN_MIDDLE, (buttons & 0x04u) != 0);
+    if (dx || dy || changed)
+        QueueInput(INPUT_EV_SYN, 0, 0);
+}
+
 static void PortDrain(KmiPort *p)
 {
-    bool pushed = false;
     while (p->kmi->stat & KMISTAT_RXFULL) {
         uint8_t byte = (uint8_t)p->kmi->data;
+        if (p->role == KMI_ROLE_MOUSE) {
+            MouseFeed(p, byte);
+            continue;
+        }
         if (p->role != KMI_ROLE_KBD)
             continue;
 
         Ps2KeyEvent ev;
         if (!Ps2DecoderFeed(&p->dec, byte, &ev))
             continue;
-        // LOG_DEBUG(LOG_TAG, "port %u usage %02x %s", (unsigned)p->irq_pos, ev.usage, ev.pressed ? "down" : "up");
-
-        uint8_t seq[KEYMAP_MAX_SEQ];
-        size_t n = KeymapFeed(&p->keymap, ev.usage, ev.pressed, seq, sizeof(seq));
-        if (n == 0 || !g_tty_up)
-            continue;
-        if (ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)n) != n)
-            LOG_WARN(LOG_TAG, "tty input ring full, key dropped");
-        pushed = true;
+        QueueInput(INPUT_EV_KEY, ev.usage, ev.pressed ? 1 : 0);
+        QueueInput(INPUT_EV_SYN, 0, 0);
     }
-    if (pushed)
-        Signal(g_tty.doorbell, 1U << g_tty.bit, false);
-}
-
-static void TtyConnect(void)
-{
-    Handle tty_port;
-    for (;;) {
-        tty_port = LookupService("/svc/tty");
-        if (tty_port >= 0)
-            break;
-        Sleep(10);
-    }
-
-    Err rc = TtyClientConnectDir(tty_port, TTY_PROVIDE, TTY_ALIAS, TTY_DIR_IN, g_kmi_irq_ev,
-                                 BIT_TTY, &g_tty);
-    if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "tty provide failed: %s", StrToError(rc));
-        return;
-    }
-    g_tty_up = true;
-    LOG_INFO(LOG_TAG, "feeding tty endpoint %s", TTY_ALIAS);
+    FlushInput();
 }
 
 int main()
@@ -282,9 +334,6 @@ int main()
         LOG_ERROR(LOG_TAG, "no keyboard or mouse found");
         return ERR_NOENT;
     }
-
-    if (ports[0].role == KMI_ROLE_KBD || ports[1].role == KMI_ROLE_KBD)
-        TtyConnect();
 
     if (ports[0].role) ports[0].kmi->cr = KMICR_EN | KMICR_RXINTREN;
     if (ports[1].role) ports[1].kmi->cr = KMICR_EN | KMICR_RXINTREN;

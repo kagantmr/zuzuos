@@ -5,7 +5,7 @@
 #   doc-check    strict docs over docs/doc-scope (@file, doxygen, clang)
 #   doc-report   the same checks for one path not yet in scope: DIR=<path> in the environment
 
-set(_sep_dirs "lib drivers services shell utils apps tests")
+set(_sep_dirs "lib drivers services shell gui utils apps tests")
 add_custom_target(sep-check
   COMMAND sh -c "hits=$(grep -rnE --include='*.c' --include='*.h' --include='*.S' \
 '#include [<\"](core|kernel|drivers|klib|generated|config|arch|arch_impl)/' ${_sep_dirs}); \

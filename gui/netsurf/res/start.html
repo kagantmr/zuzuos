@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>zuzuOS Web</title>
+<style>
+body { background: #c0c0c0; margin: 0; font-family: sans-serif; color: #000; }
+.bar { background: #8a4b00; color: #fff; padding: 6px 12px; font-weight: bold; }
+.page { margin: 16px auto; width: 92%; background: #fff; border: 2px solid #808080; padding: 12px 16px; }
+h1 { font-size: 150%; margin: 4px 0 12px 0; }
+h2 { font-size: 110%; margin: 18px 0 6px 0; border-bottom: 1px solid #808080; }
+form { margin: 8px 0; }
+input[type=text] { width: 60%; }
+ul { margin: 4px 0; }
+li { margin: 3px 0; }
+.note { color: #404040; font-size: 90%; }
+</style>
+</head>
+<body>
+<div class="bar">zuzuOS Web</div>
+<div class="page">
+<h1>Welcome to the web on zuzuOS</h1>
+<p>This browser speaks plain HTTP only. Secure (https) pages will not open directly, but the
+search below returns plain copies of them.</p>
+
+<h2>Search</h2>
+<form action="http://frogfind.com/" method="get">
+<input type="text" name="q" value="">
+<input type="submit" value="Search">
+</form>
+<p class="note">Search by FrogFind, a search engine for old and small browsers.</p>
+
+<h2>Places that work over plain HTTP</h2>
+<ul>
+<li><a href="http://68k.news/">68k.news</a> &mdash; news headlines as simple pages</li>
+<li><a href="http://wiby.me/">Wiby</a> &mdash; a search engine for small, classic web pages</li>
+<li><a href="http://info.cern.ch/">info.cern.ch</a> &mdash; the first website</li>
+<li><a href="http://textfiles.com/">textfiles.com</a> &mdash; text files from the BBS era</li>
+</ul>
+
+<h2>About this browser</h2>
+<ul>
+<li><a href="about:credits">NetSurf credits</a></li>
+<li><a href="about:licence">NetSurf licence</a></li>
+</ul>
+</div>
+</body>
+</html>

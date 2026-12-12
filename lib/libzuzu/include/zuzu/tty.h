@@ -84,6 +84,11 @@ _Static_assert(sizeof(TtyShm) <= 4096, "TtyShm must fit in the one shared page")
 #define TTY_DIR_OUT (1u << 1)
 /** @brief Provider direction: both, as a UART. The default. */
 #define TTY_DIR_BOTH (TTY_DIR_IN | TTY_DIR_OUT)
+/**
+ * @brief Provider flag, alongside the TTY_DIR_* bits: programs reach this endpoint only by naming
+ * it, never as the default. For terminals inside other programs, such as a GUI window.
+ */
+#define TTY_EP_EXPLICIT (1u << 2)
 /** @brief Give ttysvc the caller's event. TtyNotifyRequest; grants the event. */
 #define TTY_NOTIFY 3
 /** @brief Set a consumer's mode. TtySetModeRequest. */
@@ -195,6 +200,7 @@ typedef struct {
     Err status;     /**< ZUZU_OK, or an error code. */
     uint32_t bit;   /**< Bit to ring on ttysvc's doorbell. */
     uint32_t index; /**< Session index for later requests. */
+    char alias[TTY_NAME_MAX]; /**< Endpoint the session was attached to. */
 } TtyConnectReply;
 
 /**
@@ -222,6 +228,7 @@ typedef struct {
     Handle live;     /**< Port this client owns; ttysvc watches it to notice the client's death. */
     Handle my_event; /**< The caller's event, which ttysvc rings. */
     uint32_t my_bit; /**< Bit ttysvc rings on @c my_event. */
+    char alias[TTY_NAME_MAX]; /**< Endpoint the session is on. */
 } TtyConn;
 
 /**
@@ -324,6 +331,8 @@ static inline Err TtyClientConnectDir(Handle tty_port, uint32_t cmd, const char 
     c->doorbell = doorbell;
     c->bit = rep.bit;
     c->index = rep.index;
+    __builtin_memcpy(c->alias, rep.alias, TTY_NAME_MAX);
+    c->alias[TTY_NAME_MAX - 1] = '\0';
 
     c->live = CreatePort();
     if (c->live >= 0) {

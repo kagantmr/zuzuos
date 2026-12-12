@@ -39,6 +39,9 @@ zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
 file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
 zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
 
+file(GLOB _zgfx_src CONFIGURE_DEPENDS libzgfx/src/*.c)
+zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
+
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
 zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs util)
 
@@ -47,8 +50,9 @@ set(_lvgl ${CMAKE_SOURCE_DIR}/vendor/lvgl)
 if(EXISTS ${_lvgl}/src)
   file(GLOB_RECURSE _lvgl_src ${_lvgl}/src/*.c)
   list(FILTER _lvgl_src EXCLUDE REGEX "^${_lvgl}/src/(drivers|libs)/")
-  zuzu_add_library(lvgl LIBC zlibc NOINSTALL DEPS ztask
-    SOURCES ${_lvgl_src} liblvgl/src/lv_os_zuzu.c
+  file(GLOB _lvgl_glue CONFIGURE_DEPENDS liblvgl/src/*.c)
+  zuzu_add_library(lvgl LIBC zlibc NOINSTALL DEPS ztask zgfx
+    SOURCES ${_lvgl_src} ${_lvgl_glue}
     INCLUDE liblvgl/include ${_lvgl})
   set_target_properties(zuzu_lvgl PROPERTIES EXCLUDE_FROM_ALL ON)
   target_include_directories(zuzu_lvgl PRIVATE ${_lvgl}/src/osal)

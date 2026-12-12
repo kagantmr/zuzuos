@@ -92,11 +92,22 @@ int StdioOpenTty(void)
         return -1;
     }
     TtyConnPipes(&g_conn, &g_tty[0], &g_tty[1], &g_tty[2]);
+    if (!g_alias[0])
+        __builtin_strcpy(g_alias, g_conn.alias);
     g_state = STDIO_READY;
     return 0;
 }
 
 void StdioCloseTty(void) { Disconnect(); }
+
+void StdioSetTtyAlias(const char *alias)
+{
+    if (!alias || __builtin_strlen(alias) >= TTY_NAME_MAX || g_state == STDIO_READY)
+        return;
+    __builtin_strcpy(g_alias, alias);
+}
+
+const char *StdioTtyAlias(void) { return g_alias; }
 
 int StdioRouteTty(const char *alias)
 {

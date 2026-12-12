@@ -1,0 +1,5 @@
+homepage_url:file:///system/netsurf/start.html
+window_width:800
+window_height:560
+max_fetchers:6
+max_fetchers_per_host:2

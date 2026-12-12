@@ -47,6 +47,7 @@ typedef struct {
     int fg;       /* session slot of the foreground consumer, or -1 */
     uint32_t cols; /* window size reported by a provider, 0 while unknown */
     uint32_t rows;
+    bool explicit_only; /* never picked as the default endpoint */
 } Endpoint;
 
 static Session g_sessions[MAX_SESSIONS];
@@ -257,6 +258,8 @@ static int DefaultEndpoint(void)
     for (int i = 0; i < MAX_ENDPOINTS; i++) {
         if (!g_endpoints[i].in_use || ProviderCount(&g_endpoints[i]) == 0)
             continue;
+        if (g_endpoints[i].explicit_only)
+            continue;
         if (g_endpoints[i].fg < 0)
             return i;
         if (first < 0)
@@ -313,7 +316,7 @@ static void HandleConnect(bool provider, const PortWaitResult *r)
     bool new_ep = false;
     Err err = ZUZU_OK;
     if (provider) {
-        if (req.dir & ~TTY_DIR_BOTH)
+        if (req.dir & ~(TTY_DIR_BOTH | TTY_EP_EXPLICIT))
             err = ERR_BADARG;
         if (req.alias[0] == '\0')
             AutoAlias(req.alias);
@@ -362,7 +365,9 @@ static void HandleConnect(bool provider, const PortWaitResult *r)
     Session *s = &g_sessions[slot];
     *s = (Session){.in_use = true,
                    .provider = provider,
-                   .dir = provider ? (req.dir ? req.dir : TTY_DIR_BOTH) : 0,
+                   .dir = provider ? ((req.dir & TTY_DIR_BOTH) ? (req.dir & TTY_DIR_BOTH)
+                                                               : TTY_DIR_BOTH)
+                                   : 0,
                    .endpoint = ep,
                    .order = g_order++,
                    .shm = (TtyShm *)va,
@@ -373,12 +378,15 @@ static void HandleConnect(bool provider, const PortWaitResult *r)
     if (g_gen[slot] == 0)
         g_gen[slot] = 1;
     memset(s->shm, 0, sizeof(*s->shm));
+    if (provider && (req.dir & TTY_EP_EXPLICIT))
+        g_endpoints[ep].explicit_only = true;
     ShmRingInit(&s->shm->up_hdr, TTY_RING_DATA_SIZE);
     ShmRingInit(&s->shm->down_hdr, TTY_RING_DATA_SIZE);
     ShmRingInit(&s->shm->err_hdr, TTY_ERR_DATA_SIZE);
 
     TtyConnectReply rep = {
         .status = ZUZU_OK, .bit = SESSION_BIT(slot), .index = SESSION_INDEX(g_gen[slot], slot)};
+    memcpy(rep.alias, g_endpoints[ep].alias, TTY_NAME_MAX);
     memcpy(GetMessageBox(), &rep, sizeof(rep));
     Err rc = Reply(sizeof(rep), (Handle)bell.r1);
     HandleClose((Handle)bell.r1);
@@ -742,15 +750,34 @@ static void InterruptOthers(const Endpoint *ep, const Session *fg)
 static bool ProcessInbound(Session *f, const Endpoint *ep, uint8_t c)
 {
     bool ok = ProcessInboundOne(f, ep, c);
-    if (ok && c == 0x03)
+    if (ok && c == 0x03 && (f->mode & TTY_ISIG))
         InterruptOthers(ep, f);
     return ok;
 }
 
+/* With nobody reading, typed bytes wait for the next reader, except that a ^C
+ * still interrupts every session on the endpoint and takes the bytes before it. */
+static void RouteUnread(Session *p, const Endpoint *ep)
+{
+    uint32_t avail = UpAvail(p);
+    for (uint32_t i = 0; i < avail; i++) {
+        if (p->shm->up_data[(p->up_tail + i) & (TTY_RING_DATA_SIZE - 1)] != 0x03)
+            continue;
+        for (uint32_t k = 0; k <= i; k++)
+            UpDrop(p);
+        InterruptOthers(ep, NULL);
+        if (HasOutput(ep) && OutFree(ep) >= 4)
+            OutPushStr(ep, "^C\r\n");
+        return;
+    }
+}
+
 static void RouteInbound(Session *p, Session *f, const Endpoint *ep)
 {
-    if (!f)
+    if (!f) {
+        RouteUnread(p, ep);
         return;
+    }
     while (UpAvail(p) > 0) {
         if (!ProcessInbound(f, ep, UpPeek(p)))
             break;
