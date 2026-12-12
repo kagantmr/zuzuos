@@ -34,6 +34,7 @@ static uint64_t g_sumsq;
 static uint32_t g_min;
 static uint32_t g_max;
 static uint32_t g_over;
+static uint32_t g_early;
 static Worker g_workers[MAX_WORKERS];
 
 static const uint16_t kPermille[] = {0, 10, 50, 100, 250, 500, 750, 900, 950, 990, 999, 1000};
@@ -45,6 +46,7 @@ typedef struct {
     uint32_t mean;
     uint32_t sd;
     uint32_t over;
+    uint32_t early;
     uint64_t ops;
     uint32_t workers;
 } Result;
@@ -134,6 +136,8 @@ static void SummaryLine(const Result *r)
            (unsigned)r->n, mn, avg, med, p99, p999, mx);
     if (r->over)
         printf("  overruns %u", (unsigned)r->over);
+    if (r->early)
+        printf("  early %u", (unsigned)r->early);
     printf("\n");
 }
 
@@ -161,6 +165,7 @@ static void Analyze(Result *r, uint32_t n)
 {
     r->n = n;
     r->over = g_over;
+    r->early = g_early;
     r->mean = (uint32_t)(g_sum / n);
     uint64_t m2 = g_sumsq / n;
     uint64_t mm = (uint64_t)r->mean * r->mean;
@@ -221,6 +226,7 @@ static uint32_t Measure(uint32_t n)
     g_min = UINT32_MAX;
     g_max = 0;
     g_over = 0;
+    g_early = 0;
     for (uint32_t i = 0; i < WARMUP; i++)
         Sleep(g_interval_ms);
     uint64_t t0_us = UptimeUs();
@@ -228,6 +234,9 @@ static uint32_t Measure(uint32_t n)
         uint64_t t0 = UptimeCounts();
         Sleep(g_interval_ms);
         uint64_t d = UptimeCounts() - t0;
+        /* A wake before the deadline is a timer bug, not zero latency: count it. */
+        if (d < want)
+            g_early++;
         uint32_t v = (uint32_t)UptimeCountsTo(d > want ? d - want : 0, 1000000000u);
         if (i < g_cap)
             g_lat[i] = v;
@@ -293,6 +302,7 @@ static void RunLoad(const Load *l, uint32_t n)
     OutMeta("workers", "%u", (unsigned)nw);
     OutMeta("ops", "%llu", (unsigned long long)ops);
     OutMeta("overruns", "%u", (unsigned)r->over);
+    OutMeta("early_wakes", "%u", (unsigned)r->early);
     WriteDetail(r);
     OutFlush();
 }
