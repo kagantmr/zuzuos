@@ -15,9 +15,8 @@ Each board's packing lists are under `boards/<arch>/<board>/`.
 
 ## Build
 
-CMake 3.31+, Ninja, Python 3, QEMU, and an Arm GNU Toolchain that bundles newlib
-(`arm-none-eabi` and `aarch64-none-elf`); the kernel builds with its own default
-toolchain.
+Needs CMake 3.31+, Ninja, Python 3, QEMU, and an Arm GNU Toolchain that bundles newlib
+(`arm-none-eabi` or `aarch64-none-elf`)
 
 ```bash
 git submodule update --init
@@ -36,7 +35,7 @@ cmake --build --preset arm-vexpress-a15 --target smoke
 ```
 
 To build against a kernel checkout next to this one instead of the submodule, put
-a preset in `CMakeUserPresets.json` (untracked) that inherits one of ours and sets
+a preset in `CMakeUserPresets.json` that inherits one of the repository and sets
 `ZUZU_SOURCE_DIR`, with its own `binaryDir`:
 
 ```json
@@ -89,4 +88,4 @@ cmake --build build/hello
 | Component   | Location                   | License       | Upstream                                           |
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
-| FatFs R0.16 | `services/fs/fsd/fatfs/`   | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
+| FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
