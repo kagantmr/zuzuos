@@ -1,10 +1,14 @@
 zuzu_add_program(netd
-  LIBS zuzu::dev zuzu::net zuzu::util
+  LIBS zuzu::dev zuzu::net zuzu::util zuzu::ztask
   SOURCES
     app/dhcp.c
+    app/dns.c
+    common/netif.c
+    common/netmq.c
     common/netrand.c
     common/timer.c
     common/txframe.c
+    ctl.c
     link/arp.c
     link/eth.c
     main.c
