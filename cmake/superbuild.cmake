@@ -15,7 +15,7 @@
 # its own boards/<arch>/<board>/ manifests.
 #
 # Targets forwarded to the userland build: run, debug, smoke, sdimg, bootfs,
-# bootimg, sysroot, sep-check, doc-check, doc-report. kernel-menuconfig and
+# bootimg, sysroot, sep-check, doc-check, doc-report, docs-site. kernel-menuconfig and
 # menuconfig edit the kernel and zuzuOS configs. smoke-all smokes every preset.
 
 include(ExternalProject)
@@ -129,7 +129,7 @@ ExternalProject_Add(userland
   USES_TERMINAL_CONFIGURE ON
   USES_TERMINAL_BUILD ON)
 
-foreach(_t run debug smoke sdimg bootfs bootimg sysroot sep-check doc-check doc-report menuconfig)
+foreach(_t run debug smoke sdimg bootfs bootimg sysroot sep-check doc-check doc-report docs-site menuconfig)
   add_custom_target(${_t}
     COMMAND ${CMAKE_COMMAND} --build ${ZUZUOS_OS_BIN} --target ${_t}
     DEPENDS userland

@@ -16,3 +16,12 @@ lib/libc/include/*.h
 lib/libposix/include/*.h
 lib/libposix/include/sys/*.h
 lib/liblvgl/include/*.h
+
+# Kernel ABI and arch headers, from the zuzu submodule.
+zuzu/abi/include/zuzu/*.h
+zuzu/abi/arch/arm/include/zuzu/arch/*.h
+zuzu/common/include/*.h
+zuzu/common/arch/arm/include/cpu/*.h
+zuzu/arch/include/arch/*.h
+zuzu/arch/arm/include/arch_impl/*.h
+zuzu/arch/arm/include/gicv2.h

@@ -4,6 +4,7 @@
 #                lib/ are on its include path, so this catches a leak early)
 #   doc-check    strict docs over docs/doc-scope (@file, doxygen, clang)
 #   doc-report   the same checks for one path not yet in scope: DIR=<path> in the environment
+#   docs-site    regenerate the zuzu-docs Reference into ZUZU_DOCS_OUT (zuzu and zuzuOS headers)
 
 set(_sep_dirs "lib drivers services shell gui utils apps tests")
 add_custom_target(sep-check
@@ -43,4 +44,12 @@ add_custom_target(doc-check
 add_custom_target(doc-report
   COMMAND sh -c "[ -n \"$DIR\" ] || { echo 'doc-report: set DIR=<path>'; exit 1; }; exec \"$@\" \"$DIR\"" doc-report ${_doc_check}
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+set(ZUZU_DOCS_OUT ${CMAKE_SOURCE_DIR}/../zuzu-docs CACHE PATH "zuzu-docs checkout docs-site writes into")
+add_custom_target(docs-site
+  COMMAND sh scripts/docs_site.sh ${ZUZU_DOCS_OUT}
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  USES_TERMINAL
+  COMMENT "Regenerating zuzu-docs pages"
   VERBATIM)
