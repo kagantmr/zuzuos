@@ -1,7 +1,6 @@
 # zuzuOS
 
 Userland and system images for the [zuzu](https://github.com/kagantmr/zuzu) microkernel.
-The kernel is the `zuzu/` submodule, pinned to a known-good commit.
 
 ```
 programs     drivers/ services/ shell/ utils/ apps/ tests/
@@ -35,23 +34,6 @@ cmake --build --preset arm-vexpress-a15
 ```bash
 cmake --build --preset arm-vexpress-a15 --target smoke
 ```
-
-`cmake --list-presets` lists the boards. The build directory is `build/<preset>/`:
-the kernel build in `kernel/`, its SDK in `sdk/`, and the userland in `os/`
-(`initrd.cpio`, `sd.img`, `bin/*.elf`).
-
-| Target              | What it does                                                    |
-| ------------------- | --------------------------------------------------------------- |
-| `run` / `debug`     | boot under QEMU (`NET=bridged\|pcap`, `GRAPHIC=1` from the env) |
-| `smoke`             | boot headless and check it came up                              |
-| `smoke-all`         | configure, build and smoke every preset                         |
-| `sdimg`             | the SD card image                                               |
-| `bootfs`/`bootimg`  | the Pi 4 boot partition; `rpi4-firmware` fetches the firmware   |
-| `menuconfig`        | the zuzuOS config (`LOG_LEVEL`, optimization, debug)            |
-| `kernel-menuconfig` | the kernel config                                               |
-| `sysroot`           | install the sysroot in `build/<preset>/os/sysroot/`             |
-| `sep-check`         | fail if userland includes kernel headers                        |
-| `doc-check`         | strict docs over `docs/doc-scope`; `doc-report` with `DIR=`     |
 
 To build against a kernel checkout next to this one instead of the submodule, put
 a preset in `CMakeUserPresets.json` (untracked) that inherits one of ours and sets
