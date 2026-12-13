@@ -1,27 +1,32 @@
 zuzu_add_program(netd
   LIBS zuzu::dev zuzu::net zuzu::util zuzu::ztask
   SOURCES
-    app/dhcp.c
-    app/dns.c
-    common/netif.c
-    common/netmq.c
-    common/netrand.c
-    common/timer.c
-    common/txframe.c
-    ctl.c
-    link/arp.c
-    link/eth.c
+    api/session.c
+    api/socket.c
+    apps/dns.c
+    apps/echo.c
+    config/attach.c
+    config/ctl.c
+    config/ops.c
+    core/netrand.c
+    core/timer.c
+    core/txframe.c
+    ipv4/arp.c
+    ipv4/dhcp.c
+    ipv4/icmp.c
+    ipv4/ip.c
+    ipv4/reasm.c
+    ipv4/route.c
     main.c
-    net/icmp.c
-    net/ip.c
-    net/reasm.c
-    net/route.c
-    transport/port.c
-    transport/session.c
-    transport/socket.c
-    transport/tcp.c
-    transport/tcp_in.c
-    transport/tcp_opts.c
-    transport/tcp_out.c
-    transport/tcp_pcb.c
-    transport/udp.c)
+    netif/eth.c
+    netif/netif.c
+    netif/netmq.c
+    tcp/tcp.c
+    tcp/tcp_in.c
+    tcp/tcp_opts.c
+    tcp/tcp_out.c
+    tcp/tcp_pcb.c
+    udp/port.c
+    udp/udp.c)
+
+target_include_directories(netd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
