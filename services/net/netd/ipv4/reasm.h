@@ -7,7 +7,7 @@
 #ifndef NETD_NET_REASM_H
 #define NETD_NET_REASM_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include <stdint.h>
 
 /** @brief Largest datagram, header excluded, that reassembly rebuilds. */

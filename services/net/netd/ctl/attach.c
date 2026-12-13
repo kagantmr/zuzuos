@@ -1,5 +1,5 @@
-#include "config/attach.h"
-#include "core/globals.h"
+#include "ctl/attach.h"
+#include "base/globals.h"
 #include "ipv4/arp.h"
 #include "ipv4/dhcp.h"
 #include "ipv4/route.h"

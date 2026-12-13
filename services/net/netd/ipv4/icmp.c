@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <util/log.h>
 #include "netif/netif.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include <string.h>
 
 #define LOG_TAG "netd"

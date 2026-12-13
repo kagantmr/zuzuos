@@ -1,7 +1,7 @@
 #include "api/session.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include "api/socket.h"
-#include "config/ctl.h"
+#include "ctl/ctl.h"
 #include <net/protocols/nic.h>
 #include <string.h>
 #include <util/log.h>

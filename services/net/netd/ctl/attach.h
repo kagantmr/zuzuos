@@ -7,7 +7,7 @@
 #ifndef NETD_ATTACH_H
 #define NETD_ATTACH_H
 
-#include "config/ctl.h"
+#include "ctl/ctl.h"
 #include <stdbool.h>
 
 /**

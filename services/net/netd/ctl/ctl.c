@@ -1,5 +1,5 @@
-#include "config/ctl.h"
-#include "core/globals.h"
+#include "ctl/ctl.h"
+#include "base/globals.h"
 #include "netif/netmq.h"
 #include <net/protocols/netd.h>
 #include <net/socket.h>

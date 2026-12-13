@@ -7,7 +7,7 @@
 #ifndef NETD_NETIF_H
 #define NETD_NETIF_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include <convert.h>
 #include <net/packetring.h>
 #include <net/protocols/netd.h>

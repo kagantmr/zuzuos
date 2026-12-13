@@ -1,4 +1,4 @@
-#include "core/netrand.h"
+#include "base/netrand.h"
 #include <cpu/cycles.h>
 #include "netif/netif.h"
 

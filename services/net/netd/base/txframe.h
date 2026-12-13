@@ -1,7 +1,7 @@
 #ifndef NETD_TXFRAME_H
 #define NETD_TXFRAME_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include "netif/netif.h"
 #include <net/packetring.h>
 #include <zuzu/types.h>

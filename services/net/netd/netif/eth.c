@@ -1,5 +1,5 @@
 #include "netif/eth.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include "ipv4/ip.h"
 #include "ipv4/arp.h"
 #include <net/protocols/nic.h>

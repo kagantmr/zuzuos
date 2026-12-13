@@ -1,8 +1,8 @@
 #ifndef NETD_ETHERNET_H
 #define NETD_ETHERNET_H
 
-#include "core/globals.h"
-#include "core/txframe.h"
+#include "base/globals.h"
+#include "base/txframe.h"
 #include <convert.h>
 #include <net/packetring.h>
 #include <zuzu/types.h>

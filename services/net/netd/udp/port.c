@@ -1,5 +1,5 @@
 #include "udp/port.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include <stdint.h>
 
 /* Sized to the demux table: every held port ends up bound there too. */

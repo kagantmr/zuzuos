@@ -1,8 +1,8 @@
 #ifndef IP_H
 #define IP_H
 
-#include "core/globals.h"
-#include "core/txframe.h"
+#include "base/globals.h"
+#include "base/txframe.h"
 #include <stddef.h>
 #include <stdint.h>
 

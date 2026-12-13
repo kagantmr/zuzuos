@@ -1,4 +1,4 @@
-#include "core/txframe.h"
+#include "base/txframe.h"
 #include <zuzu/err.h>
 
 int TxFrameInit(TxFrame *f, NetInterface *nif, uint16_t headroom)

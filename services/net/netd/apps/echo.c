@@ -1,5 +1,5 @@
 #include "apps/echo.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include "udp/udp.h"
 #include <util/log.h>
 

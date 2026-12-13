@@ -5,12 +5,12 @@ zuzu_add_program(netd
     api/socket.c
     apps/dns.c
     apps/echo.c
-    config/attach.c
-    config/ctl.c
-    config/ops.c
-    core/netrand.c
-    core/timer.c
-    core/txframe.c
+    base/netrand.c
+    base/timer.c
+    base/txframe.c
+    ctl/attach.c
+    ctl/ctl.c
+    ctl/ops.c
     ipv4/arp.c
     ipv4/dhcp.c
     ipv4/icmp.c

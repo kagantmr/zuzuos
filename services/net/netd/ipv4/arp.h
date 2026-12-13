@@ -1,8 +1,8 @@
 #ifndef NETD_ARP_H
 #define NETD_ARP_H
 
-#include "core/globals.h"
-#include "core/txframe.h"
+#include "base/globals.h"
+#include "base/txframe.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <vector.h>

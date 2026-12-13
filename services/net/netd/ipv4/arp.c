@@ -1,5 +1,5 @@
 #include "ipv4/arp.h"
-#include "core/globals.h"
+#include "base/globals.h"
 #include "netif/eth.h"
 #include <stdbool.h>
 #include <stdio.h>

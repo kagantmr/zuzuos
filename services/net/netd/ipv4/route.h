@@ -7,9 +7,9 @@
 #ifndef NETD_NET_ROUTE_H
 #define NETD_NET_ROUTE_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include "netif/netif.h"
-#include "core/txframe.h"
+#include "base/txframe.h"
 #include <stddef.h>
 #include <stdint.h>
 

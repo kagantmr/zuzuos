@@ -1,4 +1,4 @@
-#include "core/netrand.h"
+#include "base/netrand.h"
 #include "ipv4/ip.h"
 #include "udp/port.h"
 #include "tcp/tcp.h"

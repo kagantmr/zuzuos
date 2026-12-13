@@ -1,7 +1,7 @@
 #ifndef PORT_H
 #define PORT_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include <stdbool.h>
 #include <zuzu/types.h>
 

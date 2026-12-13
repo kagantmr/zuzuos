@@ -1,7 +1,7 @@
 #ifndef NETRAND_H
 #define NETRAND_H
 
-#include "core/globals.h"
+#include "base/globals.h"
 #include <zuzu/types.h>
 
 void NetRandInit(void);

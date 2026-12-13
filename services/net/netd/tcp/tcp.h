@@ -1,8 +1,8 @@
 #ifndef TCP_H
 #define TCP_H
 
-#include "core/globals.h"
-#include "core/timer.h"
+#include "base/globals.h"
+#include "base/timer.h"
 #include <zuzu/types.h>
 
 typedef struct __attribute__((packed)) {

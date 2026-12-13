@@ -1,5 +1,5 @@
-#include "core/timer.h"
-#include "core/globals.h"
+#include "base/timer.h"
+#include "base/globals.h"
 
 _Static_assert((TIMER_WHEEL_SLOTS & (TIMER_WHEEL_SLOTS - 1)) == 0,
                "TIMER_WHEEL_SLOTS must be a power of two");

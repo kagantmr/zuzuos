@@ -1,6 +1,6 @@
 #include "apps/dns.h"
-#include "core/globals.h"
-#include "core/txframe.h"
+#include "base/globals.h"
+#include "base/txframe.h"
 #include "netif/netif.h"
 #include "udp/port.h"
 #include "udp/udp.h"
