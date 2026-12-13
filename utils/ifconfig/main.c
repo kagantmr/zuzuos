@@ -64,7 +64,7 @@ static bool ParseMac(const char *s, MacAddr mac)
 
 #define USAGE                                                                                      \
     "usage: ifconfig [-S netd-service] [ifname [a.b.c.d/n [gw a.b.c.d] | 0 | dhcp on|off |\n"      \
-    "                forward on|off | promisc|allmulti on|off | mcast [mac ...]] |\n"     \
+    "                forward on|off | nat on|off  | promisc|allmulti on|off | mcast [mac ...]] |\n"     \
     "                wait <seconds>]\n"
 
 /** @brief Send the @p len byte request in the message box and return netd's Err reply. */
@@ -256,6 +256,9 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[1], "forward")) {
             what = "forwarding";
             rc = SetFlag(netd, &nif, NETD_IF_F_FORWARD, argc, argv);
+        } else if (!strcmp(argv[1], "nat")) {
+            what = "nat";
+            rc = SetFlag(netd, &nif, NETD_IF_F_NAT, argc, argv);
         } else if (!strcmp(argv[1], "0") || strchr(argv[1], '/')) {
             what = "the address";
             rc = SetAddress(netd, &nif, argc, argv);

@@ -66,12 +66,12 @@ typedef enum {
 typedef enum {
     NETD_IF_F_DHCP = 1u << 0,     /**< A DHCP client configures the address. */
     NETD_IF_F_FORWARD = 1u << 1,  /**< Packets for other hosts arriving here may be forwarded. */
-    NETD_IF_F_NAT = 1u << 2,      /**< Reserved: NAPT on traffic leaving here. */
+    NETD_IF_F_NAT = 1u << 2,      /**< NAPT on traffic leaving here. */
     NETD_IF_F_LOOPBACK = 1u << 3, /**< The loopback interface; read-only. */
 } NetdIfFlag;
 
 /** @brief Flags NETD_IF_SET_FLAGS may change. */
-#define NETD_IF_F_SETTABLE (NETD_IF_F_DHCP | NETD_IF_F_FORWARD)
+#define NETD_IF_F_SETTABLE (NETD_IF_F_DHCP | NETD_IF_F_FORWARD | NETD_IF_F_NAT)
 
 /** @brief Request carrying a bare NetdOpcode; currently unused. */
 typedef struct {

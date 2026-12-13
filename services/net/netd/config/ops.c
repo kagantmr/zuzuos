@@ -93,6 +93,7 @@ static Err SetFlags(NetInterface *nif, const NetdSetFlags *req)
         }
     }
     nif->flags = (nif->flags & ~(uint32_t)NETD_IF_F_FORWARD) | (flags & NETD_IF_F_FORWARD);
+    nif->flags = (nif->flags & ~(uint32_t)NETD_IF_F_NAT) | (flags & NETD_IF_F_NAT);
     if (changed) {
         g_config_gen++;
         LOG_INFO(LOG_TAG, "%s: flags 0x%x", nif->name, nif->flags);

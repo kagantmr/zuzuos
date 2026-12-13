@@ -1,12 +1,12 @@
-#include "netif/netif.h"
+#include "ipv4/ip.h"
 #include "ipv4/arp.h"
+#include "ipv4/icmp.h"
+#include "ipv4/reasm.h"
+#include "ipv4/route.h"
 #include "netif/eth.h"
+#include "netif/netif.h"
 #include "tcp/tcp.h"
 #include "udp/udp.h"
-#include "ipv4/icmp.h"
-#include "ipv4/ip.h"
-#include "ipv4/route.h"
-#include "ipv4/reasm.h"
 #include <convert.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -42,6 +42,20 @@ uint16_t InetCsumFold(uint32_t accum)
 uint16_t InetChecksum(uint8_t *data, size_t len)
 {
     return InetCsumFold(InetCsumPartial(data, len, 0));
+}
+
+void CsumAdjust16(uint16_t *csum, uint16_t old_v, uint16_t new_v)
+{
+    uint32_t s = (uint16_t)~*csum + (uint16_t)~old_v + new_v;
+    s = (s & 0xFFFF) + (s >> 16);
+    s = (s & 0xFFFF) + (s >> 16);
+    *csum = (uint16_t)~s;
+}
+
+void CsumAdjust32(uint16_t *csum, uint32_t old_v, uint32_t new_v)
+{
+    CsumAdjust16(csum, (uint16_t)old_v, (uint16_t)new_v);
+    CsumAdjust16(csum, (uint16_t)(old_v >> 16), (uint16_t)(new_v >> 16));
 }
 
 /** @brief Fills a 20-byte IP header for a @p payload_len byte payload, DF as given. */
