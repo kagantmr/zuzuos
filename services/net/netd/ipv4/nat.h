@@ -53,4 +53,23 @@ void NatInit(void);
  */
 bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len);
 
+/**
+ * @brief This represents the fate of the packet after routing rules are applied.
+ */
+typedef enum {
+    NAT_LOCAL,   /**< This packet will go into the system. */
+    NAT_FORWARD, /**< This packet will be forwarded. */
+    NAT_DROP     /**< This packet will be dropped. */
+} NatVerdict;
+
+/**
+ * @brief Applies decision rules to an inbound packet.
+ *
+ * @param[in] pkt The packet to decide on.
+ * @param[in] len The length of the packet.
+ *
+ * @return The final verdict.
+ */
+NatVerdict NatInbound(uint8_t *pkt, uint16_t len);
+
 #endif

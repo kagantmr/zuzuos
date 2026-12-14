@@ -181,6 +181,16 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
     if (cs) {
         return;
     }
+    NetInterface *wan = NetifByIp(hdr->dst_ip);
+    if (wan && (wan->flags & NETD_IF_F_NAT)) {
+        NatVerdict v = NatInbound(data, total_len);
+        if (v == NAT_DROP)
+            return;
+        if (v == NAT_FORWARD) {
+            IpForward(nif, data, total_len);
+            return;
+        }
+    }
     if (!local) {
         IpForward(nif, data, total_len);
         return;
