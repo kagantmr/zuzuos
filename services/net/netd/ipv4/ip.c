@@ -2,6 +2,7 @@
 #include "ipv4/arp.h"
 #include "ipv4/icmp.h"
 #include "ipv4/reasm.h"
+#include "ipv4/nat.h"
 #include "ipv4/route.h"
 #include "netif/eth.h"
 #include "netif/netif.h"
@@ -150,6 +151,9 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
     memcpy(out, pkt, len);
     IpHeader *h = (IpHeader *)out;
     h->ttl--;
+    // nat route hook
+    if ((f.nif->flags & NETD_IF_F_NAT) && f.nif != in && !NatOutbound(f.nif, out, len))
+        return;
     h->header_checksum = 0;
     h->header_checksum = htons(InetChecksum(out, hdr_len));
     ArpSendFrame(f.next_hop, ETH_TYPE_IP, &f);

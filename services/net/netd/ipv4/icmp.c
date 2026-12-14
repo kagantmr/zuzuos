@@ -1,12 +1,12 @@
 #include "ipv4/icmp.h"
+#include "base/globals.h"
 #include "ipv4/ip.h"
+#include "netif/netif.h"
 #include <convert.h>
 #include <malloc.h>
 #include <stdio.h>
-#include <util/log.h>
-#include "netif/netif.h"
-#include "base/globals.h"
 #include <string.h>
+#include <util/log.h>
 
 #define LOG_TAG "netd"
 

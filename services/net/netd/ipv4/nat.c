@@ -1,6 +1,7 @@
 #include "ipv4/nat.h"
 #include "base/globals.h"
 #include "base/netrand.h"
+#include "ipv4/ip.h"
 #include <convert.h>
 #include <string.h>
 
@@ -205,4 +206,57 @@ static uint16_t SessGet(uint16_t map, Ipv4Addr rem_ip, NetPort rem_port)
 {
     uint16_t i = SessFind(map, rem_ip);
     return i != NAT_NONE ? i : SessNew(map, rem_ip, rem_port);
+}
+
+bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
+{
+    const IpHeader *ip = (const IpHeader *)pkt;
+    bool udp = ip->protocol == IP_PROTO_UDP;
+    bool tcp = ip->protocol == IP_PROTO_TCP;
+    uint8_t hdr_len = (ip->version_ihl & 0x0F) * 4;
+    if (hdr_len < sizeof(IpHeader))
+        return false;
+    if (!tcp && !udp)
+        return false;
+
+    uint16_t need = udp ? 8 : 20;
+    if (len < hdr_len + need)
+        return false;
+
+    if (ntohs(ip->flags_fragment_offset) & IP_FRAG_OFFSET_MASK)
+        return false;
+
+    uint8_t *l4 = pkt + hdr_len;
+    Ipv4Addr src_ip = ip->src_ip;
+    Ipv4Addr dst_ip = ip->dst_ip;
+    NetPort src_port, dst_port;
+    memcpy(&src_port, l4 + 0, 2);
+    memcpy(&dst_port, l4 + 2, 2);
+
+    uint16_t m = MapGet(ip->protocol, src_ip, src_port);
+    if (m == NAT_NONE)
+        return false;
+    uint16_t s = SessGet(m, dst_ip, dst_port);
+    if (s == NAT_NONE)
+        return false;
+
+    g_sess[s].expire_ms = NetNowMs() + NAT_TIMEOUT_MS;
+    Ipv4Addr new_ip = out->ip;
+    NetPort new_port = g_maps[m].ext_port;
+    uint8_t *csum_at = l4 + (udp ? 6 : 16);
+    uint16_t csum;
+    memcpy(&csum, csum_at, 2);
+
+    bool skip = udp && csum == 0;
+    if (!skip) {
+        CsumAdjust32(&csum, src_ip, new_ip);
+        CsumAdjust16(&csum, src_port, new_port);
+        if (udp && csum == 0)
+            csum = 0xFFFF;
+        memcpy(csum_at, &csum, 2);
+    }
+
+    memcpy(&((IpHeader *)pkt)->src_ip, &new_ip, 4);
+    memcpy(l4 + 0, &new_port, 2);
+    return true;
 }

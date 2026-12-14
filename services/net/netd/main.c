@@ -18,6 +18,7 @@
 #include "base/timer.h"
 #include "ipv4/arp.h"
 #include "ipv4/dhcp.h"
+#include "ipv4/nat.h"
 #include "ipv4/route.h"
 #include "netif/eth.h"
 #include "tcp/tcp.h"
@@ -107,6 +108,7 @@ int main(int argc, char **argv)
 
     TimerInit();
     NetRandInit();
+    NatInit();
 
     retval = SessionInit(g_event);
     if (retval < 0)
@@ -117,7 +119,7 @@ int main(int argc, char **argv)
     PortInit();
     DnsInit();
     DhcpInit(OnDhcpBound); /* each attached netif starts its client; OnDhcpBound fires when bound */
-    
+
     EchoInit();
 
     retval = CtlStart();

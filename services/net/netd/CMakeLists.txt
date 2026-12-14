@@ -15,6 +15,7 @@ zuzu_add_program(netd
     ipv4/dhcp.c
     ipv4/icmp.c
     ipv4/ip.c
+    ipv4/nat.c
     ipv4/reasm.c
     ipv4/route.c
     main.c
