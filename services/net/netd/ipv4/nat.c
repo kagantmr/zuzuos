@@ -1,8 +1,10 @@
 #include "ipv4/nat.h"
 #include "base/globals.h"
 #include "base/netrand.h"
+#include "ipv4/icmp.h"
 #include "ipv4/ip.h"
 #include <convert.h>
+#include <stddef.h>
 #include <string.h>
 
 #define NAT_LAN_HEADS 256
@@ -208,102 +210,135 @@ static uint16_t SessGet(uint16_t map, Ipv4Addr rem_ip, NetPort rem_port)
     return i != NAT_NONE ? i : SessNew(map, rem_ip, rem_port);
 }
 
-bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
+/** @brief Where the fields NAT rewrites sit in one parsed packet. */
+typedef struct {
+    IpHeader *ip;       /**< IP header. */
+    uint8_t *l4;        /**< Header after the IP header. */
+    uint8_t proto;      /**< IP protocol number. */
+    uint8_t csum_off;   /**< Offset of the L4 checksum in @c l4. */
+    uint8_t src_id_off; /**< Offset of the source port or identifier in @c l4. */
+    uint8_t dst_id_off; /**< Offset of the destination port or identifier in @c l4. */
+    bool pseudo;        /**< The checksum covers the IP addresses. */
+    bool zero_csum;     /**< A checksum of 0 means none (UDP). */
+    NetPort src_id;     /**< Source port or identifier, network order. */
+    NetPort dst_id;     /**< Destination port or identifier, network order. */
+} NatPkt;
+
+/** @brief Fills @p p from @p pkt; false if NAT can't translate it. */
+static bool NatParse(uint8_t *pkt, uint16_t len, NatPkt *p, bool inbound)
 {
-    const IpHeader *ip = (const IpHeader *)pkt;
-    bool udp = ip->protocol == IP_PROTO_UDP;
-    bool tcp = ip->protocol == IP_PROTO_TCP;
+    IpHeader *ip = (IpHeader *)pkt;
     uint8_t hdr_len = (ip->version_ihl & 0x0F) * 4;
     if (hdr_len < sizeof(IpHeader))
         return false;
-    if (!tcp && !udp)
-        return false;
-
-    uint16_t need = udp ? 8 : 20;
-    if (len < hdr_len + need)
-        return false;
-
     if (ntohs(ip->flags_fragment_offset) & IP_FRAG_OFFSET_MASK)
         return false;
 
-    uint8_t *l4 = pkt + hdr_len;
-    Ipv4Addr src_ip = ip->src_ip;
-    Ipv4Addr dst_ip = ip->dst_ip;
-    NetPort src_port, dst_port;
-    memcpy(&src_port, l4 + 0, 2);
-    memcpy(&dst_port, l4 + 2, 2);
-
-    uint16_t m = MapGet(ip->protocol, src_ip, src_port);
-    if (m == NAT_NONE)
+    uint8_t need;
+    switch (ip->protocol) {
+    case IP_PROTO_UDP:
+        need = 8;
+        *p = (NatPkt){
+            .csum_off = 6, .src_id_off = 0, .dst_id_off = 2, .pseudo = true, .zero_csum = true};
+        break;
+    case IP_PROTO_TCP:
+        need = 20;
+        *p = (NatPkt){.csum_off = 16, .src_id_off = 0, .dst_id_off = 2, .pseudo = true};
+        break;
+    case IP_PROTO_ICMP:
+        need = 8;
+        *p = (NatPkt){.csum_off = 2, .src_id_off = 4, .dst_id_off = 4, .pseudo = false};
+        break;
+    default:
         return false;
-    uint16_t s = SessGet(m, dst_ip, dst_port);
-    if (s == NAT_NONE)
+    }
+    if (len < hdr_len + need)
+        return false;
+    if (ip->protocol == IP_PROTO_ICMP && pkt[hdr_len] != (inbound ? 0 : 8))
         return false;
 
-    g_sess[s].expire_ms = NetNowMs() + NAT_TIMEOUT_MS;
-    Ipv4Addr new_ip = out->ip;
-    NetPort new_port = g_maps[m].ext_port;
-    uint8_t *csum_at = l4 + (udp ? 6 : 16);
+    p->ip = ip;
+    p->l4 = pkt + hdr_len;
+    p->proto = ip->protocol;
+    memcpy(&p->src_id, p->l4 + p->src_id_off, 2);
+    memcpy(&p->dst_id, p->l4 + p->dst_id_off, 2);
+    return true;
+}
+
+/** @brief Session lifetime for @p proto, in milliseconds. */
+static uint32_t NatTimeout(uint8_t proto)
+{
+    switch (proto) {
+    case IP_PROTO_ICMP:
+        return 60000U;
+    case IP_PROTO_TCP:
+    case IP_PROTO_UDP:
+    default:
+        return NAT_TIMEOUT_MS;
+    }
+}
+
+/** @brief Rewrites the source (or, if @p dst, the destination) address and id, patching the
+ * checksum. */
+static void NatRewrite(const NatPkt *p, bool dst, Ipv4Addr new_addr, NetPort new_id)
+{
+    uint8_t *addr_at =
+        (uint8_t *)p->ip + (dst ? offsetof(IpHeader, dst_ip) : offsetof(IpHeader, src_ip));
+    uint8_t *id_at = p->l4 + (dst ? p->dst_id_off : p->src_id_off);
+    uint8_t *csum_at = p->l4 + p->csum_off;
+
+    Ipv4Addr old_addr;
+    NetPort old_id;
     uint16_t csum;
+    memcpy(&old_addr, addr_at, 4);
+    memcpy(&old_id, id_at, 2);
     memcpy(&csum, csum_at, 2);
 
-    bool skip = udp && csum == 0;
-    if (!skip) {
-        CsumAdjust32(&csum, src_ip, new_ip);
-        CsumAdjust16(&csum, src_port, new_port);
-        if (udp && csum == 0)
+    if (!(p->zero_csum && csum == 0)) {
+        if (p->pseudo)
+            CsumAdjust32(&csum, old_addr, new_addr);
+        CsumAdjust16(&csum, old_id, new_id);
+        if (p->zero_csum && csum == 0)
             csum = 0xFFFF;
         memcpy(csum_at, &csum, 2);
     }
 
-    memcpy(&((IpHeader *)pkt)->src_ip, &new_ip, 4);
-    memcpy(l4 + 0, &new_port, 2);
+    memcpy(addr_at, &new_addr, 4);
+    memcpy(id_at, &new_id, 2);
+}
+
+bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
+{
+    NatPkt p;
+    if (!NatParse(pkt, len, &p, false))
+        return false;
+
+    uint16_t m = MapGet(p.proto, p.ip->src_ip, p.src_id);
+    if (m == NAT_NONE)
+        return false;
+    uint16_t s = SessGet(m, p.ip->dst_ip, p.proto == IP_PROTO_ICMP ? 0 : p.dst_id);
+    if (s == NAT_NONE)
+        return false;
+    g_sess[s].expire_ms = NetNowMs() + NatTimeout(p.proto);
+
+    NatRewrite(&p, false, out->ip, g_maps[m].ext_port);
     return true;
 }
 
 NatVerdict NatInbound(uint8_t *pkt, uint16_t len)
 {
-    IpHeader *ip = (IpHeader *)pkt;
-    bool udp = ip->protocol == IP_PROTO_UDP;
-    bool tcp = ip->protocol == IP_PROTO_TCP;
-    uint8_t hdr_len = (ip->version_ihl & 0x0F) * 4;
-
-    if (!udp && !tcp)
-        return NAT_LOCAL;
-    if (hdr_len < sizeof(IpHeader) || len < hdr_len + (udp ? 8 : 20))
-        return NAT_LOCAL;
-    if (ntohs(ip->flags_fragment_offset) & IP_FRAG_OFFSET_MASK)
+    NatPkt p;
+    if (!NatParse(pkt, len, &p, true))
         return NAT_LOCAL;
 
-    uint8_t *l4 = pkt + hdr_len;
-    NetPort dst_port;
-    memcpy(&dst_port, l4 + 2, 2);
-
-    uint16_t m = MapFindExt(ip->protocol, dst_port);
+    uint16_t m = MapFindExt(p.proto, p.dst_id);
     if (m == NAT_NONE)
         return NAT_LOCAL;
-
-    uint16_t s = SessFind(m, ip->src_ip);
+    uint16_t s = SessFind(m, p.ip->src_ip);
     if (s == NAT_NONE)
         return NAT_DROP;
-    g_sess[s].expire_ms = NetNowMs() + NAT_TIMEOUT_MS;
+    g_sess[s].expire_ms = NetNowMs() + NatTimeout(p.proto);
 
-    Ipv4Addr old_ip = ip->dst_ip;
-    Ipv4Addr new_ip = g_maps[m].lan_ip;
-    NetPort new_port = g_maps[m].lan_port;
-
-    uint8_t *csum_at = l4 + (udp ? 6 : 16);
-    uint16_t csum;
-    memcpy(&csum, csum_at, 2);
-    if (!(udp && csum == 0)) {
-        CsumAdjust32(&csum, old_ip, new_ip);
-        CsumAdjust16(&csum, dst_port, new_port);
-        if (udp && csum == 0)
-            csum = 0xFFFF;
-        memcpy(csum_at, &csum, 2);
-    }
-
-    memcpy(&ip->dst_ip, &new_ip, 4);
-    memcpy(l4 + 2, &new_port, 2);
+    NatRewrite(&p, true, g_maps[m].lan_ip, g_maps[m].lan_port);
     return NAT_FORWARD;
 }
