@@ -446,8 +446,85 @@ bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
     return true;
 }
 
+/** @brief Translates an inbound ICMP error about a NAT flow back to its LAN host. */
+static NatVerdict NatInboundError(uint8_t *pkt, uint16_t len, uint8_t hdr_len)
+{
+    IpHeader *ip = (IpHeader *)pkt;
+    uint8_t *icmp = pkt + hdr_len;
+    if (len < hdr_len + 8 + sizeof(IpHeader))
+        return NAT_LOCAL;
+    IpHeader *q = (IpHeader *)(icmp + 8);
+    uint8_t qhl = (q->version_ihl & 0x0F) * 4;
+    if (qhl < sizeof(IpHeader) || len < hdr_len + 8 + qhl + 8)
+        return NAT_LOCAL;
+    uint8_t *ql4 = icmp + 8 + qhl;
+
+    uint8_t id_off;
+    switch (q->protocol) {
+    case IP_PROTO_UDP:
+    case IP_PROTO_TCP:
+        id_off = 0;
+        break;
+    case IP_PROTO_ICMP:
+        if (ql4[0] != ICMP_ECHO_REQUEST)
+            return NAT_LOCAL;
+        id_off = 4;
+        break;
+    default:
+        return NAT_LOCAL;
+    }
+
+    Ipv4Addr wan = ip->dst_ip;
+    NetPort ext;
+    memcpy(&ext, ql4 + id_off, 2);
+    if (q->src_ip != wan)
+        return NAT_LOCAL;
+    uint16_t m = MapFindExt(q->protocol, ext);
+    if (m == NAT_NONE)
+        return NAT_LOCAL;
+    if (SessFind(m, q->dst_ip) == NAT_NONE)
+        return NAT_DROP;
+    Ipv4Addr lan_ip = g_maps[m].lan_ip;
+    NetPort lan_port = g_maps[m].lan_port;
+
+    uint16_t csum;
+    if (q->protocol == IP_PROTO_UDP) {
+        memcpy(&csum, ql4 + 6, 2);
+        if (csum != 0) {
+            CsumAdjust32(&csum, wan, lan_ip);
+            CsumAdjust16(&csum, ext, lan_port);
+            if (csum == 0)
+                csum = 0xFFFF;
+            memcpy(ql4 + 6, &csum, 2);
+        }
+    } else if (q->protocol == IP_PROTO_ICMP) {
+        memcpy(&csum, ql4 + 2, 2);
+        CsumAdjust16(&csum, ext, lan_port);
+        memcpy(ql4 + 2, &csum, 2);
+    }
+    memcpy(ql4 + id_off, &lan_port, 2);
+
+    csum = q->header_checksum;
+    CsumAdjust32(&csum, wan, lan_ip);
+    q->header_checksum = csum;
+    q->src_ip = lan_ip;
+    ip->dst_ip = lan_ip;
+
+    memset(icmp + 2, 0, 2);
+    csum = htons(InetChecksum(icmp, len - hdr_len));
+    memcpy(icmp + 2, &csum, 2);
+    return NAT_FORWARD;
+}
+
 NatVerdict NatInbound(uint8_t *pkt, uint16_t len)
 {
+    IpHeader *ip = (IpHeader *)pkt;
+    uint8_t hdr_len = (ip->version_ihl & 0x0F) * 4;
+    if (ip->protocol == IP_PROTO_ICMP && hdr_len >= sizeof(IpHeader) && len > hdr_len &&
+        !(ntohs(ip->flags_fragment_offset) & IP_FRAG_OFFSET_MASK) &&
+        (pkt[hdr_len] == ICMP_DEST_UNREACH || pkt[hdr_len] == ICMP_TIME_EXCEEDED))
+        return NatInboundError(pkt, len, hdr_len);
+
     NatPkt p;
     if (!NatParse(pkt, len, &p, true))
         return NAT_LOCAL;
