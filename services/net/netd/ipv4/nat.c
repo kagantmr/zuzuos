@@ -1,6 +1,8 @@
 #include "ipv4/nat.h"
 #include "base/globals.h"
 #include "base/netrand.h"
+#include "base/timer.h"
+#include "tcp/tcp.h"
 #include "ipv4/icmp.h"
 #include "ipv4/ip.h"
 #include <convert.h>
@@ -11,6 +13,7 @@
 #define NAT_EXT_HEADS 256
 #define NAT_SESS_HEADS 512
 #define NAT_TIMEOUT_MS 120000u
+#define NAT_SWEEP_MS 5000u
 
 static NatMapping g_maps[NAT_MAPPINGS];
 static NatSession g_sess[NAT_SESSIONS];
@@ -22,6 +25,7 @@ static uint32_t g_seed;
 
 static uint32_t g_drop_full;
 static uint32_t g_drop_noport;
+static Timer g_sweep;
 
 /** @brief Rotates @p word left by @p shift bits. */
 static inline uint32_t Rol32(uint32_t word, unsigned int shift)
@@ -73,6 +77,8 @@ static uint16_t *SessHead(uint16_t map, Ipv4Addr rem_ip)
     return &g_by_sess[JHash3(map, rem_ip, 0, g_seed) & (NAT_SESS_HEADS - 1)];
 }
 
+static void NatSweep(void *arg);
+
 void NatInit(void)
 {
     memset(g_maps, 0, sizeof g_maps);
@@ -83,6 +89,7 @@ void NatInit(void)
     g_seed = NetRandU32();
     g_drop_full = 0;
     g_drop_noport = 0;
+    TimerArm(&g_sweep, NetNowMs() + NAT_SWEEP_MS, NatSweep, NULL);
 }
 
 /** @brief Index of the mapping for (@p proto, @p lan_ip, @p lan_port), or NAT_NONE. */
@@ -169,13 +176,96 @@ static uint16_t MapNew(uint8_t proto, Ipv4Addr lan_ip, NetPort lan_port)
     return i;
 }
 
+/** @brief Unlinks mapping @p i from both hash chains and frees it. */
+static void MapFree(uint16_t i)
+{
+    NatMapping *m = &g_maps[i];
+    uint16_t *pp = LanHead(m->proto, m->lan_ip, m->lan_port);
+    while (*pp != i)
+        pp = &g_maps[*pp].next_lan;
+    *pp = m->next_lan;
+    pp = ExtHead(m->proto, m->ext_port);
+    while (*pp != i)
+        pp = &g_maps[*pp].next_ext;
+    *pp = m->next_ext;
+    m->used = 0;
+}
+
+/** @brief Unlinks session @p i from its chain, frees it, and drops its mapping's count. */
+static void SessUnlink(uint16_t i)
+{
+    NatSession *s = &g_sess[i];
+    uint16_t *pp = SessHead(s->mapping, s->rem_ip);
+    while (*pp != i)
+        pp = &g_sess[*pp].next;
+    *pp = s->next;
+    s->used = 0;
+    g_maps[s->mapping].sessions--;
+}
+
+/** @brief Frees mapping @p m if it is dynamic and has no sessions left. */
+static void MapRelease(uint16_t m)
+{
+    if (g_maps[m].used && g_maps[m].origin == NAT_DYNAMIC && g_maps[m].sessions == 0)
+        MapFree(m);
+}
+
+/** @brief Frees session @p i, and its mapping if that was the last session. */
+static void SessFree(uint16_t i)
+{
+    uint16_t m = g_sess[i].mapping;
+    SessUnlink(i);
+    MapRelease(m);
+}
+
+/** @brief Frees the evictable session closest to expiry for a new session of @p keep; returns its
+ * slot, or NAT_NONE. */
+static uint16_t SessEvict(uint16_t keep)
+{
+    uint32_t now = NetNowMs();
+    uint16_t best = NAT_NONE;
+    int32_t best_left = 0;
+    for (uint16_t i = 0; i < NAT_SESSIONS; i++) {
+        const NatSession *s = &g_sess[i];
+        if (!s->used || s->state == NAT_SESS_ESTABLISHED)
+            continue;
+        int32_t left = (int32_t)(s->expire_ms - now);
+        if (best == NAT_NONE || left < best_left) {
+            best = i;
+            best_left = left;
+        }
+    }
+    if (best == NAT_NONE)
+        return NAT_NONE;
+    uint16_t m = g_sess[best].mapping;
+    SessUnlink(best);
+    if (m != keep)
+        MapRelease(m);
+    return best;
+}
+
+/** @brief Frees expired sessions and idle dynamic mappings, then re-arms itself. */
+static void NatSweep(void *arg)
+{
+    (void)arg;
+    uint32_t now = NetNowMs();
+    for (uint16_t i = 0; i < NAT_SESSIONS; i++)
+        if (g_sess[i].used && (int32_t)(now - g_sess[i].expire_ms) >= 0)
+            SessFree(i);
+    for (uint16_t i = 0; i < NAT_MAPPINGS; i++)
+        MapRelease(i);
+    TimerArm(&g_sweep, now + NAT_SWEEP_MS, NatSweep, NULL);
+}
+
 /** @brief Creates mapping @p map's session with @p rem_ip:@p rem_port; NAT_NONE if full. */
 static uint16_t SessNew(uint16_t map, Ipv4Addr rem_ip, NetPort rem_port)
 {
     uint16_t i = 0;
     while (i < NAT_SESSIONS && g_sess[i].used)
         i++;
-    if (i == NAT_SESSIONS) {
+    if (i == NAT_SESSIONS)
+        i = SessEvict(map);
+    if (i == NAT_NONE) {
         g_drop_full++;
         return NAT_NONE;
     }
@@ -265,17 +355,48 @@ static bool NatParse(uint8_t *pkt, uint16_t len, NatPkt *p, bool inbound)
     return true;
 }
 
-/** @brief Session lifetime for @p proto, in milliseconds. */
-static uint32_t NatTimeout(uint8_t proto)
+/** @brief Session lifetime for @p proto in @p state, in milliseconds. */
+static uint32_t NatTimeout(uint8_t proto, uint8_t state)
 {
     switch (proto) {
     case IP_PROTO_ICMP:
         return 60000U;
     case IP_PROTO_TCP:
+        return state == NAT_SESS_ESTABLISHED ? 7440000U : NAT_TIMEOUT_MS;
     case IP_PROTO_UDP:
     default:
         return NAT_TIMEOUT_MS;
     }
+}
+
+/** @brief Updates @p s's TCP state from @p p's flags and refreshes its expiry. */
+static void NatTrack(const NatPkt *p, NatSession *s, bool inbound)
+{
+    uint8_t old = s->state;
+
+    if (p->proto == IP_PROTO_TCP) {
+        uint8_t f = p->l4[13];
+
+        if (f & TCP_RST)
+            s->state = NAT_SESS_CLOSING;
+        else if (inbound && s->state == NAT_SESS_NEW &&
+                 (f & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK))
+            s->state = NAT_SESS_ESTABLISHED;
+
+        if (f & TCP_FIN)
+            s->fin |= inbound ? NAT_FIN_IN : NAT_FIN_OUT;
+        if (s->fin == (NAT_FIN_IN | NAT_FIN_OUT))
+            s->state = NAT_SESS_CLOSING;
+    }
+
+    if (s->state == NAT_SESS_CLOSING) {
+        if (old != NAT_SESS_CLOSING)
+            s->expire_ms = NetNowMs() + 240000u;
+        return;
+    }
+    if (inbound && p->proto != IP_PROTO_TCP)
+        return;
+    s->expire_ms = NetNowMs() + NatTimeout(p->proto, s->state);
 }
 
 /** @brief Rewrites the source (or, if @p dst, the destination) address and id, patching the
@@ -319,7 +440,7 @@ bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
     uint16_t s = SessGet(m, p.ip->dst_ip, p.proto == IP_PROTO_ICMP ? 0 : p.dst_id);
     if (s == NAT_NONE)
         return false;
-    g_sess[s].expire_ms = NetNowMs() + NatTimeout(p.proto);
+    NatTrack(&p, &g_sess[s], false);
 
     NatRewrite(&p, false, out->ip, g_maps[m].ext_port);
     return true;
@@ -337,7 +458,7 @@ NatVerdict NatInbound(uint8_t *pkt, uint16_t len)
     uint16_t s = SessFind(m, p.ip->src_ip);
     if (s == NAT_NONE)
         return NAT_DROP;
-    g_sess[s].expire_ms = NetNowMs() + NatTimeout(p.proto);
+    NatTrack(&p, &g_sess[s], true);
 
     NatRewrite(&p, true, g_maps[m].lan_ip, g_maps[m].lan_port);
     return NAT_FORWARD;
