@@ -1,8 +1,8 @@
 #include "ipv4/ip.h"
 #include "ipv4/arp.h"
 #include "ipv4/icmp.h"
-#include "ipv4/reasm.h"
 #include "ipv4/nat.h"
+#include "ipv4/reasm.h"
 #include "ipv4/route.h"
 #include "netif/eth.h"
 #include "netif/netif.h"
@@ -97,25 +97,12 @@ static bool IsSubnetBroadcast(Ipv4Addr ip)
     return false;
 }
 
-static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
+/** @brief Forwards one whole datagram out of @p out, translating it when @p nat is set. */
+static void IpForwardOne(const NetInterface *out, bool nat, const uint8_t *pkt, uint16_t len)
 {
     const IpHeader *hdr = (const IpHeader *)pkt;
-    Ipv4Addr dst = hdr->dst_ip;
-    Ipv4Addr src = hdr->src_ip;
     uint8_t hdr_len = (hdr->version_ihl & 0x0F) * 4;
 
-    if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
-        return;
-    if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
-        IsSubnetBroadcast(dst))
-        return;
-    if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
-        NetifByIp(src))
-        return;
-    if (hdr->ttl <= 1) {
-        IcmpSendError(ICMP_TIME_EXCEEDED, 0, 0, pkt, len);
-        return;
-    }
     if (len > NIC_MTU) {
         if (ntohs(hdr->flags_fragment_offset) & IP_FLAG_DF) {
             IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_FRAG, NIC_MTU, pkt, len);
@@ -129,6 +116,10 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
         memcpy(copy, pkt, len);
         IpHeader *h = (IpHeader *)copy;
         h->ttl--;
+        if (nat && !NatOutbound(out, copy, len)) {
+            free(copy);
+            return;
+        }
         h->header_checksum = 0;
         h->header_checksum = htons(InetChecksum(copy, hdr_len));
         if (IpFragmentSend(copy, len) == ERR_NOENT)
@@ -138,25 +129,62 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
     }
 
     TxFrame f;
-    Err rc = TxFrameRoute(&f, dst, sizeof(EthHdr));
+    Err rc = TxFrameRoute(&f, hdr->dst_ip, sizeof(EthHdr));
     if (rc != ZUZU_OK) {
         if (rc == ERR_NOENT) {
             IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
         }
         return;
     }
-    uint8_t *out = TxFrameAppend(&f, len);
-    if (!out)
+    uint8_t *o = TxFrameAppend(&f, len);
+    if (!o)
         return;
-    memcpy(out, pkt, len);
-    IpHeader *h = (IpHeader *)out;
+    memcpy(o, pkt, len);
+    IpHeader *h = (IpHeader *)o;
     h->ttl--;
-    // nat route hook
-    if ((f.nif->flags & NETD_IF_F_NAT) && f.nif != in && !NatOutbound(f.nif, out, len))
+    if (nat && !NatOutbound(f.nif, o, len))
         return;
     h->header_checksum = 0;
-    h->header_checksum = htons(InetChecksum(out, hdr_len));
+    h->header_checksum = htons(InetChecksum(o, hdr_len));
     ArpSendFrame(f.next_hop, ETH_TYPE_IP, &f);
+}
+
+/** @brief Validates a transit datagram and forwards it, reassembling fragments bound for NAT. */
+static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
+{
+    const IpHeader *hdr = (const IpHeader *)pkt;
+    Ipv4Addr dst = hdr->dst_ip;
+    Ipv4Addr src = hdr->src_ip;
+
+    if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
+        return;
+    if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
+        IsSubnetBroadcast(dst))
+        return;
+    if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
+        NetifByIp(src))
+        return;
+    if (hdr->ttl <= 1) {
+        IcmpSendError(ICMP_TIME_EXCEEDED, 0, 0, pkt, len);
+        return;
+    }
+
+    const Route *r = RouteLookup(dst);
+    if (!r) {
+        IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
+        return;
+    }
+    bool nat = (r->nif->flags & NETD_IF_F_NAT) && r->nif != in;
+
+    uint8_t *whole = NULL;
+    if (nat && (ntohs(hdr->flags_fragment_offset) & (IP_FLAG_MF | IP_FRAG_OFFSET_MASK))) {
+        whole = ReasmInput(pkt, len, &len);
+        if (!whole)
+            return;
+        pkt = whole;
+    }
+    IpForwardOne(r->nif, nat, pkt, len);
+    free(whole);
 }
 
 void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac)
@@ -181,16 +209,7 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
     if (cs) {
         return;
     }
-    NetInterface *wan = NetifByIp(hdr->dst_ip);
-    if (wan && (wan->flags & NETD_IF_F_NAT)) {
-        NatVerdict v = NatInbound(data, total_len);
-        if (v == NAT_DROP)
-            return;
-        if (v == NAT_FORWARD) {
-            IpForward(nif, data, total_len);
-            return;
-        }
-    }
+
     if (!local) {
         IpForward(nif, data, total_len);
         return;
@@ -209,6 +228,17 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
         data = whole;
         hdr = (IpHeader *)whole;
         hdr_len = (hdr->version_ihl & 0x0F) * 4;
+    }
+
+    NetInterface *wan = NetifByIp(hdr->dst_ip);
+    if (wan && (wan->flags & NETD_IF_F_NAT)) {
+        NatVerdict v = NatInbound(data, total_len);
+        if (v == NAT_FORWARD)
+            IpForward(nif, data, total_len);
+        if (v != NAT_LOCAL) {
+            free(whole);
+            return;
+        }
     }
 
     uint8_t *payload = data + hdr_len;
