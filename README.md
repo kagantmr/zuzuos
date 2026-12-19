@@ -1,6 +1,6 @@
 # zuzuOS
 
-Userland and system images for the [zuzu](https://github.com/kagantmr/zuzu) microkernel.
+zuzuOS is the userspace that runs on top of the [zuzu microkernel](https://github.com/kagantmr/zuzu). with userspace drivers, services for protocol stacks, shell and other applications. 
 
 ```
 programs     drivers/ services/ shell/ utils/ apps/ tests/
@@ -15,8 +15,8 @@ Each board's packing lists are under `boards/<arch>/<board>/`.
 
 ## Build
 
-Needs CMake 3.31+, Ninja, Python 3, QEMU, and an Arm GNU Toolchain that bundles newlib
-(`arm-none-eabi` or `aarch64-none-elf`)
+The toolchain requires CMake 3.31+, Ninja, Python 3, QEMU, and an Arm GNU Toolchain that bundles newlib
+(`arm-none-eabi` or `aarch64-none-elf` will work):
 
 ```bash
 git submodule update --init
@@ -36,7 +36,7 @@ cmake --build --preset arm-vexpress-a15 --target smoke
 
 To build against a kernel checkout next to this one instead of the submodule, put
 a preset in `CMakeUserPresets.json` that inherits one of the repository and sets
-`ZUZU_SOURCE_DIR`, with its own `binaryDir`:
+`ZUZU_SOURCE_DIR` with its own `binaryDir`:
 
 ```json
 {
@@ -62,14 +62,14 @@ or `tests/` with a `CMakeLists.txt`:
 zuzu_add_program(ifconfig LIBS zuzu::net SOURCES main.c)
 ```
 
-`LIBC newlib` builds it against newlib and libposix instead of zlibc. A program
-sees the headers of the libraries in `LIBS` and their dependencies only. It is
+`LIBC newlib` will build it against newlib and libposix instead of zlibc. A program
+can only see the headers of the libraries in `LIBS` and their dependencies. It is
 built when a board's manifest in `boards/<arch>/<board>/` lists it.
 
 ### Out of tree
 
 The sysroot carries the headers, libraries, `crt0.o`, `user.ld`, a toolchain file
-and `ZuzuOSConfig.cmake`. `examples/hello/` builds against it:
+and `ZuzuOSConfig.cmake`.
 
 ```bash
 cmake --build --preset arm-vexpress-a15 --target sysroot
@@ -83,9 +83,29 @@ cmake -S examples/hello -B build/hello -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/buil
 cmake --build build/hello
 ```
 
+## Status
+
+| Feature                             | Status  | Version (planned or complete) |
+| ----------------------------------- | ------- | ----------------------------- |
+| User: Booting into a shell          | done    | zuzuOS v0.5                   | 
+| BSP: UART & SD card drivers         | done    | zuzuOS v0.5                   |
+| Network stack: link layer, IP       | done    | zuzuOS v0.7                   |
+| Network stack: UDP & TCP            | done    | zuzuOS v0.8                   |
+| BSP: Graphics stack & KMI drivers   | done    | zuzuOS v0.8                   |
+| Raspberry Pi 4: Ethernet (GENET)    | done    | zuzuOS v0.8                   |
+| Network stack: multiple devices     | done    | zuzuOS v0.8                   |
+| Resurrection: Driver crash recovery | pending | zuzuOS v0.8                   |
+| Resurrection: Full crash recovery   | pending | zuzuOS v0.9                   | 
+| User: full user acct support        | pending | zuzuOS v1.0 Sherbet           |  
+
+
 ## Third-party components
 
 | Component   | Location                   | License       | Upstream                                           |
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
 | FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
+
+## Credits
+
+- zuzuFONT designed by Esther
