@@ -34,18 +34,22 @@ static inline uint32_t SeqMax(uint32_t a, uint32_t b) { return SeqLt(a, b) ? b :
 #define TCP_OPT_KIND_EOL 0
 #define TCP_OPT_KIND_NOP 1
 #define TCP_OPT_KIND_MSS 2
+#define TCP_OPT_KIND_WS 3
 
 /* Internal presence bitmask */
 #define TCP_OPT_MSS_BIT (1u << 0)
+#define TCP_OPT_WS_BIT (1u << 1)
 
 #define TCP_MAX_PCB 128
 #define TCP_MSS 1460
 #define TCP_RTO_MAX 60000
 #define TCP_OOO_MAX 8
 #define TCP_MAX_OPTS 40
-#define TCP_SND_BUF (1024 * 32)
-#define TCP_RCV_BUF (1024 * 32)
-#define TCP_BUF_BUDGET (2 * 1024 * 1024)
+#define TCP_SND_BUF (1024 * 512)
+#define TCP_RCV_BUF (1024 * 512)
+#define TCP_BUF_MIN (1024 * 32)
+#define TCP_BUF_BUDGET (8 * 1024 * 1024)
+#define TCP_WS_MAX 14
 #define TCP_MSL_MS 30000
 #define TCP_TIME_WAIT_MS (2 * TCP_MSL_MS)
 #define TCP_SYN_RETRIES 6
@@ -91,7 +95,12 @@ typedef struct {
     uint32_t snd_max; /* highest sequence number ever sent, one past the last byte */
     uint32_t rcv_nxt;
     uint32_t rcv_rsq;
-    uint16_t snd_wnd;
+    uint32_t snd_wnd;
+    uint8_t snd_wscale;  /**< Shift applied to the peer's advertised window. */
+    uint8_t rcv_wscale;  /**< Shift applied to the window we advertise. */
+    bool wscale_ok;      /**< Put a window scale option in our SYN. */
+    bool ack_pending;    /**< An ACK is owed; TcpFlushAcks() sends it. */
+    uint8_t rcv_unacked; /**< In-order segments received since our last ACK. */
     uint32_t rcv_adv;
     TcpOooRange ranges[TCP_OOO_MAX];
     size_t nranges;
@@ -146,19 +155,35 @@ typedef struct {
     uint16_t window;
     uint16_t opts_present;
     uint16_t mss;
+    uint8_t wscale; /**< Peer's window scale shift when TCP_OPT_WS_BIT is set. */
 } TcpSegment;
 
 typedef struct {
     uint16_t opts_present; /* which options to emit */
     uint16_t mss;          /* value when MSS bit set */
+    uint8_t wscale;        /**< Shift to announce when the WS bit is set. */
 } TcpOptsOut;
 
 _Static_assert((TCP_SND_BUF & (TCP_SND_BUF - 1)) == 0, "TCP_SND_BUF must be power of two");
 _Static_assert((TCP_RCV_BUF & (TCP_RCV_BUF - 1)) == 0, "TCP_RCV_BUF must be power of two");
+_Static_assert((TCP_BUF_MIN & (TCP_BUF_MIN - 1)) == 0, "TCP_BUF_MIN must be power of two");
+_Static_assert(TCP_BUF_MIN <= 65535 && TCP_BUF_MIN <= TCP_RCV_BUF,
+               "TCP_BUF_MIN must fit an unscaled window");
+
+/** @brief Smallest window scale shift that lets a @p size byte window fit 16 bits. */
+static inline uint8_t TcpWsShift(size_t size)
+{
+    uint8_t s = 0;
+    while (s < TCP_WS_MAX && (size >> s) > 65535)
+        s++;
+    return s;
+}
 
 int TcpConnect(Ipv4Addr remote_ip, NetPort remote_port, const TcpCallbacks *cb, void *ctx);
 void TcpRx(Ipv4Addr src_ip, Ipv4Addr dst_ip, const uint8_t *data, uint16_t len);
 void TcpCcInit(TcpPcb *pcb);
+/** @brief Send every ACK deferred during this pass of the netd loop. */
+void TcpFlushAcks(void);
 int TcpSend(int idx, const uint8_t *data, uint16_t len);
 int TcpRecv(int idx, uint8_t *buf, uint16_t sz);
 int TcpListen(int port, int backlog, const TcpCallbacks *cb, void *ctx);

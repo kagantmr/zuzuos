@@ -17,7 +17,7 @@ extern "C" {
 /** @brief Bytes per frame slot. */
 #define NIC_FRAME_SIZE 1536
 /** @brief Slots per ring; one stays empty, so a ring holds NIC_RING_DEPTH - 1 frames. */
-#define NIC_RING_DEPTH 16
+#define NIC_RING_DEPTH 128
 /** @brief Largest IP packet in a frame. */
 #define NIC_MTU 1500
 
@@ -34,15 +34,15 @@ typedef struct {
     volatile uint32_t tail;         /**< Next slot the consumer reads. */
 } NicRing;
 
-/** @brief Size of one ring (24648 bytes). */
+/** @brief Size of one ring (197128 bytes). */
 #define NIC_RING_BYTES sizeof(NicRing)
-/** @brief Ring size rounded up to whole pages (28672 bytes). */
+/** @brief Ring size rounded up to whole pages (200704 bytes). */
 #define NIC_RING_STRIDE (((NIC_RING_BYTES + 4095) / 4096) * 4096)
 /** @brief Offset of the rx ring in the shared memory. */
 #define NIC_RX_OFFSET 0u
 /** @brief Offset of the tx ring in the shared memory. */
 #define NIC_TX_OFFSET NIC_RING_STRIDE
-/** @brief Size of the shared memory: 14 pages. */
+/** @brief Size of the shared memory: 98 pages. */
 #define NIC_SHM_BYTES (2u * NIC_RING_STRIDE)
 
 _Static_assert(NIC_TX_OFFSET >= NIC_RING_BYTES, "rings overlap");
