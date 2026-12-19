@@ -1,5 +1,7 @@
 # zuzuOS
 
+![zuzuOS shell](docs/img/shell.png)
+
 Userland and system images for the [zuzu](https://github.com/kagantmr/zuzu) microkernel.
 
 ```
