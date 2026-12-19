@@ -45,8 +45,8 @@ static inline uint32_t SeqMax(uint32_t a, uint32_t b) { return SeqLt(a, b) ? b :
 #define TCP_RTO_MAX 60000
 #define TCP_OOO_MAX 8
 #define TCP_MAX_OPTS 40
-#define TCP_SND_BUF (1024 * 512)
-#define TCP_RCV_BUF (1024 * 512)
+#define TCP_SND_BUF (1024 * 2048)
+#define TCP_RCV_BUF (1024 * 2048)
 #define TCP_BUF_MIN (1024 * 32)
 #define TCP_BUF_BUDGET (8 * 1024 * 1024)
 #define TCP_WS_MAX 14
