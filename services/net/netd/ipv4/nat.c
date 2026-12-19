@@ -25,6 +25,9 @@ static uint32_t g_seed;
 
 static uint32_t g_drop_full;
 static uint32_t g_drop_noport;
+static uint32_t g_out;
+static uint32_t g_in;
+static uint32_t g_filtered;
 static Timer g_sweep;
 
 /** @brief Rotates @p word left by @p shift bits. */
@@ -89,6 +92,9 @@ void NatInit(void)
     g_seed = NetRandU32();
     g_drop_full = 0;
     g_drop_noport = 0;
+    g_out = 0;
+    g_in = 0;
+    g_filtered = 0;
     TimerArm(&g_sweep, NetNowMs() + NAT_SWEEP_MS, NatSweep, NULL);
 }
 
@@ -443,6 +449,7 @@ bool NatOutbound(const NetInterface *out, uint8_t *pkt, uint16_t len)
     NatTrack(&p, &g_sess[s], false);
 
     NatRewrite(&p, false, out->ip, g_maps[m].ext_port);
+    g_out++;
     return true;
 }
 
@@ -482,8 +489,10 @@ static NatVerdict NatInboundError(uint8_t *pkt, uint16_t len, uint8_t hdr_len)
     uint16_t m = MapFindExt(q->protocol, ext);
     if (m == NAT_NONE)
         return NAT_LOCAL;
-    if (SessFind(m, q->dst_ip) == NAT_NONE)
+    if (SessFind(m, q->dst_ip) == NAT_NONE) {
+        g_filtered++;
         return NAT_DROP;
+    }
     Ipv4Addr lan_ip = g_maps[m].lan_ip;
     NetPort lan_port = g_maps[m].lan_port;
 
@@ -513,6 +522,7 @@ static NatVerdict NatInboundError(uint8_t *pkt, uint16_t len, uint8_t hdr_len)
     memset(icmp + 2, 0, 2);
     csum = htons(InetChecksum(icmp, len - hdr_len));
     memcpy(icmp + 2, &csum, 2);
+    g_in++;
     return NAT_FORWARD;
 }
 
@@ -533,10 +543,51 @@ NatVerdict NatInbound(uint8_t *pkt, uint16_t len)
     if (m == NAT_NONE)
         return NAT_LOCAL;
     uint16_t s = SessFind(m, p.ip->src_ip);
-    if (s == NAT_NONE)
+    if (s == NAT_NONE) {
+        g_filtered++;
         return NAT_DROP;
+    }
     NatTrack(&p, &g_sess[s], true);
 
     NatRewrite(&p, true, g_maps[m].lan_ip, g_maps[m].lan_port);
+    g_in++;
     return NAT_FORWARD;
+}
+
+bool NatEntryAt(uint32_t from, NetdNatEntry *out)
+{
+    uint32_t now = NetNowMs();
+    for (uint32_t i = from; i < NAT_SESSIONS; i++) {
+        const NatSession *s = &g_sess[i];
+        if (!s->used)
+            continue;
+        const NatMapping *m = &g_maps[s->mapping];
+        memset(out, 0, sizeof(*out));
+        out->index = i;
+        out->proto = m->proto;
+        out->origin = m->origin;
+        out->state = s->state;
+        out->lan_ip = m->lan_ip;
+        out->lan_port = ntohs(m->lan_port);
+        out->ext_port = ntohs(m->ext_port);
+        out->rem_ip = s->rem_ip;
+        out->rem_port = ntohs(s->rem_port);
+        out->expires_ms = (int32_t)(s->expire_ms - now) > 0 ? s->expire_ms - now : 0;
+        return true;
+    }
+    return false;
+}
+
+void NatStatsGet(NetdNatStats *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->out = g_out;
+    out->in = g_in;
+    out->filtered = g_filtered;
+    out->no_port = g_drop_noport;
+    out->full = g_drop_full;
+    for (unsigned i = 0; i < NAT_SESSIONS; i++)
+        out->sessions += g_sess[i].used;
+    for (unsigned i = 0; i < NAT_MAPPINGS; i++)
+        out->mappings += g_maps[i].used;
 }

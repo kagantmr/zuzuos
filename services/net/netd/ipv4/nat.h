@@ -2,6 +2,7 @@
 #define NETD_IPV4_NAT_H
 
 #include "netif/netif.h"
+#include <net/protocols/netd.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -77,5 +78,19 @@ typedef enum {
  * @return The final verdict.
  */
 NatVerdict NatInbound(uint8_t *pkt, uint16_t len);
+
+/**
+ * @brief Describes the first session in use at slot @p from or later.
+ * @param from First session slot to look at.
+ * @param out Filled with the session and its mapping.
+ * @return true if one was found, false past the last session.
+ */
+bool NatEntryAt(uint32_t from, NetdNatEntry *out);
+
+/**
+ * @brief Reads the NAT counters and table occupancy.
+ * @param out Filled with the counters.
+ */
+void NatStatsGet(NetdNatStats *out);
 
 #endif

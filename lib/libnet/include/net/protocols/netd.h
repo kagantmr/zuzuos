@@ -58,6 +58,8 @@ typedef enum {
                           Err. */
     NETD_ROUTE_ADD,    /**< Add or replace a static route (NetdRouteReq); the reply is an Err. */
     NETD_ROUTE_DEL,    /**< Delete static routes to a network (NetdRouteReq); the reply is an Err. */
+    NETD_NAT_GET,      /**< Read one NAT session (NetdGetNat); the reply is a NetdNatEntry or an Err. */
+    NETD_NAT_STATS,    /**< Read the NAT counters; the reply is a NetdNatStats. */
 
     NETD_OPCODE_COUNT /**< Number of opcodes. */
 } NetdOpcode;
@@ -166,6 +168,53 @@ typedef struct {
     Ipv4Addr gateway;    /**< ADD: next hop on the interface's subnet, or 0 for on-link. */
     uint32_t metric;     /**< ADD: preference among equal prefixes; lower wins. */
 } NetdRouteReq;
+
+/** @brief Who created a NAT mapping, as NetdNatEntry.origin reports it. */
+typedef enum {
+    NETD_NAT_DYNAMIC = 0, /**< An outbound packet. */
+    NETD_NAT_RULE,        /**< A port-forward rule. */
+} NetdNatOrigin;
+
+/** @brief NAT session state, as NetdNatEntry.state reports it. */
+typedef enum {
+    NETD_NAT_NEW = 0,     /**< Opened; UDP and ICMP stay here. */
+    NETD_NAT_ESTABLISHED, /**< TCP SYN+ACK came back. */
+    NETD_NAT_CLOSING,     /**< TCP FIN both ways, or a RST. */
+} NetdNatState;
+
+/** @brief Request for NETD_NAT_GET: the first session at slot @c index or later. */
+typedef struct {
+    uint8_t op;      /**< NETD_NAT_GET. */
+    uint8_t _pad[3]; /**< Zero, so the first word never reads as a SOCK_* command. */
+    uint32_t index;  /**< First slot to look at; 0 starts the walk. */
+} NetdGetNat;
+
+/** @brief One NAT session and its mapping, as NETD_NAT_GET returns it. */
+typedef struct {
+    uint32_t index;      /**< Slot this session is in; ask for index + 1 to continue the walk. */
+    uint8_t proto;       /**< IP protocol number. */
+    uint8_t origin;      /**< NetdNatOrigin of the mapping. */
+    uint8_t state;       /**< NetdNatState. */
+    uint8_t _pad;        /**< Zero. */
+    Ipv4Addr lan_ip;     /**< Inside host. */
+    uint16_t lan_port;   /**< Inside port or ICMP identifier, host order. */
+    uint16_t ext_port;   /**< Port or identifier on the NAT address, host order. */
+    Ipv4Addr rem_ip;     /**< Remote host. */
+    uint16_t rem_port;   /**< Remote port the session was opened to, host order; 0 for ICMP. */
+    uint16_t _pad2;      /**< Zero. */
+    uint32_t expires_ms; /**< Time left before the session expires. */
+} NetdNatEntry;
+
+/** @brief NAT counters, as NETD_NAT_STATS returns them. */
+typedef struct {
+    uint32_t out;      /**< Packets translated outbound. */
+    uint32_t in;       /**< Packets translated inbound. */
+    uint32_t filtered; /**< Inbound packets the restricted-cone filter dropped. */
+    uint32_t no_port;  /**< Flows dropped because every NAT port was taken. */
+    uint32_t full;     /**< Flows dropped because no session could be evicted. */
+    uint32_t sessions; /**< Sessions in use. */
+    uint32_t mappings; /**< Mappings in use. */
+} NetdNatStats;
 
 #ifdef __cplusplus
 }

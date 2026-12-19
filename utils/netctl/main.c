@@ -8,7 +8,8 @@
 
 #define USAGE                                                                                      \
     "usage: netctl [-S netd-service] route [add a.b.c.d/n|default [via a.b.c.d] dev ifname\n"     \
-    "                                      [metric n] | del a.b.c.d/n|default]\n"
+    "                                      [metric n] | del a.b.c.d/n|default]\n"         \
+    "       netctl [-S netd-service] nat\n"
 
 /** @brief Interface names by slot; lo sits at the slot after the last real one. */
 static char if_names[8][8];
@@ -96,6 +97,38 @@ static Err ListRoutes(Handle netd)
     return rc == ERR_NOENT ? ZUZU_OK : rc;
 }
 
+/** @brief Print the NAT counters, then one line per session. */
+static Err ListNat(Handle netd)
+{
+    static const char *const states[] = {"new", "established", "closing"};
+    NetdNatStats st;
+    uint8_t op = NETD_NAT_STATS;
+    MsgWrite(&op, sizeof(op));
+    Err rc = NetdCall(netd, sizeof(op), &st, sizeof(st));
+    if (rc != ZUZU_OK)
+        return rc;
+    printf("out %u  in %u  filtered %u  no_port %u  full %u\n", st.out, st.in, st.filtered,
+           st.no_port, st.full);
+    printf("sessions %u  mappings %u\n", st.sessions, st.mappings);
+
+    NetdNatEntry e;
+    for (uint32_t i = 0;; i = e.index + 1) {
+        NetdGetNat req = {.op = NETD_NAT_GET, .index = i};
+        MsgWrite(&req, sizeof(req));
+        rc = NetdCall(netd, sizeof(req), &e, sizeof(e));
+        if (rc != ZUZU_OK)
+            break;
+        const char *proto = e.proto == 1 ? "icmp" : e.proto == 6 ? "tcp" : e.proto == 17 ? "udp" : "?";
+        printf("%-4s %u.%u.%u.%u:%u ext %u -> %u.%u.%u.%u", proto, IP4(e.lan_ip), e.lan_port,
+               e.ext_port, IP4(e.rem_ip));
+        if (e.proto != 1)
+            printf(":%u", e.rem_port);
+        printf(" %s%s %us\n", e.state < 3 ? states[e.state] : "?",
+               e.origin == NETD_NAT_RULE ? " rule" : "", (e.expires_ms + 999) / 1000);
+    }
+    return rc == ERR_NOENT ? ZUZU_OK : rc;
+}
+
 /** @brief Handle "route add ..." and "route del ..."; argv[0] is "add" or "del". */
 static Err ChangeRoute(Handle netd, int argc, char **argv)
 {
@@ -163,7 +196,8 @@ int main(int argc, char **argv)
         argc -= 2;
         argv += 2;
     }
-    if (argc < 2 || strcmp(argv[1], "route")) {
+    bool nat = argc == 2 && !strcmp(argv[1], "nat");
+    if (!nat && (argc < 2 || strcmp(argv[1], "route"))) {
         printf(USAGE);
         return ERR_BADARG;
     }
@@ -171,6 +205,12 @@ int main(int argc, char **argv)
     if (netd < 0) {
         printf("netctl: can't find %s (%d)\n", service, netd);
         return ERR_SYSDOWN;
+    }
+    if (nat) {
+        Err rc = ListNat(netd);
+        if (rc != ZUZU_OK)
+            printf("netctl: netd call failed: %s\n", StrToError(rc));
+        return rc;
     }
     Err rc = LoadNames(netd);
     if (rc == ZUZU_OK && argc > 2)

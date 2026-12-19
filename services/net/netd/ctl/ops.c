@@ -3,6 +3,7 @@
 #include "base/globals.h"
 #include "ipv4/arp.h"
 #include "ipv4/dhcp.h"
+#include "ipv4/nat.h"
 #include "ipv4/route.h"
 #include "netif/netif.h"
 #include <net/protocols/netd.h>
@@ -257,6 +258,30 @@ void OpsHandleCall(const PortWaitResult *call)
         }
         MsgWrite(&rc, sizeof(rc));
         CtlReply(sizeof(rc), -1);
+    } break;
+    case NETD_NAT_GET: {
+        if (call->granted >= 0)
+            HandleClose(call->granted);
+
+        NetdGetNat req = {0};
+        if (call->xlen >= sizeof(req))
+            memcpy(&req, GetMessageBox(), sizeof(req));
+        NetdNatEntry out;
+        if (!NatEntryAt(req.index, &out)) {
+            CtlReject(ERR_NOENT, -1);
+            return;
+        }
+        MsgWrite(&out, sizeof(out));
+        CtlReply(sizeof(out), -1);
+    } break;
+    case NETD_NAT_STATS: {
+        if (call->granted >= 0)
+            HandleClose(call->granted);
+
+        NetdNatStats out;
+        NatStatsGet(&out);
+        MsgWrite(&out, sizeof(out));
+        CtlReply(sizeof(out), -1);
     } break;
     default: {
         CtlReject(ERR_NOSYS, call->granted);
