@@ -30,9 +30,21 @@ static void TcpBufFree(uint8_t **buf, size_t size)
     buf_used -= size;
 }
 
-bool TcpRcvBufAlloc(TcpPcb *pcb) { return TcpBufAlloc(&pcb->rcv_buf, pcb->rcv_size); }
+static bool TcpBufAllocFit(uint8_t **buf, size_t *size)
+{
+    if (TcpBufAlloc(buf, *size))
+        return true;
+    if (*size <= TCP_BUF_MIN)
+        return false;
+    if (!TcpBufAlloc(buf, TCP_BUF_MIN))
+        return false;
+    *size = TCP_BUF_MIN;
+    return true;
+}
 
-bool TcpSndBufAlloc(TcpPcb *pcb) { return TcpBufAlloc(&pcb->snd_buf, pcb->snd_size); }
+bool TcpRcvBufAlloc(TcpPcb *pcb) { return TcpBufAllocFit(&pcb->rcv_buf, &pcb->rcv_size); }
+
+bool TcpSndBufAlloc(TcpPcb *pcb) { return TcpBufAllocFit(&pcb->snd_buf, &pcb->snd_size); }
 
 int TcpPcbAlloc(void)
 {

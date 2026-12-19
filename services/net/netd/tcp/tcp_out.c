@@ -49,7 +49,9 @@ int TcpOutput(TcpPcb *pcb, uint8_t flags, uint16_t data_len)
     uint8_t opts[TCP_MAX_OPTS];
     size_t optlen = 0;
     if (flags & TCP_SYN) {
-        TcpOptsOut o = {.opts_present = TCP_OPT_MSS_BIT, .mss = TCP_MSS};
+        TcpOptsOut o = {.opts_present = TCP_OPT_MSS_BIT, .mss = TCP_MSS, .wscale = pcb->rcv_wscale};
+        if (pcb->wscale_ok)
+            o.opts_present |= TCP_OPT_WS_BIT;
         optlen = TcpBuildOptions(opts, sizeof(opts), &o);
     }
 
@@ -67,13 +69,24 @@ int TcpOutput(TcpPcb *pcb, uint8_t flags, uint16_t data_len)
     th->dst_port = htons(pcb->remote_port);
     th->seq = htonl(pcb->snd_nxt);
     th->ack = (flags & TCP_ACK) ? htonl(pcb->rcv_nxt) : 0;
+    if (flags & TCP_ACK) {
+        pcb->ack_pending = false;
+        pcb->rcv_unacked = 0;
+    }
     th->flags = flags;
 
     uint32_t edge = pcb->rcv_rsq + pcb->rcv_size;
     if (SeqLt(pcb->rcv_adv, edge) && edge - pcb->rcv_adv < MIN(pcb->rcv_size / 2, pcb->snd_mss))
         edge = pcb->rcv_adv; /* receiver SWS: don't announce a tiny increase */
-    uint16_t win = SeqLt(pcb->rcv_nxt, edge) ? edge - pcb->rcv_nxt : 0;
-    pcb->rcv_adv = pcb->rcv_nxt + win;
+    uint32_t room = SeqLt(pcb->rcv_nxt, edge) ? edge - pcb->rcv_nxt : 0;
+    uint16_t win;
+    if (flags & TCP_SYN) {
+        win = (uint16_t)MIN(room, TCP_BUF_MIN);
+        pcb->rcv_adv = pcb->rcv_nxt + win;
+    } else {
+        win = (uint16_t)MIN(room >> pcb->rcv_wscale, 65535u);
+        pcb->rcv_adv = pcb->rcv_nxt + ((uint32_t)win << pcb->rcv_wscale);
+    }
     th->window = htons(win);
     // th->window = htons(4); // crippled window for test
     th->checksum = 0;

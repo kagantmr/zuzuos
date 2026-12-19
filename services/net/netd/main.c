@@ -179,6 +179,7 @@ int main(int argc, char **argv)
             SessionDoorbell(ev.bits);
 
         SocketPump();
+        TcpFlushAcks();
 
         /* 4. THEN fire expired timers */
         TimerRunExpired();

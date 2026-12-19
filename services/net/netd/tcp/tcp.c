@@ -33,6 +33,8 @@ int TcpConnect(Ipv4Addr remote_ip, NetPort remote_port, const TcpCallbacks *cb, 
     pcb->rcv_rsq = pcb->rcv_nxt;
     pcb->rto_ms = 1000;
     pcb->snd_mss = TCP_MSS;
+    pcb->wscale_ok = true;
+    pcb->rcv_wscale = TcpWsShift(pcb->rcv_size);
     pcb->state = TCP_SYN_SENT;
     int rc = TcpOutput(pcb, TCP_SYN, 0);
     RtoStart(pcb);
@@ -98,6 +100,15 @@ void TcpCcInit(TcpPcb *pcb) {
     pcb->cwnd = 10 * pcb->snd_mss; /* IW10, RFC 6928; */
     pcb->ssthresh = UINT32_MAX;
     pcb->recover = pcb->snd_nxt;
+}
+
+void TcpFlushAcks(void)
+{
+    for (int i = 0; i < TCP_MAX_PCB; i++) {
+        TcpPcb *pcb = &tcp_pcbs[i];
+        if (pcb->active && pcb->ack_pending)
+            TcpOutput(pcb, TCP_ACK, 0);
+    }
 }
 
 void *TcpGetCtx(int slot) { return tcp_pcbs[slot].ctx; }

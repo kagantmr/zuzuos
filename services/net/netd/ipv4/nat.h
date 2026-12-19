@@ -2,6 +2,7 @@
 #define NETD_IPV4_NAT_H
 
 #include "netif/netif.h"
+#include <net/protocols/netd.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -11,6 +12,9 @@
 #define NAT_PORT_MIN 20000u
 #define NAT_PORT_MAX 49151u
 
+#define NAT_FIN_OUT 1
+#define NAT_FIN_IN 2
+
 /** @brief Where a mapping came from. */
 typedef enum {
     NAT_DYNAMIC, /**< Created by an outbound packet. */
@@ -19,7 +23,9 @@ typedef enum {
 
 /** @brief Session state; Step 6 adds the TCP states. */
 typedef enum {
-    NAT_SESS_NEW, /**< Seen only outbound so far. */
+    NAT_SESS_NEW,         /**< SYN seen; UDP and ICMP stay here. */
+    NAT_SESS_ESTABLISHED, /**< SYN+ACK came back. */
+    NAT_SESS_CLOSING,     /**< FIN both ways, or a RST. */
 } NatSessState;
 
 typedef struct {                 /* one per (proto, lan_ip, lan_port) */
@@ -38,6 +44,7 @@ typedef struct { /* one per remote a mapping talks to */
     NetPort rem_port;
     uint32_t expire_ms;
     uint16_t next; /* hash chain */
+    uint8_t fin;
 } NatSession;
 
 /** @brief Empties the NAT tables. */
@@ -71,5 +78,19 @@ typedef enum {
  * @return The final verdict.
  */
 NatVerdict NatInbound(uint8_t *pkt, uint16_t len);
+
+/**
+ * @brief Describes the first session in use at slot @p from or later.
+ * @param from First session slot to look at.
+ * @param out Filled with the session and its mapping.
+ * @return true if one was found, false past the last session.
+ */
+bool NatEntryAt(uint32_t from, NetdNatEntry *out);
+
+/**
+ * @brief Reads the NAT counters and table occupancy.
+ * @param out Filled with the counters.
+ */
+void NatStatsGet(NetdNatStats *out);
 
 #endif

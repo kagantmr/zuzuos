@@ -25,6 +25,12 @@ bool TcpParseOptions(const uint8_t *opts, size_t len, TcpSegment *seg)
                     seg->mss = ((uint16_t)hi << 8) | lo;
                     seg->opts_present |= TCP_OPT_MSS_BIT;
                 } break;
+                case TCP_OPT_KIND_WS:
+                    if (length != 3)
+                        break;
+                    seg->wscale = opts[i + 2] > TCP_WS_MAX ? TCP_WS_MAX : opts[i + 2];
+                    seg->opts_present |= TCP_OPT_WS_BIT;
+                    break;
                 default:
                     break; /* silent skip per RFC 793 */
                 }
@@ -45,6 +51,12 @@ size_t TcpBuildOptions(uint8_t *dst, size_t cap, const TcpOptsOut *opts)
         dst[len++] = 4;
         dst[len++] = opts->mss >> 8;
         dst[len++] = opts->mss & 0xFF;
+    }
+    if ((opts->opts_present & TCP_OPT_WS_BIT) && cap - len >= 4) {
+        dst[len++] = TCP_OPT_KIND_NOP;
+        dst[len++] = TCP_OPT_KIND_WS;
+        dst[len++] = 3;
+        dst[len++] = opts->wscale;
     }
     while (len % 4 != 0 && len < cap)
         dst[len++] = TCP_OPT_KIND_NOP;

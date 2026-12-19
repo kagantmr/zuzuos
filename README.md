@@ -1,5 +1,7 @@
 # zuzuOS
 
+![zuzuOS shell](docs/img/shell.png)
+
 zuzuOS is the userspace that runs on top of the [zuzu microkernel](https://github.com/kagantmr/zuzu). with userspace drivers, services for protocol stacks, shell and other applications. 
 
 ```

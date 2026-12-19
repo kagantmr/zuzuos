@@ -147,6 +147,17 @@ static bool ConsumeFin(int slot, TcpPcb *pcb)
     return true;
 }
 
+static void TcpConsumeWs(TcpPcb *pcb, const TcpSegment *s)
+{
+    if ((s->opts_present & TCP_OPT_WS_BIT) && pcb->wscale_ok) {
+        pcb->snd_wscale = s->wscale;
+        return;
+    }
+    pcb->wscale_ok = false;
+    pcb->snd_wscale = 0;
+    pcb->rcv_wscale = 0;
+}
+
 static void TcpConsumeMss(TcpPcb *pcb, const TcpSegment *s)
 {
     if (!(s->opts_present & TCP_OPT_MSS_BIT))
@@ -185,22 +196,24 @@ static void OnSynSent(TcpPcb *pcb, const TcpSegment *s)
     if (((s->flags & TCP_SYN) && (s->flags & TCP_ACK)) && s->ack == pcb->snd_nxt) {
         pcb->rcv_nxt = s->seq + 1;
         pcb->rcv_rsq = pcb->rcv_nxt;
-        pcb->rcv_adv = pcb->rcv_rsq + pcb->rcv_size;
+        pcb->rcv_adv = pcb->rcv_rsq + TCP_BUF_MIN;
         pcb->snd_una = s->ack;
         if (!TcpHandshakeDone(pcb)) {
             TcpAbort(pcb);
             return;
         }
         TcpConsumeMss(pcb, s);
+        TcpConsumeWs(pcb, s);
         TcpCcInit(pcb);
         TcpOutput(pcb, TCP_ACK, 0);
         TCP_NOTIFY(pcb, on_established, TcpPcbIndex(pcb));
     } else if ((s->flags & TCP_SYN) && !(s->flags & TCP_ACK)) {
         pcb->rcv_nxt = s->seq + 1;
         pcb->rcv_rsq = pcb->rcv_nxt;
-        pcb->rcv_adv = pcb->rcv_rsq + pcb->rcv_size;
+        pcb->rcv_adv = pcb->rcv_rsq + TCP_BUF_MIN;
         pcb->snd_nxt = pcb->snd_una;
         TcpConsumeMss(pcb, s);
+        TcpConsumeWs(pcb, s);
         TcpCcInit(pcb);
         TcpOutput(pcb, TCP_SYN | TCP_ACK, 0);
         pcb->state = TCP_SYN_RCVD;
@@ -321,15 +334,20 @@ static void TcpRecvText(int slot, TcpPcb *pcb, const TcpSegment *s)
     bool acked = false;
     if (s->payload_len) {
         if (s->seq == pcb->rcv_nxt) {
+            size_t had_ooo = pcb->nranges;
             DeliverData(pcb, s->payload, s->payload_len);
             FwdMerge(pcb);
-            if (!(pcb->fin_seen && pcb->rcv_nxt == pcb->fin_seq)) {
-                TcpOutput(pcb, TCP_ACK, 0); /* ack what we got */
-                acked = true;
-            }
-
-
             TCP_NOTIFY(pcb, on_data, slot);
+            if (!pcb->active)
+                return;
+            if (!(pcb->fin_seen && pcb->rcv_nxt == pcb->fin_seq)) {
+                if (++pcb->rcv_unacked >= 2 || had_ooo) {
+                    TcpOutput(pcb, TCP_ACK, 0);
+                    acked = true;
+                } else {
+                    pcb->ack_pending = true;
+                }
+            }
         } else if (SeqLt(pcb->rcv_nxt, s->seq)) {
             StoreOoo(pcb, s);
             TcpOutput(pcb, TCP_ACK, 0); /* dup-ACK: still want rcv_nxt */
@@ -426,7 +444,7 @@ static void OnListening(TcpPcb *listener, const TcpSegment *s)
     np->remote_port = s->src_port;
     np->rcv_nxt = s->seq + 1; /* their SYN's phantom byte */
     np->rcv_rsq = np->rcv_nxt;
-    np->rcv_adv = np->rcv_rsq + np->rcv_size;
+    np->rcv_adv = np->rcv_rsq + TCP_BUF_MIN;
     np->snd_wnd = s->window;
 
     np->snd_nxt = NetRandU32(); /* our ISN */
@@ -436,6 +454,9 @@ static void OnListening(TcpPcb *listener, const TcpSegment *s)
     np->state = TCP_SYN_RCVD;
     np->snd_mss = 536;
     TcpConsumeMss(np, s);
+    np->wscale_ok = true;
+    np->rcv_wscale = TcpWsShift(np->rcv_size);
+    TcpConsumeWs(np, s);
     TcpCcInit(np);
     TcpOutput(np, TCP_SYN | TCP_ACK, 0); /* SYN-ACK */
     RtoStart(np);
@@ -497,9 +518,9 @@ static void TcpDispatch(Ipv4Addr src_ip, Ipv4Addr dst_ip, const TcpSegment *seg)
         return;
     }
 
-    pcb->snd_wnd = seg->window;
-    if (seg->window > pcb->max_snd_wnd)
-        pcb->max_snd_wnd = seg->window;
+    pcb->snd_wnd = (seg->flags & TCP_SYN) ? seg->window : (uint32_t)seg->window << pcb->snd_wscale;
+    if (pcb->snd_wnd > pcb->max_snd_wnd)
+        pcb->max_snd_wnd = pcb->snd_wnd;
 
     switch (pcb->state) {
     case TCP_SYN_SENT:
@@ -608,6 +629,6 @@ int TcpRecv(int idx, uint8_t *buf, uint16_t sz)
 
     pcb->rcv_rsq += n; // twin of snd_una += delta, frees buffer space
     if (pcb->rcv_rsq + pcb->rcv_size - pcb->rcv_adv >= MIN(pcb->rcv_size / 2, pcb->snd_mss))
-        TcpOutput(pcb, TCP_ACK, 0);
+        pcb->ack_pending = true;
     return n;
 }
