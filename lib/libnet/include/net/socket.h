@@ -59,6 +59,8 @@ extern "C" {
  * object. Replies SockOpenReply, or fails with ERR_BUFEMPTY if none is pending.
  */
 #define SOCK_ACCEPT (SOCK_CMD_BASE + 7)
+/** @brief Set a socket option. SockRequest {sock, a = SockOpt, b = value}; UDP only. */
+#define SOCK_SETOPT (SOCK_CMD_BASE + 8)
 /** @brief Close a socket. SockRequest {sock}. */
 #define SOCK_CLOSE (SOCK_CMD_BASE + 9)
 
@@ -67,6 +69,20 @@ typedef enum {
     SOCK_KIND_TCP = 1U, /**< Stream socket. */
     SOCK_KIND_UDP = 2U  /**< Datagram socket. */
 } SockType;
+
+/** @brief Socket options for SockSetOpt(). */
+typedef enum {
+    SOCK_OPT_IF_WEAK = 1,   /**< Weak interface affinity: value is an ifindex or SOCK_IFINDEX_ANY.
+                                 Receives from every interface; broadcasts leave through this one;
+                                 unicast is routed but carries this interface's address. */
+    SOCK_OPT_IF_STRONG = 2, /**< Strong interface affinity: value is an ifindex or
+                                 SOCK_IFINDEX_ANY. Receives only what arrives on this interface and
+                                 sends everything out of it. */
+    SOCK_OPT_BROADCAST = 3, /**< Nonzero allows sending to a broadcast address. */
+} SockOpt;
+
+/** @brief Value for SOCK_OPT_IF_WEAK and SOCK_OPT_IF_STRONG that clears the affinity. */
+#define SOCK_IFINDEX_ANY 0xFFFFFFFFu
 
 /** @brief Socket state, as netd publishes it in SockShm::state. */
 typedef enum {
@@ -171,11 +187,14 @@ typedef struct {
 
 /** @brief Request for the commands that act on an open socket. */
 typedef struct {
-    uint32_t cmd;     /**< SOCK_BIND, SOCK_LISTEN, SOCK_CONNECT, SOCK_ACCEPT or SOCK_CLOSE. */
+    uint32_t cmd;     /**< SOCK_BIND, SOCK_LISTEN, SOCK_CONNECT, SOCK_ACCEPT, SOCK_SETOPT or
+                           SOCK_CLOSE. */
     uint32_t session; /**< Session from SockAttachReply. */
     uint32_t sock;    /**< netd's socket id. */
-    uint32_t a;       /**< First argument: port (bind, listen) or IP address (connect). */
-    uint32_t b;       /**< Second argument: backlog (listen) or port (connect). */
+    uint32_t a;       /**< First argument: port (bind, listen), IP address (connect) or SockOpt
+                           (setopt). */
+    uint32_t b;       /**< Second argument: backlog (listen), port (connect) or the option's value
+                           (setopt). */
 } SockRequest;
 
 /** @brief Largest UDP payload that fits one 1500-byte frame: the MTU minus IP and UDP headers. */
@@ -210,6 +229,19 @@ int SockOpen(SockType kind);
  * @retval ERR_BADARG @p sock is not an open socket.
  */
 Err SockBind(int sock, uint16_t port);
+
+/**
+ * @brief Sets a socket option.
+ *
+ * @param[in] sock  Socket number.
+ * @param[in] opt   A SockOpt.
+ * @param[in] value The option's value.
+ * @return ZUZU_OK, or an error code.
+ * @retval ERR_BADARG  @p sock is not an open socket, or @p opt is unknown.
+ * @retval ERR_BADTYPE The socket is not UDP.
+ * @retval ERR_NOENT   No usable interface has that ifindex.
+ */
+Err SockSetOpt(int sock, uint32_t opt, uint32_t value);
 
 /**
  * @brief Queues one UDP datagram and rings netd. Does not block.

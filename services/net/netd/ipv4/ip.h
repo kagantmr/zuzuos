@@ -53,6 +53,9 @@ int IpSend(TxFrame *f, Ipv4Addr src_ip, Ipv4Addr dst_ip, uint8_t protocol);
  */
 int IpFragmentSend(const uint8_t *dgram, uint16_t len);
 
+/** @brief Whether @p ip is the broadcast address of an attached interface's subnet. */
+bool IpIsSubnetBroadcast(Ipv4Addr ip);
+
 /**
  * @brief Rewrites the checksum for an edited 16-bit segment of the packet.
  * @param[out] csum The checksum to modify.

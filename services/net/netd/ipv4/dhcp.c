@@ -321,9 +321,10 @@ static __attribute__((cold)) void DhcpBeginAcd(DhcpClient *c, const uint8_t *dat
     ArpAcdStart(c->nif, c->offered_ip, DhcpAcdDone);
 }
 
-static __attribute__((cold)) void DhcpRecv(Ipv4Addr src_ip, NetPort src_port, NetPort dst_port,
-                                           const uint8_t *data, uint16_t len)
+static __attribute__((cold)) void DhcpRecv(NetInterface *in, Ipv4Addr src_ip, NetPort src_port,
+                                           NetPort dst_port, const uint8_t *data, uint16_t len)
 {
+    (void)in;
     (void)src_ip;
     (void)src_port;
     (void)dst_port;

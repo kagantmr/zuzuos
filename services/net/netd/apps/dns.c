@@ -188,9 +188,10 @@ void DnsTick(void)
     }
 }
 
-static __attribute__((cold)) void DnsRecv(Ipv4Addr src_ip, NetPort src_port, NetPort dst_port,
-                                          const uint8_t *data, uint16_t len)
+static __attribute__((cold)) void DnsRecv(NetInterface *in, Ipv4Addr src_ip, NetPort src_port,
+                                          NetPort dst_port, const uint8_t *data, uint16_t len)
 {
+    (void)in;
     (void)src_ip;
     (void)src_port;
     (void)dst_port;

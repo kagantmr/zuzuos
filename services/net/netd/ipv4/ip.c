@@ -87,7 +87,7 @@ static int IpOutput(TxFrame *f)
     return ZUZU_OK;
 }
 
-static bool IsSubnetBroadcast(Ipv4Addr ip)
+bool IpIsSubnetBroadcast(Ipv4Addr ip)
 {
     for (int i = 0; i < NETIF_MAX; i++) {
         const NetInterface *n = &netifs[i];
@@ -159,7 +159,7 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
     if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
         return;
     if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
-        IsSubnetBroadcast(dst))
+        IpIsSubnetBroadcast(dst))
         return;
     if (src == 0 || src == BROADCAST_IP || Ipv4IsMulticast(src) || Ipv4IsLoopback(src) ||
         NetifByIp(src))
@@ -217,7 +217,7 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
 
     /* Header is valid and addressed to us so it's safe to cache the L2/L3
        mapping of the sender. */
-    if (nif != &netif_lo)
+    if (nif != &netif_lo && hdr->src_ip)
         ArpLearn(nif, hdr->src_ip, src_mac);
 
     uint8_t *whole = NULL;
@@ -248,7 +248,7 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
         IcmpRx(payload, payload_len, hdr->src_ip);
         break;
     case IP_PROTO_UDP:
-        if (!UdpRecv(payload, payload_len, hdr->src_ip, hdr->dst_ip) && NetifByIp(hdr->dst_ip))
+        if (!UdpRecv(nif, payload, payload_len, hdr->src_ip, hdr->dst_ip) && NetifByIp(hdr->dst_ip))
             IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_PORT, 0, data, total_len);
         break;
     case IP_PROTO_TCP:

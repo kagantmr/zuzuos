@@ -209,6 +209,25 @@ static void HandleSockBind(const PortWaitResult *call)
     ReplyStatus(SocketBind(sock, (NetPort)req.a));
 }
 
+/** @brief Handles SOCK_SETOPT: applies one option to a socket of the calling session. */
+static void HandleSockSetOpt(const PortWaitResult *call)
+{
+    SockRequest req;
+    int slot;
+    if (!DecodeSockRequest(call, &req, &slot)) {
+        DropGrant(call);
+        ReplyStatus(ERR_NOTCONN);
+        return;
+    }
+    Socket *sock = SocketFor(req.sock, slot);
+    DropGrant(call);
+    if (!sock) {
+        ReplyStatus(ERR_NOENT);
+        return;
+    }
+    ReplyStatus(SocketSetOpt(sock, req.a, req.b));
+}
+
 static void HandleSockClose(const PortWaitResult *call)
 {
     SockRequest req;
@@ -311,6 +330,9 @@ bool SessionHandle(const PortWaitResult *call)
         break;
     case SOCK_BIND:
         HandleSockBind(call);
+        break;
+    case SOCK_SETOPT:
+        HandleSockSetOpt(call);
         break;
     case SOCK_CLOSE:
         HandleSockClose(call);

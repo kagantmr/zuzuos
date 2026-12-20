@@ -4,6 +4,7 @@
 #include "tcp/tcp.h"
 #include "tcp/tcp_pcb.h"
 #include "udp/udp.h"
+#include "ipv4/ip.h"
 #include <malloc.h>
 #include <string.h>
 #include "netif/netif.h"
@@ -20,11 +21,13 @@ static Socket *SockOf(int slot) { return TcpGetCtx(slot); }
 
 static void SocketTcpTx(Socket *s);
 
-static void SocketUdpRx(Ipv4Addr src_ip, NetPort src_port, NetPort dst_port, const uint8_t *data,
-                        uint16_t len)
+static void SocketUdpRx(NetInterface *in, Ipv4Addr src_ip, NetPort src_port, NetPort dst_port,
+                        const uint8_t *data, uint16_t len)
 {
     Socket *s = SocketByPort(dst_port);
     if (!s)
+        return;
+    if (s->nif && s->nif_strong && s->nif != in)
         return;
     if (s->shm->state == SOCK_STATE_CLOSED)
         return;
@@ -137,10 +140,38 @@ Err SocketBind(Socket *s, NetPort port)
     s->port = port;
     ListAddTail(&s->port_node, &g_by_port[port % SOCK_HASH].node);
     s->shm->local_port = port;
-    s->shm->local_ip = netif.ip;
+    s->shm->local_ip = s->nif ? s->nif->ip : netif.ip;
     s->shm->state = SOCK_STATE_BOUND;
 
     return ZUZU_OK;
+}
+
+/** @brief Applies a SockOpt to UDP socket @p s. */
+Err SocketSetOpt(Socket *s, uint32_t opt, uint32_t value)
+{
+    if (s->kind != SOCK_KIND_UDP)
+        return ERR_BADTYPE;
+    switch (opt) {
+    case SOCK_OPT_IF_WEAK:
+    case SOCK_OPT_IF_STRONG:
+        if (value == SOCK_IFINDEX_ANY) {
+            s->nif = NULL;
+            s->nif_strong = false;
+            return ZUZU_OK;
+        }
+        if (value >= NETIF_MAX || !NetifAttached(&netifs[value]) || &netifs[value] == &netif_lo)
+            return ERR_NOENT;
+        s->nif = &netifs[value];
+        s->nif_strong = opt == SOCK_OPT_IF_STRONG;
+        if (s->port)
+            s->shm->local_ip = s->nif->ip;
+        return ZUZU_OK;
+    case SOCK_OPT_BROADCAST:
+        s->broadcast = value != 0;
+        return ZUZU_OK;
+    default:
+        return ERR_BADARG;
+    }
 }
 
 static bool SocketTxPending(Socket *s) { return ShmRingLoadHead(&s->shm->tx) != s->tx_tail; }
@@ -399,7 +430,15 @@ static void SocketPumpOne(Socket *s)
         static uint8_t buf[SOCK_DGRAM_LIMIT];
         ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail + sizeof(h), buf, h.len);
         if (s->port) {
-            int rc = UdpSend(h.peer_ip, s->port, h.peer_port, buf, h.len);
+            bool bcast = h.peer_ip == BROADCAST_IP || IpIsSubnetBroadcast(h.peer_ip);
+            int rc = ZUZU_OK;
+            if (!bcast || s->broadcast) {
+                if (s->nif && (s->nif_strong || bcast))
+                    rc = UdpSendVia(s->nif, h.peer_ip, s->port, h.peer_port, buf, h.len);
+                else
+                    rc = UdpSendFrom(s->nif ? s->nif->ip : 0, h.peer_ip, s->port, h.peer_port,
+                                     buf, h.len);
+            }
             if (rc == ERR_BUFFULL)
                 break;
         }

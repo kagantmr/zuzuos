@@ -74,7 +74,7 @@ void UdpUnbind(NetPort port) {
     }
 }
 
-bool UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
+bool UdpRecv(NetInterface *in, void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
 {
     if (len < 8) {
         return true;
@@ -95,7 +95,7 @@ bool UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
     NetPort dport = ntohs(hdr->dst_port);
     for (size_t i = 0; i < UDP_MAX_TABLE; i++) {
         if (udp_table[i].port == dport && udp_table[i].handler) {
-            udp_table[i].handler(src_ip, ntohs(hdr->src_port), dport, (uint8_t *)data + 8,
+            udp_table[i].handler(in, src_ip, ntohs(hdr->src_port), dport, (uint8_t *)data + 8,
                                  ulen - 8);
             return true;
         }
@@ -104,8 +104,8 @@ bool UdpRecv(void *data, uint16_t len, Ipv4Addr src_ip, Ipv4Addr dst_ip)
 }
 
 /** @brief Copies the payload into @p f, prepends the UDP header and hands it to IpSend. */
-static int UdpFinish(TxFrame *f, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
-                     const uint8_t *payload, uint16_t payload_len)
+static int UdpFinish(TxFrame *f, Ipv4Addr src_ip, Ipv4Addr dst_ip, NetPort src_port,
+                     NetPort dst_port, const uint8_t *payload, uint16_t payload_len)
 {
     if (payload_len) {
         void *dst = TxFrameAppend(f, payload_len);
@@ -126,7 +126,8 @@ static int UdpFinish(TxFrame *f, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_
     /* Checksum covers the pseudo-header and the whole contiguous segment. A
        computed value of 0 is transmitted as 0xFFFF so the receiver doesn't
        mistake it for "no checksum" (RFC 768). */
-    Ipv4Addr src_ip = NetifSource(f->nif, dst_ip);
+    if (!src_ip)
+        src_ip = NetifSource(f->nif, dst_ip);
     uint16_t cs = htons(UdpChecksum(src_ip, dst_ip, TxFrameData(f), TxFrameLen(f)));
     hdr->checksum = cs ? cs : 0xFFFF;
 
@@ -134,7 +135,7 @@ static int UdpFinish(TxFrame *f, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_
 }
 
 /** @brief Builds a datagram too big for one frame in memory and sends it through IpTx's fragmenting path. */
-static int UdpSendLarge(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
+static int UdpSendLarge(Ipv4Addr src_ip, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
                         const uint8_t *payload, uint16_t payload_len)
 {
     if (payload_len > UDP_MAX_DGRAM)
@@ -149,7 +150,8 @@ static int UdpSendLarge(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
     hdr->length = htons(seg_len);
     hdr->checksum = 0;
     memcpy(seg + sizeof(UdpHeader), payload, payload_len);
-    Ipv4Addr src_ip = NetifSource(NetifRoute(dst_ip), dst_ip);
+    if (!src_ip)
+        src_ip = NetifSource(NetifRoute(dst_ip), dst_ip);
     uint16_t cs = htons(UdpChecksum(src_ip, dst_ip, seg, seg_len));
     hdr->checksum = cs ? cs : 0xFFFF;
     int rc = IpTx(seg, seg_len, src_ip, dst_ip, IP_PROTO_UDP);
@@ -157,16 +159,22 @@ static int UdpSendLarge(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
     return rc;
 }
 
-int UdpSend(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port, const uint8_t *payload,
-            uint16_t payload_len)
+int UdpSendFrom(Ipv4Addr src_ip, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
+                const uint8_t *payload, uint16_t payload_len)
 {
     if (payload_len > UDP_MAX_PAYLOAD)
-        return UdpSendLarge(dst_ip, src_port, dst_port, payload, payload_len);
+        return UdpSendLarge(src_ip, dst_ip, src_port, dst_port, payload, payload_len);
     TxFrame f;
     int rc = TxFrameRoute(&f, dst_ip, sizeof(EthHdr) + sizeof(IpHeader) + sizeof(UdpHeader));
     if (rc != ZUZU_OK)
         return rc;
-    return UdpFinish(&f, dst_ip, src_port, dst_port, payload, payload_len);
+    return UdpFinish(&f, src_ip, dst_ip, src_port, dst_port, payload, payload_len);
+}
+
+int UdpSend(Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port, const uint8_t *payload,
+            uint16_t payload_len)
+{
+    return UdpSendFrom(0, dst_ip, src_port, dst_port, payload, payload_len);
 }
 
 int UdpSendVia(NetInterface *nif, Ipv4Addr dst_ip, NetPort src_port, NetPort dst_port,
@@ -180,5 +188,5 @@ int UdpSendVia(NetInterface *nif, Ipv4Addr dst_ip, NetPort src_port, NetPort dst
         return rc;
     const Route *r = RouteLookup(dst_ip);
     f.next_hop = (r && r->nif == nif && r->gateway && dst_ip != BROADCAST_IP) ? r->gateway : dst_ip;
-    return UdpFinish(&f, dst_ip, src_port, dst_port, payload, payload_len);
+    return UdpFinish(&f, 0, dst_ip, src_port, dst_port, payload, payload_len);
 }

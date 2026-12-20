@@ -241,6 +241,16 @@ Err SockBind(int sock, uint16_t port)
     return SockCall(g_client.port, &req, sizeof(req), -1, NULL);
 }
 
+Err SockSetOpt(int sock, uint32_t opt, uint32_t value)
+{
+    SockConn *s = Conn(sock);
+    if (!s)
+        return ERR_BADARG;
+    SockRequest req = {
+        .cmd = SOCK_SETOPT, .session = g_client.session, .sock = s->id, .a = opt, .b = value};
+    return SockCall(g_client.port, &req, sizeof(req), -1, NULL);
+}
+
 Err SockSendTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len)
 {
     SockConn *s = Conn(sock);

@@ -2,6 +2,7 @@
 #define NETD_SOCKET_H
 
 #include "base/globals.h"
+#include "netif/netif.h"
 #include <net/socket.h>
 #include <list.h>
 #include <zuzu/types.h>
@@ -26,6 +27,9 @@ typedef struct {
     NetPort port;
     bool port_alloced;
     uint32_t rx_head, tx_tail;
+    NetInterface *nif; /* interface affinity, or NULL */
+    bool nif_strong;   /* strong affinity: receive and send only on nif */
+    bool broadcast;    /* SOCK_OPT_BROADCAST */
 } Socket;
 
 void SocketInit(void);
@@ -33,6 +37,7 @@ void SocketPump(void);
 Err SocketOpen(int session, uint32_t kind, Handle mem, uint32_t *id);
 Socket *SocketFor(uint32_t id, int session);
 Err SocketBind(Socket *s, NetPort port);
+Err SocketSetOpt(Socket *s, uint32_t opt, uint32_t value);
 Err SocketConnect(Socket *s, uint32_t ip, NetPort port);
 Err SocketListen(Socket *s, NetPort port, int backlog);
 Err SocketAccept(int session, Socket *listener, Handle mem, uint32_t *id);
