@@ -71,6 +71,35 @@ static Err Grant(Handle port, const MsgWriter *w, Handle h, HandlePerms perms, S
     return status;
 }
 
+/** @brief Grant the rings over @p own, the handle INIT returned, and store the name and doorbell. */
+static Err GrantRings(WireEnd *e, Handle own)
+{
+    MsgWriter w;
+    MsgWriterInit(&w);
+    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
+    Err rc = Grant(own, &w, e->tx_mem, PERM_MAP | PERM_WRITE, NULL);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    SvcResult reply;
+    MsgWriterInit(&w);
+    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
+    rc = Grant(own, &w, e->rx_mem, PERM_MAP | PERM_WRITE, &reply);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    uint32_t len = (uint32_t)reply.r1 - sizeof(Err);
+    if (len == 0 || len > sizeof(e->ifname))
+        return ERR_MALFORMED;
+    memcpy(e->ifname, (const char *)GetMessageBox() + sizeof(Err), len);
+    if (e->ifname[len - 1] != '\0')
+        return ERR_MALFORMED;
+    e->netd_bell = (Handle)reply.r3;
+    if (e->netd_bell < 0)
+        return ERR_MALFORMED;
+    return ZUZU_OK;
+}
+
 static Err Handshake(WireEnd *e)
 {
     Handle port = WaitForService(e->service);
@@ -88,34 +117,18 @@ static Err Handshake(WireEnd *e)
     MsgPutU32(&w, mac_hi);
     MsgPutU64(&w, 0);
     MsgPutByte(&w, NETD_IFTYPE_PWIRE);
-    Err rc = Grant(port, &w, g_doorbell, PERM_WAIT | PERM_SEND, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
-    rc = Grant(port, &w, e->tx_mem, PERM_MAP | PERM_WRITE, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
     SvcResult reply;
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
-    rc = Grant(port, &w, e->rx_mem, PERM_MAP | PERM_WRITE, &reply);
+    Err rc = Grant(port, &w, g_doorbell, PERM_WAIT | PERM_SEND, &reply);
+    HandleClose(port);
     if (rc != ZUZU_OK)
         return rc;
 
-    uint32_t len = (uint32_t)reply.r1 - sizeof(Err);
-    if (len == 0 || len > sizeof(e->ifname))
+    Handle own = (Handle)reply.r3;
+    if (own < 0)
         return ERR_MALFORMED;
-    memcpy(e->ifname, (const char *)GetMessageBox() + sizeof(Err), len);
-    if (e->ifname[len - 1] != '\0')
-        return ERR_MALFORMED;
-    e->netd_bell = (Handle)reply.r3;
-    if (e->netd_bell < 0)
-        return ERR_MALFORMED;
-    HandleClose(port);
-    return ZUZU_OK;
+    rc = GrantRings(e, own);
+    HandleClose(own);
+    return rc;
 }
 
 /** @brief Move every frame @p from transmitted into @p to's rx ring. */

@@ -12,7 +12,8 @@
 static NetdMessageQueue g_mq;
 static Ticket g_cur_ticket;
 
-/* A driver between NETD_DRVHANDSHAKE_INIT and STAGE3, matched by its marker. */
+/* A driver between NETD_DRVHANDSHAKE_INIT and STAGE3, matched by the marker on the handle INIT
+   gave it. */
 typedef struct {
     bool active;
     Marker sender;
@@ -24,6 +25,7 @@ typedef struct {
 } PendingDriver;
 
 static PendingDriver g_pending[NETIF_MAX];
+static Marker g_last_marker = MARKER_NONE;
 
 /* Which driver key owns each netifs[] slot; only the ctl thread allocates slots. */
 static struct {
@@ -89,6 +91,22 @@ static void PendingDrop(PendingDriver *p)
     p->doorbell = -1;
 }
 
+/** @brief A free pending entry, or NULL; a handshake already open for @p key is dropped for it. */
+static PendingDriver *PendingNew(uint64_t key)
+{
+    PendingDriver *spare = NULL;
+    for (int i = 0; i < NETIF_MAX; i++) {
+        PendingDriver *p = &g_pending[i];
+        if (p->active && p->key == key) {
+            PendingDrop(p); /* the driver restarted mid-handshake */
+            return p;
+        }
+        if (!p->active && !spare)
+            spare = p;
+    }
+    return spare;
+}
+
 static int SlotFor(uint64_t key, bool *reattach)
 {
     for (int i = 0; i < NETIF_MAX; i++) {
@@ -112,39 +130,47 @@ static void DriverInit(const PortWaitResult *r)
         CtlRefuse(r, ERR_BADARG);
         return;
     }
-    PendingDriver *p = PendingFind(r->sender);
-    if (p) {
-        PendingDrop(p); /* the driver restarted mid-handshake */
-    } else {
-        for (int i = 0; i < NETIF_MAX && !p; i++)
-            if (!g_pending[i].active)
-                p = &g_pending[i];
-        if (!p) {
-            CtlRefuse(r, ERR_BUSY);
-            return;
-        }
-    }
-
     const uint8_t *msg = GetMessageBox();
-    p->active = true;
-    p->sender = r->sender;
-    p->doorbell = r->granted;
-    memcpy(&p->mac[0], msg + 1, 4);
-    memcpy(&p->mac[4], msg + 5, 2);
-    p->key = 0;
+    MacAddr mac;
+    memcpy(&mac[0], msg + 1, 4);
+    memcpy(&mac[4], msg + 5, 2);
+    uint64_t key = 0;
     if (r->xlen >= 17)
-        memcpy(&p->key, msg + 9, sizeof(p->key));
-    if (p->key == 0)
+        memcpy(&key, msg + 9, sizeof(key));
+    if (key == 0)
         for (int i = 0; i < MAC_ADDR_LEN; i++)
-            p->key = (p->key << 8) | p->mac[i];
-    p->type = r->xlen >= 18 ? msg[17] : NETD_IFTYPE_ETH;
-    if (p->type >= NETD_IFTYPE_COUNT) {
-        PendingDrop(p);
-        CtlReplyErr(ERR_BADARG);
+            key = (key << 8) | mac[i];
+    uint8_t type = r->xlen >= 18 ? msg[17] : NETD_IFTYPE_ETH;
+    if (type >= NETD_IFTYPE_COUNT) {
+        CtlRefuse(r, ERR_BADARG);
         return;
     }
+
+    PendingDriver *p = PendingNew(key);
+    if (!p) {
+        CtlRefuse(r, ERR_BUSY);
+        return;
+    }
+    if (++g_last_marker == MARKER_NONE)
+        ++g_last_marker;
+    Handle own = -1;
+    Err rc = HandleDup(g_svc_port, PERM_SEND | PERM_TXFR, g_last_marker, &own);
+    if (rc != ZUZU_OK) {
+        CtlRefuse(r, rc);
+        return;
+    }
+
+    p->active = true;
+    p->sender = g_last_marker;
+    p->doorbell = r->granted;
+    memcpy(p->mac, mac, sizeof(p->mac));
+    p->key = key;
+    p->type = type;
     p->tx_ring = NULL;
-    CtlReplyErr(ZUZU_OK);
+
+    MsgWrite(&rc, sizeof(rc));
+    Reply(sizeof(rc), own);
+    HandleClose(own);
 }
 
 static void DriverStage2(const PortWaitResult *r)

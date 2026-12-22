@@ -113,37 +113,20 @@ static Err NetdGrant(Handle netd_port, const MsgWriter *w, Handle h, HandlePerms
     return ZUZU_OK;
 }
 
-/** @brief Run the three handshake stages on @p netd_port and store the name and doorbell. */
-static Err NetdHandshakeOn(Handle netd_port)
+/** @brief Grant the rings over @p own, the handle INIT returned, and store the name and doorbell. */
+static Err GrantRings(Handle own)
 {
-    uint32_t mac_lo = 0, mac_hi = 0;
-    memcpy(&mac_lo, &g_genet.mac[0], 4);
-    memcpy(&mac_hi, &g_genet.mac[4], 2);
-    uint64_t driver_key = 0;
-    for (size_t i = 0; i < sizeof(g_genet.mac); i++)
-        driver_key = (driver_key << 8) | g_genet.mac[i];
-
     MsgWriter w;
     MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_INIT);
-    MsgPutU32(&w, mac_lo);
-    MsgPutU32(&w, mac_hi);
-    MsgPutU64(&w, driver_key);
-    MsgPutByte(&w, NETD_IFTYPE_ETH);
-    Err rc = NetdGrant(netd_port, &w, g_genet.event, PERM_WAIT | PERM_SEND, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    MsgWriterInit(&w);
     MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
-    rc = NetdGrant(netd_port, &w, shm_tx_handle, PERM_MAP | PERM_WRITE, NULL);
+    Err rc = NetdGrant(own, &w, shm_tx_handle, PERM_MAP | PERM_WRITE, NULL);
     if (rc != ZUZU_OK)
         return rc;
 
     SvcResult reply;
     MsgWriterInit(&w);
     MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
-    rc = NetdGrant(netd_port, &w, shm_rx_handle, PERM_MAP | PERM_WRITE, &reply);
+    rc = NetdGrant(own, &w, shm_rx_handle, PERM_MAP | PERM_WRITE, &reply);
     if (rc != ZUZU_OK)
         return rc;
 
@@ -163,6 +146,36 @@ static Err NetdHandshakeOn(Handle netd_port)
 
     LOG_INFO(LOG_TAG, "registered with netd as %s", ifname);
     return ZUZU_OK;
+}
+
+/** @brief Run the three handshake stages on @p netd_port and store the name and doorbell. */
+static Err NetdHandshakeOn(Handle netd_port)
+{
+    uint32_t mac_lo = 0, mac_hi = 0;
+    memcpy(&mac_lo, &g_genet.mac[0], 4);
+    memcpy(&mac_hi, &g_genet.mac[4], 2);
+    uint64_t driver_key = 0;
+    for (size_t i = 0; i < sizeof(g_genet.mac); i++)
+        driver_key = (driver_key << 8) | g_genet.mac[i];
+
+    MsgWriter w;
+    MsgWriterInit(&w);
+    MsgPutByte(&w, NETD_DRVHANDSHAKE_INIT);
+    MsgPutU32(&w, mac_lo);
+    MsgPutU32(&w, mac_hi);
+    MsgPutU64(&w, driver_key);
+    MsgPutByte(&w, NETD_IFTYPE_ETH);
+    SvcResult reply;
+    Err rc = NetdGrant(netd_port, &w, g_genet.event, PERM_WAIT | PERM_SEND, &reply);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    Handle own = (Handle)reply.r3;
+    if (own < 0)
+        return ERR_MALFORMED;
+    rc = GrantRings(own);
+    HandleClose(own);
+    return rc;
 }
 
 /** @brief Find netd, run the handshake, and close the service port afterwards. */

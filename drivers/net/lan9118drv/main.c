@@ -292,6 +292,37 @@ static Err NetdGrant(Handle netd_port, const MsgWriter *w, Handle h, HandlePerms
     return ZUZU_OK;
 }
 
+/** @brief Grant the rings over @p own, the handle INIT returned, and store the name and doorbell. */
+static Err GrantRings(Handle own)
+{
+    MsgWriter w;
+    MsgWriterInit(&w);
+    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
+    Err rc = NetdGrant(own, &w, shm_tx_handle, PERM_MAP | PERM_WRITE, NULL);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    SvcResult reply;
+    MsgWriterInit(&w);
+    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
+    rc = NetdGrant(own, &w, shm_rx_handle, PERM_MAP | PERM_WRITE, &reply);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    uint32_t len = (uint32_t)reply.r1 - sizeof(Err);
+    if (len == 0 || len > sizeof(ifname))
+        return ERR_MALFORMED;
+    memcpy(ifname, (const char *)GetMessageBox() + sizeof(Err), len);
+    if (ifname[len - 1] != '\0')
+        return ERR_MALFORMED;
+    g_netd_bell = (Handle)reply.r3;
+    if (g_netd_bell < 0)
+        return ERR_MALFORMED;
+
+    LOG_INFO(LOG_TAG, "registered with netd as %s", ifname);
+    return ZUZU_OK;
+}
+
 static Err NetdHandshake(void)
 {
     Handle netd_port = WaitForService("/svc/netd");
@@ -311,35 +342,18 @@ static Err NetdHandshake(void)
     MsgPutU32(&w, mac_hi);
     MsgPutU64(&w, 0);
     MsgPutByte(&w, NETD_IFTYPE_ETH);
-    Err rc = NetdGrant(netd_port, &w, g_doorbell_ev, PERM_WAIT | PERM_SEND, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
-    rc = NetdGrant(netd_port, &w, shm_tx_handle, PERM_MAP | PERM_WRITE, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
     SvcResult reply;
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
-    rc = NetdGrant(netd_port, &w, shm_rx_handle, PERM_MAP | PERM_WRITE, &reply);
+    Err rc = NetdGrant(netd_port, &w, g_doorbell_ev, PERM_WAIT | PERM_SEND, &reply);
+    HandleClose(netd_port);
     if (rc != ZUZU_OK)
         return rc;
 
-    uint32_t len = (uint32_t)reply.r1 - sizeof(Err);
-    if (len == 0 || len > sizeof(ifname))
+    Handle own = (Handle)reply.r3;
+    if (own < 0)
         return ERR_MALFORMED;
-    memcpy(ifname, (const char *)GetMessageBox() + sizeof(Err), len);
-    if (ifname[len - 1] != '\0')
-        return ERR_MALFORMED;
-    g_netd_bell = (Handle)reply.r3;
-    if (g_netd_bell < 0)
-        return ERR_MALFORMED;
-
-    LOG_INFO(LOG_TAG, "registered with netd as %s", ifname);
-    return ZUZU_OK;
+    rc = GrantRings(own);
+    HandleClose(own);
+    return rc;
 }
 
 int main(void)
