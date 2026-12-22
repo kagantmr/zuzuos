@@ -2,6 +2,7 @@
 #include "base/globals.h"
 #include "base/txframe.h"
 #include "netif/netif.h"
+#include "base/netrand.h"
 #include "udp/port.h"
 #include "udp/udp.h"
 #include <convert.h>
@@ -21,7 +22,6 @@ typedef struct {
 } DnsTableEntry;
 
 static DnsTableEntry dns_table[DNS_MAX_TABLE];
-static uint16_t dns_next_id = 1;
 static NetPort dns_client_port; /* ephemeral source port, allocated in dns_init */
 
 typedef struct {
@@ -83,11 +83,24 @@ static void DnsCacheInsert(const char *name, Ipv4Addr ip, uint32_t ttl_s)
 
 static __attribute__((cold)) int DnsSendQuery(uint16_t id, const char *name);
 
+/** @brief Whether a query in flight already uses transaction ID @p id. */
+static __attribute__((cold)) bool DnsIdInUse(uint16_t id)
+{
+    for (int i = 0; i < DNS_MAX_TABLE; i++)
+        if (dns_table[i].in_use && dns_table[i].id == id)
+            return true;
+    return false;
+}
+
 /* (Re)issue the query held in slot->qname under a fresh transaction ID and a
    full retransmit budget. Returns the underlying send result. */
 static __attribute__((cold)) int DnsStart(DnsTableEntry *slot)
 {
-    slot->id = dns_next_id++;
+    uint16_t id;
+    do {
+        id = (uint16_t)NetRandU32();
+    } while (DnsIdInUse(id));
+    slot->id = id;
     slot->sent_ms = NetNowMs();
     slot->retries_left = DNS_MAX_RETRIES;
     return DnsSendQuery(slot->id, slot->qname);
@@ -192,8 +205,6 @@ static __attribute__((cold)) void DnsRecv(NetInterface *in, Ipv4Addr src_ip, Net
                                           NetPort dst_port, const uint8_t *data, uint16_t len)
 {
     (void)in;
-    (void)src_ip;
-    (void)src_port;
     (void)dst_port;
     if (len < sizeof(DnsHdr))
         return;
@@ -212,7 +223,7 @@ static __attribute__((cold)) void DnsRecv(NetInterface *in, Ipv4Addr src_ip, Net
         return;
 
     uint16_t flags = ntohs(h->flags);
-    if (!(flags & DNS_FLAG_QR))
+    if (!(flags & DNS_FLAG_QR) || src_ip != netif.dns || src_port != DNS_PORT)
         return;
     if (flags & RCODE_MASK) {
         // no need to distinguish RCODE error codes

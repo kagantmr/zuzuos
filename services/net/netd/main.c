@@ -100,6 +100,12 @@ int main(int argc, char **argv)
         }
     }
 
+    retval = NetRandInit();
+    if (retval < 0) {
+        LOG_ERROR(LOG_TAG, "no random seed: %s", StrToError(retval));
+        return retval;
+    }
+
     NetifInit();
 
     retval = InitNetdServices();
@@ -107,7 +113,6 @@ int main(int argc, char **argv)
         return retval;
 
     TimerInit();
-    NetRandInit();
     NatInit();
 
     retval = SessionInit(g_event);

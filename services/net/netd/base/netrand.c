@@ -1,26 +1,35 @@
 #include "base/netrand.h"
-#include <cpu/cycles.h>
-#include "netif/netif.h"
+#include <dev/protocols/rnd.h>
+#include <monocypher.h>
+#include <string.h>
+#include <zuzu/service.h>
 
-// xorshift32 for TCP
-static uint32_t rng_state;
+static uint8_t g_key[32];    /* current ChaCha20 key */
+static uint32_t g_words[64]; /* random words ready to hand out */
+static uint32_t g_left;      /* how many are left */
 
-void NetRandInit(void)
+static void Refill(void)
 {
-    rng_state = NetNowMs() ^ ArchMeasure();
-    rng_state ^= ((uint32_t)netif.mac[2] << 24) | ((uint32_t)netif.mac[3] << 16) |
-                 ((uint32_t)netif.mac[4] << 8) | (uint32_t)netif.mac[5];
-    if (!rng_state)
-        rng_state = 0xA5A5A5A5; /* xorshift must never be 0 */
+    static const uint8_t nonce[8];
+    uint8_t block[sizeof(g_key) + sizeof(g_words)];
+
+    crypto_chacha20_djb(block, NULL, sizeof(block), g_key, nonce, 0);
+    memcpy(g_key, block, sizeof(g_key));
+    memcpy(g_words, block + sizeof(g_key), sizeof(g_words));
+    crypto_wipe(block, sizeof(block));
+    g_left = sizeof(g_words) / sizeof(g_words[0]);
+}
+
+Err NetRandInit(void)
+{
+    return RndGet(WaitForService(RND_SERVICE), g_key, sizeof(g_key));
 }
 
 uint32_t NetRandU32(void)
 {
-    rng_state ^= ArchMeasure();
-    if (!rng_state)
-        rng_state = 0xA5A5A5A5;
-    rng_state ^= rng_state << 13;
-    rng_state ^= rng_state >> 17;
-    rng_state ^= rng_state << 5;
-    return rng_state;
+    if (g_left == 0)
+        Refill();
+    uint32_t w = g_words[--g_left];
+    g_words[g_left] = 0;
+    return w;
 }
