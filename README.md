@@ -106,6 +106,7 @@ cmake --build build/hello
 | Component   | Location                   | License       | Upstream                                           |
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
+| Monocypher  | `vendor/monocypher/`       | CC0 / BSD-2   | [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher) (4.0.2) |
 | FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
 
 ## Credits

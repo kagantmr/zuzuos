@@ -45,6 +45,10 @@ zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
 zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs util)
 
+zuzu_add_library(monocypher NOINSTALL
+  SOURCES ${CMAKE_SOURCE_DIR}/vendor/monocypher/monocypher.c
+  INCLUDE ${CMAKE_SOURCE_DIR}/vendor/monocypher)
+
 # LVGL builds only for a program that links it. lv_conf.h and the OS glue are ours.
 set(_lvgl ${CMAKE_SOURCE_DIR}/vendor/lvgl)
 if(EXISTS ${_lvgl}/src)
