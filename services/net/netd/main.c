@@ -12,6 +12,7 @@
 #include "apps/echo.h"
 #include "ctl/attach.h"
 #include "ctl/ctl.h"
+#include "ctl/netcfg.h"
 #include "ctl/ops.h"
 #include "base/globals.h"
 #include "base/netrand.h"
@@ -29,7 +30,6 @@ Handle g_svc_port = -1;
 Handle g_event = -1;
 
 #define LEGACY_POLL_CAP 50u
-#define NETD_DEFAULT_SERVICE "/svc/netd"
 
 static const char *g_service = NETD_DEFAULT_SERVICE;
 
@@ -106,6 +106,7 @@ int main(int argc, char **argv)
         return retval;
     }
 
+    NetCfgLoad(g_service);
     NetifInit();
 
     retval = InitNetdServices();

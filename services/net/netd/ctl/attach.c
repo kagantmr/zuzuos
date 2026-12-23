@@ -1,5 +1,6 @@
 #include "ctl/attach.h"
 #include "base/globals.h"
+#include "ctl/netcfg.h"
 #include "ipv4/arp.h"
 #include "ipv4/dhcp.h"
 #include "ipv4/route.h"
@@ -46,6 +47,32 @@ static const StaticAddr *StaticAddrFor(const char *name)
     return NULL;
 }
 
+/** @brief Give a new interface its address, flags and routes; the command line's address wins. */
+static void ConfigureNew(NetInterface *nif)
+{
+    const StaticAddr *s = StaticAddrFor(nif->name);
+    const NetCfgIf *cfg = NetCfgFor(nif->name);
+
+    if (cfg)
+        nif->flags |= cfg->flags & (NETD_IF_F_FORWARD | NETD_IF_F_NAT);
+    if (s) {
+        nif->ip = s->ip;
+        nif->netmask = s->netmask;
+    } else if (cfg && !(cfg->flags & NETD_IF_F_DHCP)) {
+        nif->ip = cfg->ip;
+        nif->netmask = Ipv4PrefixMask(cfg->prefix_len);
+    }
+
+    if (nif->ip) {
+        RouteSetConnected(nif);
+        LOG_INFO(LOG_TAG, "%s: static %u.%u.%u.%u mask %u.%u.%u.%u", nif->name, IP4(nif->ip),
+                 IP4(nif->netmask));
+    } else {
+        DhcpStart(nif);
+    }
+    NetCfgAddRoutes(nif);
+}
+
 /** @brief tcpip side of a driver handshake: installs the rings the ctl thread mapped. */
 __attribute__((cold)) void AttachApply(const CtlAttach *a)
 {
@@ -62,16 +89,7 @@ __attribute__((cold)) void AttachApply(const CtlAttach *a)
     nif->link_up = !nif->drv.stats->link_down;
 
     if (!a->reattach) {
-        const StaticAddr *s = StaticAddrFor(nif->name);
-        if (!s) {
-            DhcpStart(nif);
-            return;
-        }
-        nif->ip = s->ip;
-        nif->netmask = s->netmask;
-        RouteSetConnected(nif);
-        LOG_INFO(LOG_TAG, "%s: static %u.%u.%u.%u mask %u.%u.%u.%u", nif->name, IP4(nif->ip),
-                 IP4(nif->netmask));
+        ConfigureNew(nif);
         return;
     }
 
