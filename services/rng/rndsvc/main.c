@@ -33,19 +33,13 @@ typedef struct {
     uint32_t len;  /**< Bytes the caller asked for. */
 } Parked;
 
-/** @brief How well rndsvc is seeded. */
-typedef enum {
-    LEVEL_NONE,   /**< Not seeded: RND_GET calls are parked. */
-    LEVEL_WEAK,   /**< Seeded from software sources only. */
-    LEVEL_STRONG, /**< Seeded from a hardware source. */
-} RndLevel;
-
 static uint8_t g_pool[32];          /* everything mixed so far */
 static uint8_t g_key[32];           /* current ChaCha20 key */
 static uint32_t g_hw_bits;          /* hardware credit since last reseed */
 static RndLevel g_level;            /* NONE, WEAK, STRONG */
 static Parked g_parked[MAX_PARKED]; /* held RND_GETs */
 static size_t g_parked_count;
+static RndStatus g_stats;           /* counters; level and hw_bits are filled in on request */
 static Handle g_port = -1;
 
 static void Mix(uint32_t source, const uint8_t *data, uint32_t len)
@@ -57,6 +51,12 @@ static void Mix(uint32_t source, const uint8_t *data, uint32_t len)
     crypto_blake2b_update(&ctx, (const uint8_t *)&len, sizeof(len));
     crypto_blake2b_update(&ctx, data, len);
     crypto_blake2b_final(&ctx, g_pool);
+
+    if (source < RND_SRC_COUNT) {
+        g_stats.source[source].last_ms = UptimeMs();
+        g_stats.source[source].adds++;
+        g_stats.source[source].bytes += len;
+    }
 }
 
 static void Reseed(void)
@@ -73,6 +73,9 @@ static void Reseed(void)
     crypto_blake2b_update(&ctx, (const uint8_t *)"P", 1);
     crypto_blake2b_update(&ctx, g_pool, 32);
     crypto_blake2b_final(&ctx, g_pool);
+
+    g_stats.reseeds++;
+    g_stats.reseed_ms = UptimeMs();
 }
 
 /**
@@ -104,6 +107,8 @@ static uint32_t FillRandom(uint32_t len)
     rep->status = ZUZU_OK;
     rep->len = len;
     Generate(rep->data, len);
+    g_stats.gets++;
+    g_stats.bytes_out += len;
     return (uint32_t)offsetof(RndGetReply, data) + len;
 }
 
@@ -120,7 +125,7 @@ static void HandleGet(uint32_t xlen)
         return;
     }
 
-    if (g_level == LEVEL_NONE) {
+    if (g_level == RND_LEVEL_NONE) {
         if (g_parked_count == MAX_PARKED) {
             ReplyStatus(ERR_BUSY);
             return;
@@ -180,8 +185,8 @@ static void HandleAdd(uint32_t xlen)
 
     Reseed();
     g_hw_bits = 0;
-    if (g_level != LEVEL_STRONG) {
-        g_level = LEVEL_STRONG;
+    if (g_level != RND_LEVEL_STRONG) {
+        g_level = RND_LEVEL_STRONG;
         LOG_INFO(LOG_TAG, "seeded from hardware");
     }
     AnswerParked();
@@ -222,10 +227,21 @@ static void SeedWeak(void)
     Mix(RND_SRC_BOOT, (const uint8_t *)&now, sizeof(now));
     uint32_t changed = Jitter();
     Reseed();
-    g_level = LEVEL_WEAK;
+    g_level = RND_LEVEL_WEAK;
     LOG_WARN(LOG_TAG, "no hardware source, seeded from timing jitter (%u of %u timings changed)",
              (unsigned)changed, JITTER_BATCH * JITTER_BATCHES);
     AnswerParked();
+}
+
+/** @brief Reply with the seed level and counters. */
+static void HandleStatus(void)
+{
+    RndStatus st = g_stats;
+    st.status = ZUZU_OK;
+    st.level = g_level;
+    st.hw_bits = g_hw_bits;
+    memcpy(GetMessageBox(), &st, sizeof(st));
+    Reply(sizeof(st), -1);
 }
 
 static void HandleRequest(const PortWaitResult *r)
@@ -243,6 +259,9 @@ static void HandleRequest(const PortWaitResult *r)
         break;
     case RND_GET:
         HandleGet(r->xlen);
+        break;
+    case RND_STATUS:
+        HandleStatus();
         break;
     default:
         ReplyStatus(ERR_NOSYS);
@@ -270,7 +289,7 @@ int main(void)
 
     for (;;) {
         Duration timeout = TIMEOUT_INFINITE;
-        if (g_level == LEVEL_NONE) {
+        if (g_level == RND_LEVEL_NONE) {
             uint64_t now = UptimeMs();
             timeout = now < deadline ? (Duration)(deadline - now) : TIMEOUT_POLL;
         }
@@ -279,7 +298,7 @@ int main(void)
         if (r.status == ZUZU_OK)
             HandleRequest(&r);
 
-        if (g_level == LEVEL_NONE && UptimeMs() >= deadline)
+        if (g_level == RND_LEVEL_NONE && UptimeMs() >= deadline)
             SeedWeak();
     }
 

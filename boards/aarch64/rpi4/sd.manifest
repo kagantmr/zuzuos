@@ -16,4 +16,5 @@ rm
 logs
 grep
 logger
+rndstat
 nc

@@ -28,7 +28,7 @@ extern "C" {
 #define RND_ADD 1
 /** @brief Get random bytes. RndGetRequest in, RndGetReply out. */
 #define RND_GET 2
-/** @brief Get the seed level and counters. */
+/** @brief Get the seed level and counters. A bare command in, RndStatus out. */
 #define RND_STATUS 3
 
 /** @brief Entropy source: a hardware random number generator. */
@@ -37,6 +37,8 @@ extern "C" {
 #define RND_SRC_JITTER 2
 /** @brief Entropy source: values that only tell machines apart, such as the MAC and uptime. */
 #define RND_SRC_BOOT 3
+/** @brief One more than the highest RND_SRC_*, for arrays indexed by source. */
+#define RND_SRC_COUNT 4
 
 /** @brief Most bytes one request can add or get. */
 #define RND_DATA_MAX 256u
@@ -63,6 +65,33 @@ typedef struct {
     uint8_t data[RND_DATA_MAX]; /**< Random bytes. */
 } RndGetReply;
 
+/** @brief How well rndsvc is seeded. */
+typedef enum {
+    RND_LEVEL_NONE,   /**< Not seeded: RND_GET calls wait. */
+    RND_LEVEL_WEAK,   /**< Seeded from software sources only. */
+    RND_LEVEL_STRONG, /**< Seeded from a hardware source. */
+} RndLevel;
+
+/** @brief What one entropy source has contributed. */
+typedef struct {
+    uint64_t last_ms; /**< Uptime of the latest addition, in milliseconds. */
+    uint32_t adds;    /**< Additions so far. */
+    uint32_t bytes;   /**< Bytes added so far. */
+} RndSourceStatus;
+
+/** @brief The reply to RND_STATUS, in the message buffer. */
+typedef struct {
+    Err status;                              /**< ZUZU_OK. */
+    uint32_t level;                          /**< RndLevel. */
+    uint32_t reseeds;                        /**< Times the key was made afresh from the pool. */
+    uint32_t hw_bits;                        /**< Hardware credit towards the next reseed. */
+    uint64_t reseed_ms;                      /**< Uptime of the latest reseed, in milliseconds. */
+    uint64_t gets;                           /**< RND_GET calls answered with bytes. */
+    uint64_t bytes_out;                      /**< Random bytes handed out. */
+    RndSourceStatus source[RND_SRC_COUNT];   /**< Contributions, indexed by RND_SRC_*. */
+} RndStatus;
+
+_Static_assert(sizeof(RndStatus) <= 512, "RndStatus must fit the message buffer");
 _Static_assert(sizeof(RndAddRequest) <= 512, "RndAddRequest must fit the message buffer");
 _Static_assert(sizeof(RndGetReply) <= 512, "RndGetReply must fit the message buffer");
 
@@ -138,6 +167,36 @@ static inline Err RndAdd(Handle port, const uint8_t *buf, uint32_t source, uint3
         return ERR_IO;
     memcpy(&status, GetMessageBox(), sizeof(status));
     return status;
+}
+
+/**
+ * @brief Reads rndsvc's seed level and counters.
+ *
+ * @param[in]  port Port of RND_SERVICE.
+ * @param[out] out  Receives the status; only written on success.
+ * @return ZUZU_OK, or an error code.
+ * @retval ERR_IO The reply was malformed.
+ */
+static inline Err RndGetStatus(Handle port, RndStatus *out)
+{
+    uint32_t cmd = RND_STATUS;
+    memcpy(GetMessageBox(), &cmd, sizeof(cmd));
+
+    uint32_t reply_len = 0;
+    Err rc = CallPort(port, sizeof(cmd), -1, &reply_len, NULL);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    Err status;
+    if (reply_len < sizeof(status))
+        return ERR_IO;
+    memcpy(&status, GetMessageBox(), sizeof(status));
+    if (status != ZUZU_OK)
+        return status;
+    if (reply_len < sizeof(*out))
+        return ERR_IO;
+    memcpy(out, GetMessageBox(), sizeof(*out));
+    return ZUZU_OK;
 }
 
 #ifdef __cplusplus
