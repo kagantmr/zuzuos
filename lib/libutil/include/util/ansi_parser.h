@@ -10,6 +10,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Most numeric parameters kept for one CSI sequence; extra ones are dropped. */
 #define ANSI_MAX_PARAMS 8
 
@@ -57,5 +61,9 @@ void InitAnsiParser(Ansi *a, const AnsiHandlers *handlers, void *ctx);
  * @param[in]     b The byte.
  */
 void FeedAnsiParser(Ansi *a, uint8_t b);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* UTIL_ANSI_PARSER_H */

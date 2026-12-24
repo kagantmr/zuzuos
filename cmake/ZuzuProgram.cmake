@@ -11,6 +11,10 @@
 # libzuzu, and the headers of the libraries in LIBS and their DEPS, nothing else.
 # LINK items (archives, linker flags) come right after the program's objects.
 #
+# A program with C++ sources also gets its runtime. For zlibc that is libcxx, without
+# exceptions or RTTI. For newlib it is the toolchain's libstdc++ with libcxxrt and
+# libcxxthread under it: exceptions, RTTI, threads and std::filesystem.
+#
 # zlibc programs link -nostdlib: crt0, their objects, then their libraries with libc
 # and libzuzu in one group, then libgcc. newlib programs link all of libposix (its
 # syscall stubs), their libraries and libzuzu with newlib's libc in one group.
@@ -42,6 +46,34 @@ function(_zuzu_libc_flags tgt libc)
       "$<$<COMPILE_LANGUAGE:C>:SHELL:-include newlib_compat.h>"
       $<$<COMPILE_LANGUAGE:C>:-DSSIZE_MAX=0x7fffffff>)
   endif()
+  target_compile_options(${tgt} PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:-std=c++23;-Wno-missing-field-initializers;-D_Static_assert=static_assert>")
+  if(libc STREQUAL "zlibc")
+    target_compile_options(${tgt} PRIVATE
+      "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti;-fno-threadsafe-statics;-fno-use-cxa-atexit>")
+  else()
+    # The toolchain's libstdc++ is built without threads; libcxxrt supplies them.
+    target_compile_options(${tgt} PRIVATE
+      "$<$<COMPILE_LANGUAGE:CXX>:-D_GLIBCXX_HAS_GTHREADS=1;-D_GLIBCXX_USE_SCHED_YIELD=1>")
+  endif()
+endfunction()
+
+# A directory holding libstdc++ without fs_dir.o, which libcxxrt replaces. Left in, a
+# program that only uses remove_all() or copy() would get the toolchain's version.
+function(_zuzu_libstdcxx_dir out)
+  if(NOT ZUZUOS_LIBSTDCXX_DIR OR NOT EXISTS ${ZUZUOS_LIBSTDCXX_DIR}/libstdc++.a)
+    set(_dir ${CMAKE_BINARY_DIR}/libstdcxx)
+    execute_process(
+      COMMAND ${CMAKE_CXX_COMPILER} ${ZUZU_USER_ISA} ${ZUZU_CPUFLAGS} ${ZUZU_USER_FP}
+        -print-file-name=libstdc++.a
+      OUTPUT_VARIABLE _lib OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    file(MAKE_DIRECTORY ${_dir})
+    configure_file(${_lib} ${_dir}/libstdc++.a COPYONLY)
+    execute_process(COMMAND ${CMAKE_AR} d ${_dir}/libstdc++.a fs_dir.o
+      COMMAND_ERROR_IS_FATAL ANY)
+    set(ZUZUOS_LIBSTDCXX_DIR ${_dir} CACHE INTERNAL "")
+  endif()
+  set(${out} ${ZUZUOS_LIBSTDCXX_DIR} PARENT_SCOPE)
 endfunction()
 
 function(_zuzu_target out name libc)
@@ -163,6 +195,16 @@ function(zuzu_add_program name)
     list(APPEND _libs ${_l})
   endforeach()
 
+  set(_cxx FALSE)
+  if("${A_SOURCES}" MATCHES "\\.(cpp|cc|cxx)(;|$)")
+    set(_cxx TRUE)
+    if(_libc STREQUAL "newlib")
+      list(APPEND _libs cxxthread)
+    else()
+      list(APPEND _libs cxx)
+    endif()
+  endif()
+
   add_executable(${name} ${A_SOURCES})
   set_property(GLOBAL APPEND PROPERTY ZUZUOS_PROGRAMS ${name})
   set_target_properties(${name} PROPERTIES SUFFIX .elf LINK_DEPENDS ${ZUZUOS_USER_LD})
@@ -196,6 +238,13 @@ function(zuzu_add_program name)
   else()
     _zuzu_closure(_rt newlib ${_closure} posix)
     list(REMOVE_ITEM _rt posix)
+    set(_whole $<LINK_ONLY:zuzu::newlib::posix>)
+    if(_cxx)
+      list(REMOVE_ITEM _rt cxxrt)
+      list(APPEND _whole $<LINK_ONLY:zuzu::newlib::cxxrt>)
+      _zuzu_libstdcxx_dir(_dir)
+      target_link_options(${name} PRIVATE -L${_dir})
+    endif()
     set(_group)
     foreach(_n IN LISTS _rt ITEMS zuzu)
       _zuzu_target(_t ${_n} newlib)
@@ -204,7 +253,7 @@ function(zuzu_add_program name)
     target_link_options(${name} PRIVATE -nostartfiles -T ${ZUZUOS_USER_LD}
       ${ZUZU_USER_ISA} ${ZUZU_CPUFLAGS} ${ZUZU_USER_FP})
     target_link_libraries(${name} PRIVATE zuzu::newlib::crt0 ${A_LINK}
-      -Wl,--whole-archive $<LINK_ONLY:zuzu::newlib::posix> -Wl,--no-whole-archive
+      -Wl,--whole-archive ${_whole} -Wl,--no-whole-archive
       -Wl,--start-group ${_group} -lc -Wl,--end-group)
   endif()
 endfunction()

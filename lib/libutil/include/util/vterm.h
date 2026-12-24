@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <util/ansi_parser.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Most columns a VTerm holds. */
 #define VTERM_MAX_COLS 128
 /** @brief Most rows a VTerm holds. */
@@ -115,5 +119,9 @@ uint16_t GetVTermRgb(uint8_t r, uint8_t g, uint8_t b);
  * @return The RGB565 value.
  */
 uint16_t GetVTermPaletteColor(uint8_t index);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* UTIL_VTERM_H */

@@ -10,8 +10,13 @@
 /**
  * @brief First code every ZTask runs: calls the entry function, then ends the task.
  *
+ * StartTask() starts a task in ARM mode, so on ARM this cannot be Thumb code.
+ *
  * @param[in] t The task's control block, passed in r0.
  */
+#ifdef __arm__
+__attribute__((target("arm")))
+#endif
 static void ZTaskTrampoline(ZTask *t)
 {
     t->entry(t->arg);

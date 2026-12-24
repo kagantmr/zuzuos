@@ -12,6 +12,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Longest byte sequence FeedKeymap() produces for one event. */
 #define KEYMAP_MAX_SEQ 8
 
@@ -60,5 +64,9 @@ void InitKeymap(KeymapState *s);
  * @return Number of bytes written to @p out, 0 if the event produces none or @p out is too small.
  */
 size_t FeedKeymap(KeymapState *s, uint8_t usage, bool pressed, uint8_t *out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* DEV_KEYMAP_H */
