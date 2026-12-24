@@ -62,8 +62,8 @@ static void Present(void)
 {
     if (!g_dirty || g_frame_pending)
         return;
-    if (WinDamage(&g_win, g_dx1, g_dy1, (uint32_t)(g_dx2 - g_dx1 + 1),
-                  (uint32_t)(g_dy2 - g_dy1 + 1)) == ZUZU_OK)
+    if (DamageWindow(&g_win, g_dx1, g_dy1, (uint32_t)(g_dx2 - g_dx1 + 1),
+                     (uint32_t)(g_dy2 - g_dy1 + 1)) == ZUZU_OK)
         g_frame_pending = true;
     g_dirty = false;
 }
@@ -111,28 +111,28 @@ static const VTermOps k_ops = {.draw_cell = DrawCell, .clear_row = ClearRow, .sc
 
 static void Print(const char *s)
 {
-    VTermShowCursor(&g_vt, false);
+    ShowVTermCursor(&g_vt, false);
     while (*s)
-        VTermFeed(&g_vt, (uint8_t)*s++);
-    VTermShowCursor(&g_vt, true);
+        FeedVTerm(&g_vt, (uint8_t)*s++);
+    ShowVTermCursor(&g_vt, true);
 }
 
 static void DrainTty(void)
 {
     uint8_t buf[256];
     bool any = false;
-    VTermShowCursor(&g_vt, false);
+    ShowVTermCursor(&g_vt, false);
     for (;;) {
-        uint32_t n = ShmRingPop(&g_tty.shm->down_hdr, g_tty.shm->down_data, buf, sizeof(buf));
+        uint32_t n = PopShmRing(&g_tty.shm->down_hdr, g_tty.shm->down_data, buf, sizeof(buf));
         if (n == 0)
             break;
         for (uint32_t i = 0; i < n; i++)
-            VTermFeed(&g_vt, buf[i]);
+            FeedVTerm(&g_vt, buf[i]);
         any = true;
     }
-    VTermShowCursor(&g_vt, true);
+    ShowVTermCursor(&g_vt, true);
     if (any)
-        TtyRing(&g_tty);
+        NotifyTty(&g_tty);
 }
 
 static void DrainKeys(void)
@@ -140,34 +140,34 @@ static void DrainKeys(void)
     InputEvent ev[INPUT_BATCH];
     uint32_t n;
     bool sent = false;
-    while ((n = WinReadInput(&g_win, ev, INPUT_BATCH)) > 0) {
+    while ((n = ReadWindowInput(&g_win, ev, INPUT_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             if (ev[i].type != INPUT_EV_KEY)
                 continue;
             uint8_t seq[KEYMAP_MAX_SEQ];
             size_t len =
-                KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
+                FeedKeymap(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
             if (len > 0) {
-                ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len);
+                PushShmRing(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len);
                 sent = true;
             }
         }
     }
     if (sent)
-        TtyRing(&g_tty);
+        NotifyTty(&g_tty);
 }
 
 static Err StartChild(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : DEFAULT_PROGRAM;
     FsdConn fsd = {0};
-    Err rc = FsdConnect(&fsd, FSD_SHM_DEFAULT);
+    Err rc = ConnectFs(&fsd, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK)
         return rc;
     Handle image = -1;
     size_t size = 0;
-    rc = FsdReadImage(&fsd, path, &image, &size);
-    FsdDetach(&fsd);
+    rc = ReadImageFile(&fsd, path, &image, &size);
+    DisconnectFs(&fsd);
     if (rc != ZUZU_OK)
         return rc;
 
@@ -204,7 +204,7 @@ static Err StartChild(int argc, char **argv)
     const char *name = strrchr(path, '/');
     rc = SpawnProcessObjAttr(image, size, name ? name + 1 : path, args, arglen, nargs, &attr,
                              &g_pid, &g_task);
-    HandleClose(image);
+    SysCloseHandle(image);
     if (rc != ZUZU_OK)
         return rc;
     return Bind(EVENT_TASK, g_event, g_task, BIT_CHILD);
@@ -213,42 +213,42 @@ static Err StartChild(int argc, char **argv)
 static void StopChild(void)
 {
     if (g_task >= 0)
-        HandleClose(g_task);
+        SysCloseHandle(g_task);
     if (g_pid >= 0)
-        HandleDestroy((Handle)g_pid);
+        DestroyHandle((Handle)g_pid);
     g_task = -1;
     g_pid = -1;
 }
 
 static Err Setup(void)
 {
-    Err rc = WinConnect(&g_conn, 5000);
+    Err rc = ConnectWm(&g_conn, 5000);
     if (rc != ZUZU_OK)
         return rc;
     WinSpec spec = {.width = COLS * FONT_GLYPH_W,
                     .height = ROWS * FONT_GLYPH_H,
                     .layer = WM_LAYER_NORMAL,
                     .title = "Terminal"};
-    rc = WinCreate(&g_conn, &spec, g_event, 1U << BIT_WIN, &g_win);
+    rc = CreateWindow(&g_conn, &spec, g_event, 1U << BIT_WIN, &g_win);
     if (rc != ZUZU_OK)
         return rc;
     snprintf(g_alias, sizeof(g_alias), "term%u", (unsigned)g_win.id);
-    VTermInit(&g_vt, &k_ops, NULL, COLS, ROWS, TERM_FG, TERM_BG);
-    KeymapInit(&g_keymap);
+    InitVTerm(&g_vt, &k_ops, NULL, COLS, ROWS, TERM_FG, TERM_BG);
+    InitKeymap(&g_keymap);
 
-    rc = TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+    rc = OpenTty(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
                                     .name = g_alias,
                                     .flags = TTY_DIR_BOTH | TTY_EP_EXPLICIT,
                                     .event = g_event,
                                     .event_bits = 1U << BIT_TTY});
     if (rc != ZUZU_OK)
         return rc;
-    return TtySetWinsz(&g_tty, COLS, ROWS);
+    return SetTtyWinsz(&g_tty, COLS, ROWS);
 }
 
 int main(int argc, char **argv)
 {
-    g_event = CreateEvent();
+    g_event = SysCreateEvent();
     if (g_event < 0)
         return 1;
     Err rc = Setup();
@@ -269,7 +269,7 @@ int main(int argc, char **argv)
     for (;;) {
         EventWaitResult w = WaitOnEvent(g_event, TIMEOUT_INFINITE, WAKE_BITS, false);
         uint32_t bits = w.status == ZUZU_OK ? w.bits : 0;
-        uint32_t events = (bits & (1U << BIT_WIN)) ? WinEvents(&g_win) : 0;
+        uint32_t events = (bits & (1U << BIT_WIN)) ? GetWindowEvents(&g_win) : 0;
         if (events & WM_EVT_CLOSE)
             break;
         if (events & WM_EVT_FRAME)
@@ -286,6 +286,6 @@ int main(int argc, char **argv)
         Present();
     }
     StopChild();
-    WinClose(&g_win);
+    CloseWindow(&g_win);
     return 0;
 }

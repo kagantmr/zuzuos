@@ -58,7 +58,7 @@ static void Mix(uint32_t source, const uint8_t *data, uint32_t len)
     crypto_blake2b_final(&ctx, g_pool);
 
     if (source < RND_SRC_COUNT) {
-        g_stats.source[source].last_ms = UptimeMs();
+        g_stats.source[source].last_ms = GetUptimeMs();
         g_stats.source[source].adds++;
         g_stats.source[source].bytes += len;
     }
@@ -80,7 +80,7 @@ static void Reseed(void)
     crypto_blake2b_final(&ctx, g_pool);
 
     g_stats.reseeds++;
-    g_stats.reseed_ms = UptimeMs();
+    g_stats.reseed_ms = GetUptimeMs();
 }
 
 /**
@@ -125,14 +125,14 @@ static Err OnGet(Request *r, const void *msg)
         if (g_parked_count == MAX_PARKED)
             return ERR_BUSY;
         Parked *p = &g_parked[g_parked_count];
-        TRY(RequestDefer(r, &p->call));
+        TRY(DeferRequest(r, &p->call));
         p->len = req->len;
         g_parked_count++;
         return ZUZU_OK;
     }
 
     RndGetReply rep;
-    Err rc = ReplyMsg(r, &rep, FillRandom(&rep, req->len));
+    Err rc = ReplyMessage(r, &rep, FillRandom(&rep, req->len));
     crypto_wipe(&rep, sizeof(rep));
     return rc;
 }
@@ -142,7 +142,7 @@ static void AnswerParked(void)
 {
     RndGetReply rep;
     for (uint32_t i = 0; i < g_parked_count; i++)
-        DeferredReply(&g_parked[i].call, &rep, FillRandom(&rep, g_parked[i].len));
+        ReplyDeferred(&g_parked[i].call, &rep, FillRandom(&rep, g_parked[i].len));
     crypto_wipe(&rep, sizeof(rep));
     g_parked_count = 0;
 }
@@ -167,7 +167,7 @@ static Err OnAdd(Request *r, const void *msg)
     g_hw_bits = 0;
     if (g_level != RND_LEVEL_STRONG) {
         g_level = RND_LEVEL_STRONG;
-        LoopTimerCancel(&g_loop, &g_weak_timer);
+        CancelLoopTimer(&g_loop, &g_weak_timer);
         LOG_INFO(LOG_TAG, "seeded from hardware");
     }
     AnswerParked();
@@ -209,7 +209,7 @@ static uint32_t Jitter(void)
 static void SeedWeak(void *ctx)
 {
     (void)ctx;
-    uint64_t now = UptimeUs();
+    uint64_t now = GetUptimeUs();
     Mix(RND_SRC_BOOT, (const uint8_t *)&now, sizeof(now));
     uint32_t changed = Jitter();
     Reseed();
@@ -226,7 +226,7 @@ static Err OnStatus(Request *r, const void *msg)
     RndStatusReply rep = g_stats;
     rep.level = g_level;
     rep.hw_bits = g_hw_bits;
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static const Op kOps[] = {
@@ -238,14 +238,14 @@ static const Op kOps[] = {
 int main(void)
 {
     static Server server;
-    TRY(LoopInit(&g_loop));
+    TRY(InitLoop(&g_loop));
     Err rc =
-        ServerStart(&server, &g_loop,
+        StartServer(&server, &g_loop,
                     &(ServerSpec){.name = RND_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)});
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-    LoopTimerSet(&g_loop, &g_weak_timer, WEAK_SEED_MS, SeedWeak, NULL);
-    return LoopRun(&g_loop);
+    SetLoopTimer(&g_loop, &g_weak_timer, WEAK_SEED_MS, SeedWeak, NULL);
+    return RunLoop(&g_loop);
 }

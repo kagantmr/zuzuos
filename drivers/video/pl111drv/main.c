@@ -41,9 +41,9 @@ static Err AllocFramebuffer(void)
     Err rc = ERR_NOMEM;
     for (g_images = FB_MAX_BUFFERS; g_images >= 1; g_images--) {
         size_t size = (size_t)g_image_size * g_images;
-        rc = DmaBufAdopt(&g_fb, &g_dev, size, DMA_TO_DEVICE);
+        rc = AdoptDmaBuffer(&g_fb, &g_dev, size, DMA_TO_DEVICE);
         if (rc != ZUZU_OK)
-            rc = DmaBufCreate(&g_fb, &g_dev, size, DMA_TO_DEVICE, false);
+            rc = CreateDmaBuffer(&g_fb, &g_dev, size, DMA_TO_DEVICE, false);
         if (rc == ZUZU_OK)
             break;
     }
@@ -99,7 +99,7 @@ static void Pl111Teardown(void)
         pl111->control &= ~PL111_CTRL_EN;
         g_scanout_on = false;
     }
-    DmaBufFree(&g_fb);
+    FreeDmaBuffer(&g_fb);
 }
 
 static void UpdateIrqMask(void)
@@ -114,8 +114,8 @@ static void UpdateIrqMask(void)
 
 static void RingGfx(void)
 {
-    if (GfxDrvRing(&g_gfx) == ERR_DEAD)
-        LoopStop(&g_loop, ERR_DEAD);
+    if (NotifyDisplayDriver(&g_gfx) == ERR_DEAD)
+        StopLoop(&g_loop, ERR_DEAD);
 }
 
 static void OnIrq(Device *dev, void *ctx)
@@ -171,20 +171,20 @@ static void OnBell(void *ctx)
 static Err Start(void)
 {
     static const char *const kCompat[] = {"arm,pl111"};
-    TRY(LoopInit(&g_loop));
-    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    TRY(InitLoop(&g_loop));
+    TRY(OpenDevice(&g_dev, kCompat, 1));
     pl111 = (volatile Pl111Mmio *)g_dev.regs;
     TRY(Pl111Setup());
-    TRY(GfxDrvOpen(&g_gfx, &(GfxDrvSpec){.mode = {.width = kMode.width,
-                                                  .height = kMode.height,
-                                                  .stride = kMode.width * (PL111_BPP / 8U),
-                                                  .format = GFX_FMT_RGB565,
-                                                  .images = g_images,
-                                                  .image_size = g_image_size},
-                                         .fb = g_fb.shm.mem,
-                                         .loop = &g_loop,
-                                         .on_bell = OnBell}));
-    return DeviceOnIrq(&g_dev, &g_loop, OnIrq, NULL);
+    TRY(OpenDisplayDriver(&g_gfx, &(GfxDrvSpec){.mode = {.width = kMode.width,
+                                                         .height = kMode.height,
+                                                         .stride = kMode.width * (PL111_BPP / 8U),
+                                                         .format = GFX_FMT_RGB565,
+                                                         .images = g_images,
+                                                         .image_size = g_image_size},
+                                                .fb = g_fb.shm.mem,
+                                                .loop = &g_loop,
+                                                .on_bell = OnBell}));
+    return SetDeviceIrqHandler(&g_dev, &g_loop, OnIrq, NULL);
 }
 
 int main(void)
@@ -192,10 +192,10 @@ int main(void)
     Err rc = Start();
     if (rc == ZUZU_OK) {
         LOG_INFO(LOG_TAG, "connected to gfxsvc");
-        rc = LoopRun(&g_loop);
+        rc = RunLoop(&g_loop);
     }
     LOG_ERROR(LOG_TAG, "stopping: %s", StrToError(rc));
-    GfxDrvClose(&g_gfx);
+    CloseDisplayDriver(&g_gfx);
     Pl111Teardown();
     return rc;
 }

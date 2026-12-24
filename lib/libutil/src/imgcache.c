@@ -45,11 +45,11 @@ static ImgCacheEntry *Find(ImgCache *c, const char *path)
  */
 static void Evict(ImgCacheEntry *e)
 {
-    HandleClose(e->obj);
+    SysCloseHandle(e->obj);
     e->obj = -1;
 }
 
-Handle ImgCacheGet(ImgCache *c, const char *path, uint32_t size, uint32_t mtime)
+Handle GetCachedImage(ImgCache *c, const char *path, uint32_t size, uint32_t mtime)
 {
     Init(c);
     ImgCacheEntry *e = Find(c, path);
@@ -63,7 +63,7 @@ Handle ImgCacheGet(ImgCache *c, const char *path, uint32_t size, uint32_t mtime)
     return e->obj;
 }
 
-bool ImgCachePut(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, Handle obj)
+bool PutCachedImage(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, Handle obj)
 {
     Init(c);
     if (strlen(path) >= IMGCACHE_PATH_MAX)
@@ -95,7 +95,7 @@ bool ImgCachePut(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, H
     return true;
 }
 
-void ImgCacheDrop(ImgCache *c, const char *path)
+void DropCachedImage(ImgCache *c, const char *path)
 {
     Init(c);
     ImgCacheEntry *e = Find(c, path);

@@ -30,17 +30,17 @@ static bool FsReady(void)
 {
     if (g_fsd.ready)
         return true;
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     if (g_last_try_ms && now - g_last_try_ms < RETRY_MS)
         return false;
     g_last_try_ms = now;
-    return FsdConnect(&g_fsd, FSD_SHM_MIN * 4) == ZUZU_OK;
+    return ConnectFs(&g_fsd, FSD_SHM_MIN * 4) == ZUZU_OK;
 }
 
 static uint32_t StartMode(void)
 {
     FsdStat st;
-    if (FsdGetStat(&g_fsd, LOG_PATH, &st) == ZUZU_OK && st.size > MAX_FILE_BYTES)
+    if (GetFileStat(&g_fsd, LOG_PATH, &st) == ZUZU_OK && st.size > MAX_FILE_BYTES)
         return FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS;
     return FSD_MODE_WRITE | FSD_MODE_OPEN_APPEND;
 }
@@ -53,20 +53,20 @@ static void Flush(void)
     if (!g_started)
         mode = StartMode();
     uint32_t fd;
-    if (FsdOpen(&g_fsd, LOG_PATH, mode, &fd) != ZUZU_OK)
+    if (OpenFile(&g_fsd, LOG_PATH, mode, &fd) != ZUZU_OK)
         return;
     uint32_t done = 0;
     while (done < g_len) {
         uint32_t put = 0;
-        if (FsdWrite(&g_fsd, fd, g_buf + done, g_len - done, &put) != ZUZU_OK || put == 0)
+        if (WriteFile(&g_fsd, fd, g_buf + done, g_len - done, &put) != ZUZU_OK || put == 0)
             break;
         done += put;
     }
-    FsdClose(&g_fsd, fd);
+    CloseFile(&g_fsd, fd);
     g_started = true;
     memmove(g_buf, g_buf + done, g_len - done);
     g_len -= done;
-    g_last_flush_ms = UptimeMs();
+    g_last_flush_ms = GetUptimeMs();
 }
 
 static void Append(const char *line, uint32_t n)
@@ -98,7 +98,7 @@ static Err OpenReader(uint8_t min_level, LogReader *rd)
     LogReaderSpec spec = {.min_level = min_level, .flags = LOG_READ_FOLLOW};
     for (;;) {
         spec.from_seq = g_next_seq;
-        if (LogReaderOpen(rd, &spec) == ZUZU_OK)
+        if (OpenLogReader(rd, &spec) == ZUZU_OK)
             return ZUZU_OK;
         Sleep(RETRY_MS);
     }
@@ -115,18 +115,18 @@ int main(int argc, char **argv)
 
     char marker[64];
     int m = snprintf(marker, sizeof(marker), "---- boot, logsave up at %llu ms ----\n",
-                     (unsigned long long)UptimeMs());
+                     (unsigned long long)GetUptimeMs());
     if (m > 0)
         Append(marker, (uint32_t)m);
 
     LogReader rd;
     OpenReader(min_level, &rd);
-    g_last_flush_ms = UptimeMs();
+    g_last_flush_ms = GetUptimeMs();
 
     for (;;) {
         LogEntryHdr h;
         char msg[LOG_MSG_MAX];
-        int n = LogReaderNext(&rd, &h, msg, 1000);
+        int n = ReadLogRecord(&rd, &h, msg, 1000);
         if (n == 1) {
             g_next_seq = h.seq + 1;
             if (g_dropped) {
@@ -141,10 +141,10 @@ int main(int argc, char **argv)
             if (h.level >= LOG_LEVEL_ERROR)
                 Flush();
         } else if (n != ERR_TIMEOUT && n != ERR_INTR) {
-            LogReaderClose(&rd);
+            CloseLogReader(&rd);
             OpenReader(min_level, &rd);
         }
-        if (g_len >= FLUSH_BYTES || (g_len && UptimeMs() - g_last_flush_ms >= FLUSH_MS))
+        if (g_len >= FLUSH_BYTES || (g_len && GetUptimeMs() - g_last_flush_ms >= FLUSH_MS))
             Flush();
     }
 }

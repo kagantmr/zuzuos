@@ -67,38 +67,38 @@ void BenchNoise(void)
 static Err FsWriteFile(FsdConn *c, uint32_t bytes, uint32_t chunk, const uint8_t *src)
 {
     uint32_t fd;
-    Err rc = FsdOpen(c, FS_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
+    Err rc = OpenFile(c, FS_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
     if (rc != ZUZU_OK)
         return rc;
     uint32_t done = 0;
     while (done < bytes && rc == ZUZU_OK) {
         uint32_t want = bytes - done < chunk ? bytes - done : chunk;
         uint32_t put = 0;
-        rc = FsdWrite(c, fd, src, want, &put);
+        rc = WriteFile(c, fd, src, want, &put);
         if (rc == ZUZU_OK && put == 0)
             rc = ERR_IO;
         done += put;
     }
-    Err rc2 = FsdClose(c, fd);
+    Err rc2 = CloseFile(c, fd);
     return rc != ZUZU_OK ? rc : rc2;
 }
 
 static Err FsReadFile(FsdConn *c, uint32_t bytes, uint32_t chunk, uint8_t *dst)
 {
     uint32_t fd;
-    Err rc = FsdOpen(c, FS_PATH, FSD_MODE_READ, &fd);
+    Err rc = OpenFile(c, FS_PATH, FSD_MODE_READ, &fd);
     if (rc != ZUZU_OK)
         return rc;
     uint32_t done = 0;
     while (done < bytes && rc == ZUZU_OK) {
         uint32_t want = bytes - done < chunk ? bytes - done : chunk;
         uint32_t got = 0;
-        rc = FsdRead(c, fd, dst, want, &got);
+        rc = ReadFile(c, fd, dst, want, &got);
         if (rc == ZUZU_OK && got == 0)
             rc = ERR_IO;
         done += got;
     }
-    Err rc2 = FsdClose(c, fd);
+    Err rc2 = CloseFile(c, fd);
     return rc != ZUZU_OK ? rc : rc2;
 }
 
@@ -108,9 +108,9 @@ static bool FsSweep(FsdConn *c, const char *what, uint32_t bytes, uint32_t chunk
                     bool write, uint32_t x, const char *xlabel)
 {
     for (uint32_t i = 0; i < FS_TRIALS; i++) {
-        uint64_t t0 = UptimeUs();
+        uint64_t t0 = GetUptimeUs();
         Err rc = write ? FsWriteFile(c, bytes, chunk, buf) : FsReadFile(c, bytes, chunk, buf);
-        g_samples_b[i] = (uint32_t)(UptimeUs() - t0);
+        g_samples_b[i] = (uint32_t)(GetUptimeUs() - t0);
         if (rc != ZUZU_OK) {
             printf("fs %s %u bytes failed: %d\n", write ? "write" : "read", (unsigned)bytes,
                    (int)rc);
@@ -133,8 +133,8 @@ void BenchFs(void)
         printf("fs bench: fsd unavailable, skipped\n");
         return;
     }
-    uint8_t *buf = MemMapAnon(256u * 1024u, 0, PROT_RW);
-    if (PtrIsErr(buf))
+    uint8_t *buf = MapAnonMem(256u * 1024u, 0, PROT_RW);
+    if (IsErrPtr(buf))
         return;
     for (uint32_t i = 0; i < 256u * 1024u; i++)
         buf[i] = (uint8_t)(i * 31u + 7u);
@@ -170,16 +170,16 @@ void BenchFs(void)
 
     FsdStat st;
     for (uint32_t i = 0; i < FS_META_N; i++)
-        TIMED(g_samples, i, FsdGetStat(c, FS_PATH, &st));
+        TIMED(g_samples, i, GetFileStat(c, FS_PATH, &st));
     Report("fs stat", FS_META_N);
     uint32_t got = 0;
     for (uint32_t i = 0; i < FS_META_N; i++) {
         uint32_t fd;
         Err rc;
-        TIMED(g_samples, i, rc = FsdOpen(c, FS_PATH, FSD_MODE_READ, &fd));
+        TIMED(g_samples, i, rc = OpenFile(c, FS_PATH, FSD_MODE_READ, &fd));
         if (rc != ZUZU_OK)
             break;
-        TIMED(g_samples_b, i, FsdClose(c, fd));
+        TIMED(g_samples_b, i, CloseFile(c, fd));
         got++;
     }
     Report("fs open (read)", got);
@@ -187,20 +187,20 @@ void BenchFs(void)
 
     for (uint32_t i = 0; i < 50; i++) {
         uint32_t fd;
-        uint64_t t0 = UptimeUs();
-        if (FsdOpen(c, FS_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd) != ZUZU_OK)
+        uint64_t t0 = GetUptimeUs();
+        if (OpenFile(c, FS_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd) != ZUZU_OK)
             break;
-        FsdClose(c, fd);
-        uint64_t t1 = UptimeUs();
-        FsdUnlink(c, FS_PATH);
+        CloseFile(c, fd);
+        uint64_t t1 = GetUptimeUs();
+        DeleteFile(c, FS_PATH);
         g_samples_b[i] = (uint32_t)(t1 - t0);
-        g_samples_c[i] = (uint32_t)(UptimeUs() - t1);
+        g_samples_c[i] = (uint32_t)(GetUptimeUs() - t1);
         got = i + 1;
     }
     ReportUnit("fs create+close", g_samples_b, got, UNIT_US, false);
     ReportUnit("fs unlink", g_samples_c, got, UNIT_US, false);
 
 out:
-    FsdUnlink(c, FS_PATH);
-    MemUnmap(buf);
+    DeleteFile(c, FS_PATH);
+    UnmapMem(buf);
 }

@@ -70,11 +70,11 @@ int main(int argc, char *argv[])
     LogReaderSpec spec = {
         .min_level = (uint8_t)level, .source = source, .flags = follow ? LOG_READ_FOLLOW : 0};
     LogStatsReply st;
-    if (tail >= 0 && LogGetStats(&st) == ZUZU_OK)
+    if (tail >= 0 && GetLogStats(&st) == ZUZU_OK)
         spec.from_seq = st.next_seq > (uint32_t)tail ? st.next_seq - (uint32_t)tail : 0;
 
     LogReader rd;
-    Err rc = LogReaderOpen(&rd, &spec);
+    Err rc = OpenLogReader(&rd, &spec);
     if (rc == ERR_NOENT) {
         fputs("logs: logsvc is not running\n", stderr);
         return 1;
@@ -84,12 +84,12 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    StdioOnInterrupt(OnInterrupt);
+    SetStdioInterruptHandler(OnInterrupt);
     int status = 0;
     while (!g_stop) {
         LogEntryHdr h;
         char msg[LOG_MSG_MAX + 1];
-        int n = LogReaderNext(&rd, &h, msg, 250);
+        int n = ReadLogRecord(&rd, &h, msg, 250);
         if (n == ERR_TIMEOUT || n == ERR_INTR)
             continue;
         if (n == 0)
@@ -106,6 +106,6 @@ int main(int argc, char *argv[])
         printf("[%7u %-5s] (%s) %s\n", (unsigned)(h.timestamp_us / 1000U), kLevels[h.level], src,
                msg);
     }
-    LogReaderClose(&rd);
+    CloseLogReader(&rd);
     return status;
 }

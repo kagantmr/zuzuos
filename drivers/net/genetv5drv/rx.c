@@ -10,7 +10,7 @@ Err GenetRxInit(void)
     g_genet.rx_ring = (GenetRxRing *)(g_genet.base + GENET_RRING16_OFF);
     g_genet.rx_desc = (GenetDesc *)(g_genet.base + GENET_RDESC_OFF);
 
-    Err rc = DmaBufCreate(&g_rx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_FROM_DEVICE, true);
+    Err rc = CreateDmaBuffer(&g_rx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_FROM_DEVICE, true);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "rx buffer failed: %s", StrToError(rc));
         return rc;
@@ -64,7 +64,7 @@ bool GenetRxPoll(GenetRxFn fn)
             len > GENET_BUF_SIZE) {
             g_genet.rx_errors++;
             LOG_DEBUG(LOG_TAG, "rx drop: status %04x len %u", ls & 0xffff, len);
-        } else if (DmaBufToCpu(&g_rx_buf, g_rx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)) !=
+        } else if (SyncDmaBufferToCpu(&g_rx_buf, g_rx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)) !=
                    ZUZU_OK) {
             g_genet.rx_errors++;
         } else {

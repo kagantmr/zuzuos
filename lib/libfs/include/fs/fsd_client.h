@@ -29,24 +29,24 @@ typedef struct {
  * @param[in]     want_size Shared memory in bytes, brought into FSD_SHM_MIN to FSD_SHM_MAX.
  * @return ZUZU_OK, ERR_NOENT if fsd is not running, or another error code.
  */
-Err FsdConnect(FsdConn *c, uint32_t want_size);
+Err ConnectFs(FsdConn *c, uint32_t want_size);
 
 /**
- * @brief FsdConnect(), waiting for fsd to start.
+ * @brief ConnectFs(), waiting for fsd to start.
  *
  * @param[in,out] c         Connection.
- * @param[in]     want_size As for FsdConnect().
+ * @param[in]     want_size As for ConnectFs().
  * @param[in]     timeout   Longest wait in milliseconds.
- * @return As FsdConnect().
+ * @return As ConnectFs().
  */
-Err FsdConnectWait(FsdConn *c, uint32_t want_size, Duration timeout);
+Err ConnectFsWait(FsdConn *c, uint32_t want_size, Duration timeout);
 
 /**
  * @brief Disconnects; fsd closes the files still open. Safe on an unconnected FsdConn.
  *
  * @param[in,out] c Connection.
  */
-void FsdDetach(FsdConn *c);
+void DisconnectFs(FsdConn *c);
 
 /**
  * @brief Opens a file by path.
@@ -57,16 +57,16 @@ void FsdDetach(FsdConn *c);
  * @param[out] fd Receives the opened file descriptor on success.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdOpen(FsdConn *c, const char *path, uint32_t mode, uint32_t *fd);
+Err OpenFile(FsdConn *c, const char *path, uint32_t mode, uint32_t *fd);
 
 /**
- * @brief Closes a file descriptor previously returned by FsdOpen().
+ * @brief Closes a file descriptor previously returned by OpenFile().
  *
  * @param[in,out] c An attached connection.
  * @param[in] fd The file descriptor to close.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdClose(FsdConn *c, uint32_t fd);
+Err CloseFile(FsdConn *c, uint32_t fd);
 
 /**
  * @brief Reads up to @p count bytes from @p fd into @p dst.
@@ -78,7 +78,7 @@ Err FsdClose(FsdConn *c, uint32_t fd);
  * @param[out] got Receives the number of bytes actually read.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdRead(FsdConn *c, uint32_t fd, void *dst, uint32_t count, uint32_t *got);
+Err ReadFile(FsdConn *c, uint32_t fd, void *dst, uint32_t count, uint32_t *got);
 
 /**
  * @brief Reads up to @p count bytes from @p fd straight into a shm object, at byte offset
@@ -92,8 +92,8 @@ Err FsdRead(FsdConn *c, uint32_t fd, void *dst, uint32_t count, uint32_t *got);
  * @param[out] got Receives the number of bytes actually read.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdReadObj(FsdConn *c, uint32_t fd, Handle obj, uint32_t obj_off, uint32_t count,
-               uint32_t *got);
+Err ReadFileToMem(FsdConn *c, uint32_t fd, Handle obj, uint32_t obj_off, uint32_t count,
+                  uint32_t *got);
 
 /**
  * @brief Writes up to @p count bytes from @p src to @p fd.
@@ -105,7 +105,7 @@ Err FsdReadObj(FsdConn *c, uint32_t fd, Handle obj, uint32_t obj_off, uint32_t c
  * @param[out] put Receives the number of bytes actually written.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdWrite(FsdConn *c, uint32_t fd, const void *src, uint32_t count, uint32_t *put);
+Err WriteFile(FsdConn *c, uint32_t fd, const void *src, uint32_t count, uint32_t *put);
 
 /**
  * @brief Repositions the file offset of @p fd.
@@ -117,7 +117,7 @@ Err FsdWrite(FsdConn *c, uint32_t fd, const void *src, uint32_t count, uint32_t 
  * @param[out] newpos Receives the new absolute position; may be NULL.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdSeek(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *newpos);
+Err SeekFile(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *newpos);
 
 /**
  * @brief Removes a file or empty directory.
@@ -126,7 +126,7 @@ Err FsdSeek(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *n
  * @param[in] path Path to remove.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdUnlink(FsdConn *c, const char *path);
+Err DeleteFile(FsdConn *c, const char *path);
 
 /**
  * @brief Renames or moves a file or directory.
@@ -136,7 +136,7 @@ Err FsdUnlink(FsdConn *c, const char *path);
  * @param[in] to Its new path; must not exist.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdRename(FsdConn *c, const char *from, const char *to);
+Err RenameFile(FsdConn *c, const char *from, const char *to);
 
 /**
  * @brief Stats a file by path.
@@ -146,7 +146,7 @@ Err FsdRename(FsdConn *c, const char *from, const char *to);
  * @param[out] st Receives the file's stat info.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdGetStat(FsdConn *c, const char *path, FsdStat *st);
+Err GetFileStat(FsdConn *c, const char *path, FsdStat *st);
 
 /**
  * @brief Stats an open file by descriptor.
@@ -156,7 +156,7 @@ Err FsdGetStat(FsdConn *c, const char *path, FsdStat *st);
  * @param[out] st Receives the file's stat info.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdFstat(FsdConn *c, uint32_t fd, FsdStat *st);
+Err GetOpenFileStat(FsdConn *c, uint32_t fd, FsdStat *st);
 
 /**
  * @brief Reads directory entries starting at @p start.
@@ -169,8 +169,8 @@ Err FsdFstat(FsdConn *c, uint32_t fd, FsdStat *st);
  * @param[out] count Receives the number of entries actually returned.
  * @return ZUZU_OK, or an error code.
  */
-Err FsdReadDir(FsdConn *c, const char *path, uint32_t start, FsdDirEntry *out, uint32_t max,
-               uint32_t *count);
+Err ReadDirectory(FsdConn *c, const char *path, uint32_t start, FsdDirEntry *out, uint32_t max,
+                  uint32_t *count);
 
 /**
  * @brief Reads a whole regular file into a fresh shm object, e.g. a program image for
@@ -184,7 +184,7 @@ Err FsdReadDir(FsdConn *c, const char *path, uint32_t start, FsdDirEntry *out, u
  * @retval ERR_BADARG @p path is not a non-empty regular file.
  * @retval ERR_IO     The file ended before its stated size.
  */
-Err FsdReadImage(FsdConn *c, const char *path, Handle *obj, size_t *len);
+Err ReadImageFile(FsdConn *c, const char *path, Handle *obj, size_t *len);
 
 #ifdef __cplusplus
 }

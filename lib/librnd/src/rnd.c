@@ -7,7 +7,7 @@
 #include <rnd/rnd.h>
 #include <string.h>
 
-Err RndGet(Handle port, void *buf, size_t len)
+Err GetRandom(Handle port, void *buf, size_t len)
 {
     if (len > RND_DATA_MAX)
         return ERR_OVERFLOW;
@@ -18,24 +18,24 @@ Err RndGet(Handle port, void *buf, size_t len)
                      .rep = &rep,
                      .rep_size = sizeof(rep),
                      .rep_min = (uint32_t)(offsetof(RndGetReply, data) + len)};
-    TRY(CallWith(port, &call));
+    TRY(CallServiceEx(port, &call));
     if (rep.len != len)
         return ERR_MALFORMED;
     memcpy(buf, rep.data, len);
     return ZUZU_OK;
 }
 
-Err RndAdd(Handle port, RndSource source, uint32_t credit, const void *buf, size_t len)
+Err AddEntropy(Handle port, RndSource source, uint32_t credit, const void *buf, size_t len)
 {
     if (len > RND_DATA_MAX)
         return ERR_OVERFLOW;
     RndAddRequest req = {.op = RND_ADD, .source = source, .credit = credit, .len = (uint32_t)len};
     memcpy(req.data, buf, len);
-    return CallMsg(port, &req, (uint32_t)(offsetof(RndAddRequest, data) + len), NULL, 0);
+    return CallService(port, &req, (uint32_t)(offsetof(RndAddRequest, data) + len), NULL, 0);
 }
 
-Err RndGetStatus(Handle port, RndStatusReply *out)
+Err GetRandomStatus(Handle port, RndStatusReply *out)
 {
     ProtoRequest req = {.op = RND_STATUS};
-    return CallMsg(port, &req, sizeof(req), out, sizeof(*out));
+    return CallService(port, &req, sizeof(req), out, sizeof(*out));
 }

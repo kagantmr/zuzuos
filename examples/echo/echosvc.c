@@ -27,7 +27,7 @@ static Err Send(Request *r, const void *msg)
     e->total += req->len;
 
     EchoReply rep = {.total = e->total};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 /** @brief Say goodbye to a client that left or died. */
@@ -53,11 +53,11 @@ int main(void)
 {
     Loop loop;
     Server server;
-    TRY(LoopInit(&loop));
-    TRY(ServerStart(&server, &loop,
+    TRY(InitLoop(&loop));
+    TRY(StartServer(&server, &loop,
                     &(ServerSpec){.name = ECHO_SERVICE,
                                   .ops = kOps,
                                   .op_count = OP_COUNT(kOps),
                                   .sessions = &kSessions}));
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

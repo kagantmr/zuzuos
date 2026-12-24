@@ -17,26 +17,26 @@
 static NetCfg g_cfg;
 
 /** @brief Read @p path into @p buf and NUL-terminate it. */
-static Err ReadFile(const char *path, char *buf, uint32_t cap)
+static Err ReadConfigFile(const char *path, char *buf, uint32_t cap)
 {
     FsdConn fsd = {0};
-    TRY(FsdConnectWait(&fsd, FSD_SHM_MIN, FSD_WAIT_MS));
+    TRY(ConnectFsWait(&fsd, FSD_SHM_MIN, FSD_WAIT_MS));
 
     uint32_t fd;
-    Err rc = FsdOpen(&fsd, path, FSD_MODE_READ, &fd);
+    Err rc = OpenFile(&fsd, path, FSD_MODE_READ, &fd);
     if (rc == ZUZU_OK) {
         uint32_t len = 0, got = 0;
         do {
-            rc = FsdRead(&fsd, fd, buf + len, cap - len, &got);
+            rc = ReadFile(&fsd, fd, buf + len, cap - len, &got);
             len += rc == ZUZU_OK ? got : 0;
         } while (rc == ZUZU_OK && got && len < cap);
         if (rc == ZUZU_OK && len == cap)
             rc = ERR_OVERFLOW;
         else
             buf[len] = '\0';
-        FsdClose(&fsd, fd);
+        CloseFile(&fsd, fd);
     }
-    FsdDetach(&fsd);
+    DisconnectFs(&fsd);
     return rc;
 }
 
@@ -58,7 +58,7 @@ static const char *ParseIf(char **word, int words)
         return "want: if <name> dhcp|<a.b.c.d/n> [nat] [forward]";
     if (!strcmp(word[2], "dhcp"))
         e.flags = NET_IF_F_DHCP;
-    else if (!Ipv4ParseCidr(word[2], &e.ip, &e.prefix_len) || !e.ip)
+    else if (!ParseIpv4Cidr(word[2], &e.ip, &e.prefix_len) || !e.ip)
         return "bad address";
     for (int i = 3; i < words; i++) {
         if (!strcmp(word[i], "nat"))
@@ -85,11 +85,11 @@ static const char *ParseRoute(char **word, int words)
     NetCfgRoute e = {0};
     if (words < 4 || words % 2)
         return "want: route <a.b.c.d/n>|default [via <a.b.c.d>] dev <name>";
-    if (strcmp(word[1], "default") && !Ipv4ParseCidr(word[1], &e.dst, &e.prefix_len))
+    if (strcmp(word[1], "default") && !ParseIpv4Cidr(word[1], &e.dst, &e.prefix_len))
         return "bad network";
     for (int i = 2; i < words; i += 2) {
         if (!strcmp(word[i], "via")) {
-            if (!Ipv4ToBytes(word[i + 1], &e.gateway))
+            if (!ParseIpv4(word[i + 1], &e.gateway))
                 return "bad gateway";
         } else if (!strcmp(word[i], "dev")) {
             if (!CopyName(e.dev, word[i + 1]))
@@ -164,7 +164,7 @@ void NetCfgLoad(const char *service)
     const char *base = strrchr(service, '/');
     snprintf(path, sizeof(path), "/system/net/%s.cfg", base ? base + 1 : service);
 
-    Err rc = ReadFile(path, text, sizeof(text));
+    Err rc = ReadConfigFile(path, text, sizeof(text));
     if (rc == ZUZU_OK) {
         Parse(path, text);
         LOG_INFO(LOG_TAG, "config from %s", path);

@@ -31,7 +31,7 @@ static inline void *GetMessageBox(void) { return GetTls()->msg_buf; }
  * @param[in] len The amount of bytes to read
  * @return The number of bytes written on success, negative on failure.
  */
-static inline Err MsgWrite(const void *src, size_t len)
+static inline Err WriteMessage(const void *src, size_t len)
 {
     if (len > MSG_BUF_SIZE)
         return ERR_OVERFLOW;
@@ -46,7 +46,7 @@ static inline Err MsgWrite(const void *src, size_t len)
  * @param[in] len The amount of bytes to read
  * @return The number of bytes written on success, negative on failure.
  */
-static inline Err MsgRead(void *dst, size_t len)
+static inline Err ReadMessage(void *dst, size_t len)
 {
     if (len > MSG_BUF_SIZE)
         return ERR_OVERFLOW;
@@ -68,7 +68,7 @@ typedef struct {
  * 
  * @param[in] w The writer to initialize.
  */
-static inline void MsgWriterInit(MsgWriter *w)
+static inline void InitMsgWriter(MsgWriter *w)
 {
     w->off = 0;
     w->cap = MSG_BUF_SIZE;
@@ -81,7 +81,7 @@ static inline void MsgWriterInit(MsgWriter *w)
  * @param[in] w The writer to keep track.
  * @param[in] v The value to write
  */
-static inline void MsgPutU32(MsgWriter *w, uint32_t v)
+static inline void PutMsgU32(MsgWriter *w, uint32_t v)
 {
     if (w->off + 4 > w->cap) {
         w->ovf = true;
@@ -99,7 +99,7 @@ static inline void MsgPutU32(MsgWriter *w, uint32_t v)
  * @param[in] w The writer to keep track.
  * @param[in] v The value to write
  */
-static inline void MsgPutByte(MsgWriter *w, uint8_t v)
+static inline void PutMsgByte(MsgWriter *w, uint8_t v)
 {
     if (w->off + 1 > w->cap) {
         w->ovf = true;
@@ -117,7 +117,7 @@ static inline void MsgPutByte(MsgWriter *w, uint8_t v)
  * @param[in] w The writer to keep track.
  * @param[in] s The string to write
  */
-static inline void MsgPutStr(MsgWriter *w, const char *s)
+static inline void PutMsgStr(MsgWriter *w, const char *s)
 {
     uint32_t n = (uint32_t)__builtin_strlen(s) + 1;
     if (w->off + n > w->cap) {
@@ -134,7 +134,7 @@ static inline void MsgPutStr(MsgWriter *w, const char *s)
  * @param[in] w The writer to query.
  * @return The cursor position, which is the length to pass to Call() or Reply().
  */
-static inline uint32_t MsgWriterLen(const MsgWriter *w) { return w->off; }
+static inline uint32_t GetMsgWriterLen(const MsgWriter *w) { return w->off; }
 
 /**
  * @brief Check that nothing written so far overflowed the buffer.
@@ -142,7 +142,7 @@ static inline uint32_t MsgWriterLen(const MsgWriter *w) { return w->off; }
  * @param[in] w The writer to query.
  * @return true if no put has overflowed, false otherwise.
  */
-static inline bool MsgWriterOk(const MsgWriter *w) { return !w->ovf; }
+static inline bool IsMsgWriterOk(const MsgWriter *w) { return !w->ovf; }
 
 /**
  * @brief Claim the next @p n bytes of the message buffer.
@@ -154,7 +154,7 @@ static inline bool MsgWriterOk(const MsgWriter *w) { return !w->ovf; }
  * @param[in] n The number of bytes to claim
  * @return Pointer to the claimed bytes, or NULL on overflow.
  */
-static inline void *MsgReserve(MsgWriter *w, uint32_t n)
+static inline void *ReserveMsg(MsgWriter *w, uint32_t n)
 {
     if (w->ovf || n > w->cap - w->off) {
         w->ovf = true;
@@ -171,9 +171,9 @@ static inline void *MsgReserve(MsgWriter *w, uint32_t n)
  * @param[in] w The writer to keep track.
  * @param[in] v The value to write
  */
-static inline void MsgPutU16(MsgWriter *w, uint16_t v)
+static inline void PutMsgU16(MsgWriter *w, uint16_t v)
 {
-    void *p = MsgReserve(w, 2);
+    void *p = ReserveMsg(w, 2);
     if (p)
         __builtin_memcpy(p, &v, 2);
 }
@@ -184,9 +184,9 @@ static inline void MsgPutU16(MsgWriter *w, uint16_t v)
  * @param[in] w The writer to keep track.
  * @param[in] v The value to write
  */
-static inline void MsgPutU64(MsgWriter *w, uint64_t v)
+static inline void PutMsgU64(MsgWriter *w, uint64_t v)
 {
-    void *p = MsgReserve(w, 8);
+    void *p = ReserveMsg(w, 8);
     if (p)
         __builtin_memcpy(p, &v, 8);
 }
@@ -198,9 +198,9 @@ static inline void MsgPutU64(MsgWriter *w, uint64_t v)
  * @param[in] src The bytes to write
  * @param[in] n The amount of bytes to write
  */
-static inline void MsgPutBytes(MsgWriter *w, const void *src, uint32_t n)
+static inline void PutMsgBytes(MsgWriter *w, const void *src, uint32_t n)
 {
-    void *p = MsgReserve(w, n);
+    void *p = ReserveMsg(w, n);
     if (p && n)
         __builtin_memcpy(p, src, n);
 }
@@ -211,7 +211,7 @@ static inline void MsgPutBytes(MsgWriter *w, const void *src, uint32_t n)
  * @param w The writer to keep track.
  * @param obj The variable to write; must be an lvalue.
  */
-#define MsgPutObj(w, obj) MsgPutBytes((w), &(obj), (uint32_t)sizeof(obj))
+#define PutMsgObj(w, obj) PutMsgBytes((w), &(obj), (uint32_t)sizeof(obj))
 
 /**
  * @brief Pad the message with zero bytes up to a multiple of @p align.
@@ -219,10 +219,10 @@ static inline void MsgPutBytes(MsgWriter *w, const void *src, uint32_t n)
  * @param[in] w The writer to keep track.
  * @param[in] align The boundary to pad to; must be a power of two.
  */
-static inline void MsgAlign(MsgWriter *w, uint32_t align)
+static inline void AlignMsgWriter(MsgWriter *w, uint32_t align)
 {
     uint32_t pad = (align - (w->off & (align - 1))) & (align - 1);
-    void *p = MsgReserve(w, pad);
+    void *p = ReserveMsg(w, pad);
     if (p && pad)
         __builtin_memset(p, 0, pad);
 }
@@ -244,7 +244,7 @@ typedef struct {
  * @param[in] r The reader to initialize.
  * @param[in] len The length of the received message, as reported by the call or receive
  */
-static inline void MsgReaderInit(MsgReader *r, uint32_t len)
+static inline void InitMsgReader(MsgReader *r, uint32_t len)
 {
     r->off = 0;
     r->len = len > MSG_BUF_SIZE ? MSG_BUF_SIZE : len;
@@ -257,7 +257,7 @@ static inline void MsgReaderInit(MsgReader *r, uint32_t len)
  * @param[in] r The reader to query.
  * @return true if no read has failed, false otherwise.
  */
-static inline bool MsgReaderOk(const MsgReader *r) { return !r->err; }
+static inline bool IsMsgReaderOk(const MsgReader *r) { return !r->err; }
 
 /**
  * @brief Get the number of unread bytes.
@@ -265,7 +265,7 @@ static inline bool MsgReaderOk(const MsgReader *r) { return !r->err; }
  * @param[in] r The reader to query.
  * @return The unread byte count, or 0 once the reader has failed.
  */
-static inline uint32_t MsgReaderLeft(const MsgReader *r) { return r->err ? 0 : r->len - r->off; }
+static inline uint32_t GetMsgReaderLeft(const MsgReader *r) { return r->err ? 0 : r->len - r->off; }
 
 /**
  * @brief Claim the next @p n bytes of the message.
@@ -276,7 +276,7 @@ static inline uint32_t MsgReaderLeft(const MsgReader *r) { return r->err ? 0 : r
  * @param[in] n The number of bytes to claim
  * @return Pointer into the message buffer, or NULL on failure.
  */
-static inline const void *MsgTake(MsgReader *r, uint32_t n)
+static inline const void *TakeMsg(MsgReader *r, uint32_t n)
 {
     if (r->err || n > r->len - r->off) {
         r->err = true;
@@ -293,10 +293,10 @@ static inline const void *MsgTake(MsgReader *r, uint32_t n)
  * @param[in] r The reader to keep track.
  * @return The value, or 0 on failure.
  */
-static inline uint32_t MsgGetU32(MsgReader *r)
+static inline uint32_t GetMsgU32(MsgReader *r)
 {
     uint32_t v = 0;
-    const void *p = MsgTake(r, 4);
+    const void *p = TakeMsg(r, 4);
     if (p)
         __builtin_memcpy(&v, p, 4);
     return v;
@@ -308,10 +308,10 @@ static inline uint32_t MsgGetU32(MsgReader *r)
  * @param[in] r The reader to keep track.
  * @return The value, or 0 on failure.
  */
-static inline uint16_t MsgGetU16(MsgReader *r)
+static inline uint16_t GetMsgU16(MsgReader *r)
 {
     uint16_t v = 0;
-    const void *p = MsgTake(r, 2);
+    const void *p = TakeMsg(r, 2);
     if (p)
         __builtin_memcpy(&v, p, 2);
     return v;
@@ -323,10 +323,10 @@ static inline uint16_t MsgGetU16(MsgReader *r)
  * @param[in] r The reader to keep track.
  * @return The value, or 0 on failure.
  */
-static inline uint64_t MsgGetU64(MsgReader *r)
+static inline uint64_t GetMsgU64(MsgReader *r)
 {
     uint64_t v = 0;
-    const void *p = MsgTake(r, 8);
+    const void *p = TakeMsg(r, 8);
     if (p)
         __builtin_memcpy(&v, p, 8);
     return v;
@@ -338,9 +338,9 @@ static inline uint64_t MsgGetU64(MsgReader *r)
  * @param[in] r The reader to keep track.
  * @return The value, or 0 on failure.
  */
-static inline uint8_t MsgGetByte(MsgReader *r)
+static inline uint8_t GetMsgByte(MsgReader *r)
 {
-    const uint8_t *p = (const uint8_t *)MsgTake(r, 1);
+    const uint8_t *p = (const uint8_t *)TakeMsg(r, 1);
     return p ? *p : 0;
 }
 
@@ -352,9 +352,9 @@ static inline uint8_t MsgGetByte(MsgReader *r)
  * @param[in] n The amount of bytes to read
  * @return true on success, false if fewer than @p n bytes remain.
  */
-static inline bool MsgGetBytes(MsgReader *r, void *dst, uint32_t n)
+static inline bool GetMsgBytes(MsgReader *r, void *dst, uint32_t n)
 {
-    const void *p = MsgTake(r, n);
+    const void *p = TakeMsg(r, n);
     if (!p)
         return false;
     if (n)
@@ -369,7 +369,7 @@ static inline bool MsgGetBytes(MsgReader *r, void *dst, uint32_t n)
  * @param obj The variable to fill; must be an lvalue.
  * @return true on success, false if the message is too short.
  */
-#define MsgGetObj(r, obj) MsgGetBytes((r), &(obj), (uint32_t)sizeof(obj))
+#define GetMsgObj(r, obj) GetMsgBytes((r), &(obj), (uint32_t)sizeof(obj))
 
 /**
  * @brief Read a NUL-terminated string from the message without copying it.
@@ -380,7 +380,7 @@ static inline bool MsgGetBytes(MsgReader *r, void *dst, uint32_t n)
  * @param[in] r The reader to keep track.
  * @return Pointer into the message buffer, or NULL on failure. Valid until the buffer is reused.
  */
-static inline const char *MsgGetStr(MsgReader *r)
+static inline const char *GetMsgStr(MsgReader *r)
 {
     if (r->err)
         return NULL;
@@ -403,7 +403,7 @@ static inline const char *MsgGetStr(MsgReader *r)
  * @param[in] r The reader to keep track.
  * @param[in] n The amount of bytes to skip
  */
-static inline void MsgSkip(MsgReader *r, uint32_t n) { (void)MsgTake(r, n); }
+static inline void SkipMsg(MsgReader *r, uint32_t n) { (void)TakeMsg(r, n); }
 
 /**
  * @brief Skip bytes until the cursor is a multiple of @p align.
@@ -411,9 +411,9 @@ static inline void MsgSkip(MsgReader *r, uint32_t n) { (void)MsgTake(r, n); }
  * @param[in] r The reader to keep track.
  * @param[in] align The boundary to skip to; must be a power of two.
  */
-static inline void MsgReaderAlign(MsgReader *r, uint32_t align)
+static inline void AlignMsgReader(MsgReader *r, uint32_t align)
 {
-    MsgSkip(r, (align - (r->off & (align - 1))) & (align - 1));
+    SkipMsg(r, (align - (r->off & (align - 1))) & (align - 1));
 }
 
 /**
@@ -430,12 +430,12 @@ static inline void MsgReaderAlign(MsgReader *r, uint32_t align)
  * @return The status word from the reply, ERR_OVERFLOW if @p len is too large, ERR_MALFORMED if
  * the reply is shorter than a status word, or the error from the call.
  */
-static inline Err MsgCallStatus(Handle port, const void *req, uint32_t len, Handle grant,
-                                Handle *granted)
+static inline Err GetMsgCallStatus(Handle port, const void *req, uint32_t len, Handle grant,
+                                   Handle *granted)
 {
     if (granted)
         *granted = -1;
-    Err wrote = MsgWrite(req, len);
+    Err wrote = WriteMessage(req, len);
     if (wrote < 0)
         return wrote;
     uint32_t got = 0;

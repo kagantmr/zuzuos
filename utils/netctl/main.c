@@ -16,7 +16,7 @@ static Err LoadNames(Handle netd)
 {
     NetIf nif;
     Err rc;
-    for (uint32_t i = 0; (rc = NetIfGet(netd, i, &nif)) == ZUZU_OK; i = nif.index + 1) {
+    for (uint32_t i = 0; (rc = GetNetInterface(netd, i, &nif)) == ZUZU_OK; i = nif.index + 1) {
         if (nif.index < sizeof(if_names) / sizeof(if_names[0]))
             memcpy(if_names[nif.index], nif.name, sizeof(if_names[0]) - 1);
     }
@@ -40,7 +40,7 @@ static bool ParseDst(const char *s, Ipv4Addr *dst, uint32_t *prefix_len)
         *prefix_len = 0;
         return true;
     }
-    return Ipv4ParseCidr(s, dst, prefix_len);
+    return ParseIpv4Cidr(s, dst, prefix_len);
 }
 
 /** @brief Print the route table in lookup order. */
@@ -49,7 +49,7 @@ static Err ListRoutes(Handle netd)
     static const char *const origins[] = {"connected", "dhcp", "static", "loopback"};
     NetRoute r;
     Err rc;
-    for (uint32_t i = 0; (rc = NetRouteGet(netd, i, &r)) == ZUZU_OK; i++) {
+    for (uint32_t i = 0; (rc = GetNetRoute(netd, i, &r)) == ZUZU_OK; i++) {
         if (r.prefix_len == 0)
             printf("default");
         else
@@ -71,7 +71,7 @@ static Err ListNat(Handle netd)
 {
     static const char *const states[] = {"new", "established", "closing"};
     NetNatStats st;
-    Err rc = NetNatGetStats(netd, &st);
+    Err rc = GetNatStats(netd, &st);
     if (rc != ZUZU_OK)
         return rc;
     printf("out %u  in %u  filtered %u  no_port %u  full %u\n", st.out, st.in, st.filtered,
@@ -79,7 +79,7 @@ static Err ListNat(Handle netd)
     printf("sessions %u  mappings %u\n", st.sessions, st.mappings);
 
     NetNatEntry e;
-    for (uint32_t i = 0; (rc = NetNatGet(netd, i, &e)) == ZUZU_OK; i = e.index + 1) {
+    for (uint32_t i = 0; (rc = GetNatEntry(netd, i, &e)) == ZUZU_OK; i = e.index + 1) {
         const char *proto = e.proto == 1    ? "icmp"
                             : e.proto == 6  ? "tcp"
                             : e.proto == 17 ? "udp"
@@ -119,7 +119,7 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
             return ERR_BADARG;
         }
         if (!strcmp(argv[i], "via")) {
-            if (!Ipv4ToBytes(argv[i + 1], &route.gateway)) {
+            if (!ParseIpv4(argv[i + 1], &route.gateway)) {
                 printf("netctl: bad gateway %s\n", argv[i + 1]);
                 return ERR_BADARG;
             }
@@ -146,7 +146,7 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
     }
     route.ifindex = (uint32_t)ifindex;
 
-    Err rc = add ? NetRouteAdd(netd, &route) : NetRouteDel(netd, route.dst, route.prefix_len);
+    Err rc = add ? AddNetRoute(netd, &route) : DeleteNetRoute(netd, route.dst, route.prefix_len);
     if (rc != ZUZU_OK)
         printf("netctl: cannot %s route: %s\n", argv[0], StrToError(rc));
     return rc;
@@ -166,7 +166,7 @@ int main(int argc, char **argv)
         return ERR_BADARG;
     }
     Handle netd;
-    Err rc = ServiceFind(service, TIMEOUT_POLL, &netd);
+    Err rc = FindService(service, TIMEOUT_POLL, &netd);
     if (rc != ZUZU_OK) {
         printf("netctl: can't find %s: %s\n", service, StrToError(rc));
         return rc;

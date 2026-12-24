@@ -50,7 +50,7 @@ static void SetVsync(bool on)
     if (!g_disp.session)
         return;
     g_disp.shm->vsync_on = on ? 1U : 0U;
-    (void)SessionRing(g_disp.session);
+    (void)NotifySession(g_disp.session);
 }
 
 static void DoFlip(uint32_t index, bool quiet)
@@ -60,7 +60,7 @@ static void DoFlip(uint32_t index, bool quiet)
     g_disp.flip_pending = true;
     g_disp.flip_quiet = quiet;
     g_disp.flip_target = index;
-    (void)SessionRing(g_disp.session);
+    (void)NotifySession(g_disp.session);
 }
 
 /** @brief Puts an image on screen without telling anyone. */
@@ -85,7 +85,7 @@ void ClientSignal(int vt, uint32_t events)
     if (vt == NO_VT || !g_vts[vt])
         return;
     __atomic_fetch_or(&g_vts[vt]->shm->events, events, __ATOMIC_RELEASE);
-    (void)SessionRing(g_vts[vt]->session);
+    (void)NotifySession(g_vts[vt]->session);
 }
 
 static void Activate(int vt)
@@ -114,7 +114,7 @@ static void FinishSwitch(void)
     int old = g_active;
     int to = g_switch_to;
     g_switch_to = NO_VT;
-    LoopTimerCancel(&g_loop, &g_switch_timer);
+    CancelLoopTimer(&g_loop, &g_switch_timer);
     SetVsync(false);
     if (g_vts[to])
         Activate(to);
@@ -146,7 +146,7 @@ Err StartSwitch(uint32_t vt)
         return ZUZU_OK;
     }
     g_switch_to = (int)vt;
-    LoopTimerSet(&g_loop, &g_switch_timer, GFX_SWITCH_TIMEOUT_MS, OnSwitchTimeout, NULL);
+    SetLoopTimer(&g_loop, &g_switch_timer, GFX_SWITCH_TIMEOUT_MS, OnSwitchTimeout, NULL);
     ClientSignal(g_active, GFX_EVT_DEACTIVATE);
     return ZUZU_OK;
 }
@@ -157,7 +157,7 @@ static void DropClient(int vt)
     g_vts[vt] = NULL;
     if (vt == g_switch_to) {
         g_switch_to = NO_VT;
-        LoopTimerCancel(&g_loop, &g_switch_timer);
+        CancelLoopTimer(&g_loop, &g_switch_timer);
         ClientSignal(g_active, GFX_EVT_ACTIVATE);
     }
     if (vt != g_active)
@@ -186,13 +186,13 @@ static Err OnClientStart(Request *r, const void *msg)
     Client *c = r->session->state;
     *c = (Client){.session = r->session, .shm = r->session->shm.ptr, .vt = vt};
     c->shm->events = 0;
-    InputWriterInit(&c->input, &c->shm->input);
+    InitInputWriter(&c->input, &c->shm->input);
     g_vts[vt] = c;
     if (g_active == NO_VT && g_switch_to == NO_VT)
         Activate(vt);
 
     GfxInfo info = {.vt = (uint32_t)vt + 1U, .active = vt == g_active, .mode = g_disp.mode};
-    Err rc = ReplyHandle(r, &info, sizeof(info), g_disp.fb, PERM_MAP | PERM_WRITE);
+    Err rc = ReplyWithHandle(r, &info, sizeof(info), g_disp.fb, PERM_MAP | PERM_WRITE);
     if (rc != ZUZU_OK)
         DropClient(vt);
     return rc;
@@ -211,7 +211,7 @@ static Err OnInfo(Request *r, const void *msg)
     if (!g_disp.session)
         return ERR_NOENT;
     GfxInfo info = {.vt = (uint32_t)(g_active + 1), .mode = g_disp.mode};
-    return ReplyMsg(r, &info, sizeof(info));
+    return ReplyMessage(r, &info, sizeof(info));
 }
 
 static Err OnSwitch(Request *r, const void *msg)
@@ -295,12 +295,12 @@ static Err OnDriverStart(Request *r, const void *msg)
     size_t size = 0;
     if (r->grant < 0 || !ModeIsSane(&req->mode))
         return ERR_BADARG;
-    TRY(HandleQuerySize(r->grant, &size));
+    TRY(QueryHandleSize(r->grant, &size));
     if (size < (size_t)req->mode.image_size * req->mode.images)
         return ERR_BADARG;
     g_disp = (Display){
         .session = r->session, .shm = r->session->shm.ptr, .mode = req->mode, .want = NO_IMAGE};
-    RequestTakeHandle(r, &g_disp.fb);
+    TakeRequestHandle(r, &g_disp.fb);
     LOG_INFO(LOG_TAG, "display up: %ux%u, %u image(s)", (unsigned)g_disp.mode.width,
              (unsigned)g_disp.mode.height, (unsigned)g_disp.mode.images);
     return ZUZU_OK;
@@ -311,13 +311,13 @@ static void OnDriverGone(Session *s)
     (void)s;
     LOG_INFO(LOG_TAG, "display driver gone");
     g_active = g_switch_to = NO_VT;
-    LoopTimerCancel(&g_loop, &g_switch_timer);
+    CancelLoopTimer(&g_loop, &g_switch_timer);
     for (uint32_t vt = 0; vt < GFX_MAX_VTS; vt++) {
         if (g_vts[vt])
-            SessionEnd(g_vts[vt]->session);
+            EndSession(g_vts[vt]->session);
         g_vts[vt] = NULL;
     }
-    HandleDrop(&g_disp.fb);
+    CloseHandle(&g_disp.fb);
     g_disp = (Display){0};
 }
 
@@ -362,13 +362,13 @@ static Err Start(void)
 {
     static Server clients;
     static Server drivers;
-    TRY(LoopInit(&g_loop));
-    TRY(ServerStart(&drivers, &g_loop,
+    TRY(InitLoop(&g_loop));
+    TRY(StartServer(&drivers, &g_loop,
                     &(ServerSpec){.name = GFXDRV_SERVICE,
                                   .ops = kDriverOps,
                                   .op_count = OP_COUNT(kDriverOps),
                                   .sessions = &kDrivers}));
-    return ServerStart(
+    return StartServer(
         &clients, &g_loop,
         &(ServerSpec){
             .name = GFX_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps), .sessions = &kClients});
@@ -382,5 +382,5 @@ int main(void)
         return rc;
     }
     LOG_INFO(LOG_TAG, "serving " GFX_SERVICE);
-    return LoopRun(&g_loop);
+    return RunLoop(&g_loop);
 }

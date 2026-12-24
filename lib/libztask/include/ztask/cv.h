@@ -18,7 +18,7 @@
  */
 typedef struct {
     _Atomic uint32_t seq; /**< Wakeup generation. Bumped by every signal and broadcast. */
-    _Atomic int waiters;  /**< The number of threads currently inside CondVarWait(). */
+    _Atomic int waiters;  /**< The number of threads currently inside WaitCondVar(). */
     Semaphore sem;        /**< The semaphore waiting threads block on. */
 } CondVariable;
 
@@ -28,7 +28,7 @@ typedef struct {
  * @param[in] cv The condition variable to initialize.
  * @return ZUZU_OK on success, negative error code if the underlying semaphore couldn't be created.
  */
-Err CondVarInit(CondVariable *cv);
+Err InitCondVar(CondVariable *cv);
 
 /**
  * @brief Destroy a condition variable.
@@ -38,7 +38,7 @@ Err CondVarInit(CondVariable *cv);
  * @param[in] cv The condition variable to destroy.
  * @return ZUZU_OK on success, ERR_BUSY if the underlying semaphore cannot be destroyed.
  */
-Err CondVarDestroy(CondVariable *cv);
+Err DestroyCondVar(CondVariable *cv);
 
 /**
  * @brief Wake one thread waiting on a condition variable.
@@ -49,7 +49,7 @@ Err CondVarDestroy(CondVariable *cv);
  * @param[in] cv The condition variable to signal.
  * @return ZUZU_OK.
  */
-Err CondVarSignal(CondVariable *cv);
+Err SignalCondVar(CondVariable *cv);
 
 /**
  * @brief Wake every thread waiting on a condition variable.
@@ -57,7 +57,7 @@ Err CondVarSignal(CondVariable *cv);
  * @param[in] cv The condition variable to signal.
  * @return ZUZU_OK.
  */
-Err CondVarBroadcast(CondVariable *cv);
+Err BroadcastCondVar(CondVariable *cv);
 
 /**
  * @brief Release a zone, wait to be signaled, and take the zone again.
@@ -69,6 +69,6 @@ Err CondVarBroadcast(CondVariable *cv);
  * @param[in] z The zone that protects the condition; held on entry and on return.
  * @return ZUZU_OK.
  */
-Err CondVarWait(CondVariable *cv, Zone *z);
+Err WaitCondVar(CondVariable *cv, Zone *z);
 
 #endif /* ZUZU_SYNC_CV */

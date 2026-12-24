@@ -19,19 +19,19 @@ static Err Take(Handle h, Handle *out)
     return h >= 0 ? ZUZU_OK : (Err)h;
 }
 
-Err PortNew(Handle *out) { return Take(CreatePort(), out); }
+Err CreatePort(Handle *out) { return Take(SysCreatePort(), out); }
 
-Err EventNew(Handle *out) { return Take(CreateEvent(), out); }
+Err CreateEvent(Handle *out) { return Take(SysCreateEvent(), out); }
 
-Err HandleCopy(Handle h, uint32_t perms, Handle *out)
+Err CopyHandle(Handle h, uint32_t perms, Handle *out)
 {
     *out = HANDLE_NONE;
-    return HandleDup(h, (HandlePerms)(perms | PERM_TXFR), MARKER_NONE, out);
+    return DuplicateHandle(h, (HandlePerms)(perms | PERM_TXFR), MARKER_NONE, out);
 }
 
-void HandleDrop(Handle *h)
+void CloseHandle(Handle *h)
 {
     if (*h >= 0)
-        HandleClose(*h);
+        SysCloseHandle(*h);
     *h = HANDLE_NONE;
 }

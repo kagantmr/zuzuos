@@ -43,12 +43,12 @@ static Err SetAddress(Handle netd, const NetIf *nif, int argc, char **argv)
     Ipv4Addr ip = 0, gateway = 0;
     uint32_t prefix_len = 0;
     bool clear = !strcmp(argv[1], "0");
-    if (!clear && !Ipv4ParseCidr(argv[1], &ip, &prefix_len)) {
+    if (!clear && !ParseIpv4Cidr(argv[1], &ip, &prefix_len)) {
         printf(USAGE);
         return ERR_BADARG;
     }
     if (argc == 4 && !strcmp(argv[2], "gw") && !clear) {
-        if (!Ipv4ToBytes(argv[3], &gateway)) {
+        if (!ParseIpv4(argv[3], &gateway)) {
             printf("ifconfig: bad gateway %s\n", argv[3]);
             return ERR_BADARG;
         }
@@ -56,7 +56,7 @@ static Err SetAddress(Handle netd, const NetIf *nif, int argc, char **argv)
         printf(USAGE);
         return ERR_BADARG;
     }
-    return NetIfSetAddr(netd, nif->index, ip, prefix_len, gateway);
+    return SetNetInterfaceAddr(netd, nif->index, ip, prefix_len, gateway);
 }
 
 /** @brief Apply "dhcp on|off" or "forward on|off" to @p nif's flags. */
@@ -67,7 +67,7 @@ static Err SetFlag(Handle netd, const NetIf *nif, uint32_t bit, int argc, char *
         printf(USAGE);
         return ERR_BADARG;
     }
-    return NetIfSetFlags(netd, nif->index, on ? bit : 0, on ? 0 : bit);
+    return SetNetInterfaceFlags(netd, nif->index, on ? bit : 0, on ? 0 : bit);
 }
 
 /** @brief Apply "promisc on|off", "allmulti on|off" or "mcast [mac...]" on top of the current
@@ -100,7 +100,7 @@ static Err SetFilter(Handle netd, const NetIf *nif, int argc, char **argv)
         filter.flags = on ? (filter.flags | bit) : (filter.flags & ~bit);
     }
 
-    return NetIfSetFilter(netd, nif->index, &filter);
+    return SetNetInterfaceFilter(netd, nif->index, &filter);
 }
 
 /** @brief Print one interface's configuration and counters. */
@@ -140,7 +140,7 @@ static int WaitForAddress(Handle netd, const char *secs)
     static const uint8_t k_zero[sizeof(Ipv4Addr)];
     for (;;) {
         NetIf nif;
-        for (unsigned i = 0; NetIfGet(netd, i, &nif) == ZUZU_OK; i = nif.index + 1) {
+        for (unsigned i = 0; GetNetInterface(netd, i, &nif) == ZUZU_OK; i = nif.index + 1) {
             if (!(nif.flags & NET_IF_F_LOOPBACK) && memcmp(&nif.ip, k_zero, sizeof(k_zero)) != 0)
                 return 0;
         }
@@ -160,7 +160,7 @@ int main(int argc, char **argv)
         argv += 2;
     }
     Handle netd;
-    Err rc = ServiceFind(service, TIMEOUT_POLL, &netd);
+    Err rc = FindService(service, TIMEOUT_POLL, &netd);
     if (rc != ZUZU_OK) {
         printf("ifconfig: can't find %s: %s\n", service, StrToError(rc));
         return rc;
@@ -171,7 +171,7 @@ int main(int argc, char **argv)
 
     NetIf nif;
     if (argc == 1) {
-        for (unsigned i = 0; (rc = NetIfGet(netd, i, &nif)) == ZUZU_OK; i = nif.index + 1)
+        for (unsigned i = 0; (rc = GetNetInterface(netd, i, &nif)) == ZUZU_OK; i = nif.index + 1)
             PrintNetif(&nif);
         if (rc != ERR_NOENT) {
             printf("ifconfig: netd call failed (%d)\n", rc);
@@ -180,7 +180,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    rc = NetIfFind(netd, argv[1], &nif);
+    rc = FindNetInterface(netd, argv[1], &nif);
     if (rc == ZUZU_OK) {
         argc--;
         argv++;
@@ -189,7 +189,7 @@ int main(int argc, char **argv)
         printf("ifconfig: no interface named %s\n", argv[1]);
         return ERR_NOENT;
     } else {
-        rc = NetIfGet(netd, 0, &nif);
+        rc = GetNetInterface(netd, 0, &nif);
     }
     if (rc != ZUZU_OK) {
         printf("ifconfig: netd call failed (%d)\n", rc);
@@ -217,7 +217,7 @@ int main(int argc, char **argv)
             printf("ifconfig: cannot set %s: %s\n", what, StrToError(rc));
             return rc;
         }
-        rc = NetIfGet(netd, nif.index, &nif);
+        rc = GetNetInterface(netd, nif.index, &nif);
         if (rc != ZUZU_OK)
             return rc;
     }

@@ -22,7 +22,7 @@ extern "C" {
  * @param[in]  len  Bytes wanted, at most RND_DATA_MAX.
  * @return ZUZU_OK, ERR_OVERFLOW if @p len is too large, or another error code.
  */
-Err RndGet(Handle port, void *buf, size_t len);
+Err GetRandom(Handle port, void *buf, size_t len);
 
 /**
  * @brief Adds entropy to rndsvc's pool.
@@ -34,7 +34,7 @@ Err RndGet(Handle port, void *buf, size_t len);
  * @param[in] len    Bytes in @p buf, at most RND_DATA_MAX.
  * @return ZUZU_OK, ERR_OVERFLOW if @p len is too large, or another error code.
  */
-Err RndAdd(Handle port, RndSource source, uint32_t credit, const void *buf, size_t len);
+Err AddEntropy(Handle port, RndSource source, uint32_t credit, const void *buf, size_t len);
 
 /**
  * @brief Reads rndsvc's seed level and counters.
@@ -43,7 +43,7 @@ Err RndAdd(Handle port, RndSource source, uint32_t credit, const void *buf, size
  * @param[out] out  Receives them; only meaningful on success.
  * @return ZUZU_OK, or an error code.
  */
-Err RndGetStatus(Handle port, RndStatusReply *out);
+Err GetRandomStatus(Handle port, RndStatusReply *out);
 
 #ifdef __cplusplus
 }

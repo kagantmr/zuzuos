@@ -48,7 +48,7 @@ typedef struct {
  * @param[in]  handlers Callbacks; must outlive the parser.
  * @param[in]  ctx      Passed to every callback.
  */
-void AnsiInit(Ansi *a, const AnsiHandlers *handlers, void *ctx);
+void InitAnsiParser(Ansi *a, const AnsiHandlers *handlers, void *ctx);
 
 /**
  * @brief Feeds one byte.
@@ -56,6 +56,6 @@ void AnsiInit(Ansi *a, const AnsiHandlers *handlers, void *ctx);
  * @param[in,out] a The parser.
  * @param[in]     b The byte.
  */
-void AnsiFeed(Ansi *a, uint8_t b);
+void FeedAnsiParser(Ansi *a, uint8_t b);
 
 #endif /* UTIL_ANSI_PARSER_H */

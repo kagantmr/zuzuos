@@ -15,10 +15,10 @@ typedef struct {
     const char *name; /**< Long name without dashes, e.g. "verbose". */
     char shortname;   /**< Short flag, e.g. 'v'; 0 if none. */
     int has_arg;      /**< 0 for a flag, 1 if the option takes a value. */
-    const char *help; /**< One-line description for ArgsUsage(). */
+    const char *help; /**< One-line description for PrintArgsUsage(). */
 } ArgSpec;
 
-/** @brief Result of ArgsParse(). */
+/** @brief Result of ParseArgs(). */
 typedef struct {
     int argc;                    /**< Argument count, including the program name. */
     char **argv;                 /**< The argument strings. */
@@ -30,7 +30,7 @@ typedef struct {
  * @brief Collects the positional arguments, skipping options and their values.
  *
  * Options are recognised (so their values are not taken as positionals) but
- * not stored; query them with ArgsHas() / ArgsGet(). Unknown long options
+ * not stored; query them with HasArg() / GetArg(). Unknown long options
  * are ignored.
  *
  * @param[out] out  Filled with argc/argv and the positionals.
@@ -39,7 +39,7 @@ typedef struct {
  * @param[in]  spec Accepted options, ending with a NULL @c name.
  * @return 0, or -1 if an option that takes a value is the last argument.
  */
-int ArgsParse(Args *out, int argc, char **argv, const ArgSpec *spec);
+int ParseArgs(Args *out, int argc, char **argv, const ArgSpec *spec);
 
 /**
  * @brief Tells whether an argument string appears on the command line.
@@ -50,7 +50,7 @@ int ArgsParse(Args *out, int argc, char **argv, const ArgSpec *spec);
  * @param[in] name Exact argument string to look for.
  * @return 1 if present, 0 otherwise.
  */
-int ArgsHas(const Args *args, const char *name);
+int HasArg(const Args *args, const char *name);
 
 /**
  * @brief Returns the argument that follows @p name on the command line.
@@ -61,7 +61,7 @@ int ArgsHas(const Args *args, const char *name);
  * @param[in] name Exact argument string to look for.
  * @return The next argument, or NULL if @p name is absent or last.
  */
-const char *ArgsGet(const Args *args, const char *name);
+const char *GetArg(const Args *args, const char *name);
 
 /**
  * @brief Prints a usage line and one line per option to stdout.
@@ -69,7 +69,7 @@ const char *ArgsGet(const Args *args, const char *name);
  * @param[in] progname Program name, usually argv[0].
  * @param[in] spec     Accepted options, ending with a NULL @c name.
  */
-void ArgsUsage(const char *progname, const ArgSpec *spec);
+void PrintArgsUsage(const char *progname, const ArgSpec *spec);
 
 #ifdef __cplusplus
 }

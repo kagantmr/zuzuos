@@ -21,7 +21,7 @@
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
-static inline uint32_t NetNowMs(void) { return (uint32_t)UptimeMs(); }
+static inline uint32_t NetNowMs(void) { return (uint32_t)GetUptimeMs(); }
 
 typedef struct {
     uint32_t tokens;

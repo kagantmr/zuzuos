@@ -39,9 +39,9 @@ static KmiPort g_ports[2];
 
 static Err KmiTx(KmiPort *p, uint8_t byte)
 {
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
     while (!(p->kmi->stat & KMISTAT_TXEMPTY)) {
-        if (UptimeMs() - start > KMI_TX_TIMEOUT_MS)
+        if (GetUptimeMs() - start > KMI_TX_TIMEOUT_MS)
             return ERR_TIMEOUT;
     }
     p->kmi->data = byte;
@@ -50,14 +50,14 @@ static Err KmiTx(KmiPort *p, uint8_t byte)
 
 static int KmiRx(KmiPort *p, Duration to_ms)
 {
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
     for (;;) {
         uint32_t stat = p->kmi->stat;
         if (stat & KMISTAT_RXFULL) {
             uint8_t byte = (uint8_t)p->kmi->data;
             return byte;
         }
-        if (UptimeMs() - start >= to_ms)
+        if (GetUptimeMs() - start >= to_ms)
             return ERR_TIMEOUT;
         Sleep(1);
     }
@@ -99,7 +99,7 @@ static Err KmiSendAck(KmiPort *p, uint8_t cmd)
 static Err PortOpen(KmiPort *p, uint32_t nth)
 {
     static const char *const kCompat[] = {"arm,pl050"};
-    TRY(DeviceOpenNth(&p->dev, kCompat, 1, nth));
+    TRY(OpenNthDevice(&p->dev, kCompat, 1, nth));
     p->kmi = (volatile Pl050Mmio *)p->dev.regs;
     p->index = (uint8_t)nth;
     return ZUZU_OK;
@@ -216,17 +216,17 @@ static void MouseFeed(KmiPort *p, uint8_t byte)
     p->buttons = buttons;
 
     if (dx)
-        InputSend(&g_sender, INPUT_EV_REL, INPUT_REL_X, dx);
+        SendInput(&g_sender, INPUT_EV_REL, INPUT_REL_X, dx);
     if (dy)
-        InputSend(&g_sender, INPUT_EV_REL, INPUT_REL_Y, -dy);
+        SendInput(&g_sender, INPUT_EV_REL, INPUT_REL_Y, -dy);
     if (changed & 0x01u)
-        InputSend(&g_sender, INPUT_EV_BTN, INPUT_BTN_LEFT, (buttons & 0x01u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_LEFT, (buttons & 0x01u) != 0);
     if (changed & 0x02u)
-        InputSend(&g_sender, INPUT_EV_BTN, INPUT_BTN_RIGHT, (buttons & 0x02u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_RIGHT, (buttons & 0x02u) != 0);
     if (changed & 0x04u)
-        InputSend(&g_sender, INPUT_EV_BTN, INPUT_BTN_MIDDLE, (buttons & 0x04u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_MIDDLE, (buttons & 0x04u) != 0);
     if (dx || dy || changed)
-        InputSend(&g_sender, INPUT_EV_SYN, 0, 0);
+        SendInput(&g_sender, INPUT_EV_SYN, 0, 0);
 }
 
 static void PortDrain(KmiPort *p)
@@ -243,10 +243,10 @@ static void PortDrain(KmiPort *p)
         Ps2KeyEvent ev;
         if (!Ps2DecoderFeed(&p->dec, byte, &ev))
             continue;
-        InputSend(&g_sender, INPUT_EV_KEY, ev.usage, ev.pressed ? 1 : 0);
-        InputSend(&g_sender, INPUT_EV_SYN, 0, 0);
+        SendInput(&g_sender, INPUT_EV_KEY, ev.usage, ev.pressed ? 1 : 0);
+        SendInput(&g_sender, INPUT_EV_SYN, 0, 0);
     }
-    InputFlush(&g_sender);
+    FlushInput(&g_sender);
 }
 
 static void OnIrq(Device *dev, void *ctx)
@@ -257,7 +257,7 @@ static void OnIrq(Device *dev, void *ctx)
 
 static Err Start(Loop *loop)
 {
-    TRY(LoopInit(loop));
+    TRY(InitLoop(loop));
     for (uint32_t i = 0; i < 2; i++)
         TRY(PortOpen(&g_ports[i], i));
     for (uint32_t i = 0; i < 2; i++) {
@@ -273,7 +273,7 @@ static Err Start(Loop *loop)
         KmiPort *p = &g_ports[i];
         if (p->role == KMI_ROLE_NONE)
             continue;
-        TRY(DeviceOnIrq(&p->dev, loop, OnIrq, p));
+        TRY(SetDeviceIrqHandler(&p->dev, loop, OnIrq, p));
         p->kmi->cr = KMICR_EN | KMICR_RXINTREN;
         any = true;
     }
@@ -288,5 +288,5 @@ int main(void)
         LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

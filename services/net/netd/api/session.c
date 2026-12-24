@@ -21,7 +21,7 @@ static Err ReplySock(Request *r, const Socket *s)
 {
     r->grant = HANDLE_NONE;
     SockOpenReply rep = {.status = ZUZU_OK, .sock = s->id};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 Err OpSockOpen(Request *r, const void *msg)

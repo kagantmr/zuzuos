@@ -22,7 +22,7 @@ static BlockDev g_disk;
 static bool DiskOpen(void)
 {
     if (!g_open)
-        g_open = BlockOpen(&g_disk, BLOCK_SD_CARD, DISK_WAIT_MS) == ZUZU_OK;
+        g_open = OpenBlockDevice(&g_disk, BLOCK_SD_CARD, DISK_WAIT_MS) == ZUZU_OK;
     return g_open;
 }
 
@@ -54,7 +54,7 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     uint32_t per = (uint32_t)g_disk.buf.size / FAT32D_SECTOR_SIZE;
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
-        if (BlockRead(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
+        if (ReadBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
             return RES_ERROR;
         }
         memcpy(buff + (done * FAT32D_SECTOR_SIZE), g_disk.buf.ptr, n * FAT32D_SECTOR_SIZE);
@@ -78,7 +78,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
         memcpy(g_disk.buf.ptr, buff + (done * FAT32D_SECTOR_SIZE), n * FAT32D_SECTOR_SIZE);
-        if (BlockWrite(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
+        if (WriteBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
             return RES_ERROR;
         }
         done += n;
@@ -124,9 +124,9 @@ static bool IsLeap(uint32_t y) { return (y % 4u == 0 && y % 100u != 0) || y % 40
 DWORD get_fattime(void)
 {
     static const uint8_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    uint64_t s = UptimeMs() / 1000u;
+    uint64_t s = GetUptimeMs() / 1000u;
     int64_t unix_us;
-    if (TimeRead(&unix_us) && unix_us / 1000000 >= FATTIME_BASE_SECS)
+    if (ReadTime(&unix_us) && unix_us / 1000000 >= FATTIME_BASE_SECS)
         s = (uint64_t)(unix_us / 1000000 - FATTIME_BASE_SECS);
     uint32_t days = (uint32_t)(s / 86400u);
     uint32_t secs = (uint32_t)(s % 86400u);

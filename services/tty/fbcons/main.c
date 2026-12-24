@@ -51,16 +51,16 @@ static bool Drain(void)
     bool any = false;
     ShmRingHdr *hdr = &g_tty.shm->down_hdr;
 
-    VTermShowCursor(&g_term, false);
+    ShowVTermCursor(&g_term, false);
     for (;;) {
-        uint32_t n = ShmRingPop(hdr, g_tty.shm->down_data, buf, sizeof(buf));
+        uint32_t n = PopShmRing(hdr, g_tty.shm->down_data, buf, sizeof(buf));
         if (n == 0)
             break;
         for (uint32_t i = 0; i < n; i++)
-            VTermFeed(&g_term, buf[i]);
+            FeedVTerm(&g_term, buf[i]);
         any = true;
     }
-    VTermShowCursor(&g_term, true);
+    ShowVTermCursor(&g_term, true);
     return any;
 }
 
@@ -69,16 +69,16 @@ static bool ForwardKeys(void)
     bool any = false;
     InputEvent ev[KEY_BATCH];
     uint32_t n;
-    while ((n = GfxReadInput(DisplayConn(), ev, KEY_BATCH)) > 0) {
+    while ((n = ReadDisplayInput(DisplayConn(), ev, KEY_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             if (ev[i].type != INPUT_EV_KEY)
                 continue;
             uint8_t seq[KEYMAP_MAX_SEQ];
             size_t len =
-                KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
+                FeedKeymap(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
             if (len == 0)
                 continue;
-            if (ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len) != len)
+            if (PushShmRing(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len) != len)
                 LOG_WARN(LOG_TAG, "tty input ring full, key dropped");
             any = true;
         }
@@ -89,41 +89,41 @@ static bool ForwardKeys(void)
 static void OnGfx(void *ctx)
 {
     (void)ctx;
-    uint32_t events = GfxEvents(DisplayConn());
+    uint32_t events = GetDisplayEvents(DisplayConn());
     if (events & GFX_EVT_DEACTIVATE) {
         DisplaySetActive(false);
-        KeymapInit(&g_keymap);
-        (void)GfxDeactivated(DisplayConn());
+        InitKeymap(&g_keymap);
+        (void)AckDisplayDeactivate(DisplayConn());
     }
     if (events & GFX_EVT_ACTIVATE) {
         DisplaySetActive(true);
         DisplayClear(DEFAULT_BG);
-        VTermRepaint(&g_term, true);
+        RepaintVTerm(&g_term, true);
     }
     if ((events & GFX_EVT_INPUT) && ForwardKeys())
-        TtyRing(&g_tty);
+        NotifyTty(&g_tty);
 }
 
 static void OnTty(void *ctx)
 {
     (void)ctx;
     if (Drain())
-        TtyRing(&g_tty);
+        NotifyTty(&g_tty);
 }
 
 static Err Start(void)
 {
-    TRY(LoopInit(&g_loop));
+    TRY(InitLoop(&g_loop));
     TRY(DisplayInit(&g_loop, OnGfx));
-    KeymapInit(&g_keymap);
-    VTermInit(&g_term, &g_term_ops, NULL, DisplayCols(), DisplayRows(), DEFAULT_FG, DEFAULT_BG);
-    VTermShowCursor(&g_term, true);
-    TRY(TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+    InitKeymap(&g_keymap);
+    InitVTerm(&g_term, &g_term_ops, NULL, DisplayCols(), DisplayRows(), DEFAULT_FG, DEFAULT_BG);
+    ShowVTermCursor(&g_term, true);
+    TRY(OpenTty(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
                                    .name = ALIAS,
                                    .timeout = TIMEOUT_INFINITE,
                                    .loop = &g_loop,
                                    .on_bell = OnTty}));
-    return TtySetWinsz(&g_tty, DisplayCols(), DisplayRows());
+    return SetTtyWinsz(&g_tty, DisplayCols(), DisplayRows());
 }
 
 int main(void)
@@ -134,7 +134,7 @@ int main(void)
         return rc;
     }
     Handle ready;
-    if (PortNew(&ready) == ZUZU_OK)
-        ServiceRegister("/svc/fbcons", ready);
-    return LoopRun(&g_loop);
+    if (CreatePort(&ready) == ZUZU_OK)
+        RegisterService("/svc/fbcons", ready);
+    return RunLoop(&g_loop);
 }

@@ -48,9 +48,9 @@ typedef struct {
  * @param[out] bs   Service to start; must stay valid while the loop runs.
  * @param[in]  loop Loop to run on.
  * @param[in]  spec What to serve; copied.
- * @return As ServerStart().
+ * @return As StartServer().
  */
-Err BlockServerStart(BlockServer *bs, Loop *loop, const BlockSpec *spec);
+Err StartBlockServer(BlockServer *bs, Loop *loop, const BlockSpec *spec);
 
 #ifdef __cplusplus
 }

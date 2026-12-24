@@ -16,7 +16,7 @@
  * @param[in] s String to hash.
  * @return The hash.
  */
-static inline uint32_t Fnv1aHash(const char *s)
+static inline uint32_t HashFnv1a(const char *s)
 {
     uint32_t h = 0x811c9dc5U;
     while (*s) {
@@ -27,6 +27,6 @@ static inline uint32_t Fnv1aHash(const char *s)
 }
 
 /** @brief Hash of a string literal, for use as a label. */
-#define LABEL_OF(s) Fnv1aHash(s)
+#define LABEL_OF(s) HashFnv1a(s)
 
 #endif /* FNV1A_H  */

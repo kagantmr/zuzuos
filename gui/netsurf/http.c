@@ -423,7 +423,7 @@ static bool Received(HttpFetch *f, const uint8_t *p, size_t n)
 
 static bool Step(HttpFetch *f)
 {
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     switch (f->state) {
     case ST_NO_TLS:
         return Fail(f, NO_TLS_MESSAGE);
@@ -441,16 +441,16 @@ static bool Step(HttpFetch *f)
         }
 
     case ST_CONNECT:
-        if (SockOpen(SOCK_KIND_TCP, &f->sock) != ZUZU_OK)
+        if (OpenSocket(SOCK_KIND_TCP, &f->sock) != ZUZU_OK)
             return Fail(f, "Could not open a network socket");
-        if (SockConnect(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
+        if (ConnectSocket(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
             return Fail(f, "Could not connect to the server");
         f->state = ST_SEND;
         f->last_progress = now;
         return true;
 
     case ST_SEND:
-        if (SockSend(f->sock, f->request, (uint32_t)f->request_len) != ZUZU_OK)
+        if (SendSocket(f->sock, f->request, (uint32_t)f->request_len) != ZUZU_OK)
             return Fail(f, "The connection failed while sending");
         f->state = ST_HEADERS;
         f->last_progress = now;
@@ -461,7 +461,7 @@ static bool Step(HttpFetch *f)
         uint8_t buf[READ_CHUNK];
         for (uint32_t i = 0; i < READS_PER_POLL; i++) {
             uint32_t n;
-            Err rc = SockRecv(f->sock, buf, sizeof(buf), &n, TIMEOUT_POLL);
+            Err rc = RecvSocket(f->sock, buf, sizeof(buf), &n, TIMEOUT_POLL);
             if (rc == ERR_TIMEOUT)
                 break;
             if (rc != ZUZU_OK)
@@ -493,7 +493,7 @@ static bool Step(HttpFetch *f)
 static void Close(HttpFetch *f)
 {
     if (f->sock >= 0) {
-        SockClose(f->sock);
+        CloseSocket(f->sock);
         f->sock = -1;
     }
 }
@@ -561,7 +561,7 @@ static void *HttpSetup(struct fetch *parent, nsurl *url, bool only_2xx, bool dow
 static bool HttpStart(void *handle)
 {
     HttpFetch *f = handle;
-    f->last_progress = UptimeMs();
+    f->last_progress = GetUptimeMs();
     f->started = true;
     RING_INSERT(g_ring, f);
     return true;

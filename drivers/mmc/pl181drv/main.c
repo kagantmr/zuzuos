@@ -136,7 +136,7 @@ static int WaitForIrq(uint32_t done_mask)
     for (uint32_t polls = 0; polls < XFER_TIMEOUT_POLLS; polls++) {
         if (pl181->STATUS & done_mask)
             return 0;
-        DeviceWaitIrq(&g_dev, POLL_MS);
+        WaitDeviceIrq(&g_dev, POLL_MS);
     }
     return -1;
 }
@@ -165,7 +165,7 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
         LOG_ERROR(LOG_TAG, "read timed out waiting for the controller");
         pl181->CLEAR = 0xFFFFFFFF;
         pl181->MASK[0] = 0;
-        DeviceRearm(&g_dev);
+        RearmDevice(&g_dev);
         pl181->DATACTRL = 0;
         return ERR_IO;
     }
@@ -177,7 +177,7 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
         LOG_ERROR(LOG_TAG, "read error STATUS=0x%08x", status);
         pl181->CLEAR = 0xFFFFFFFF;
         pl181->MASK[0] = 0;
-        DeviceRearm(&g_dev);
+        RearmDevice(&g_dev);
         return ERR_IO;
     }
 
@@ -190,7 +190,7 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
 
     pl181->CLEAR = 0xFFFFFFFF;
     pl181->MASK[0] = 0;
-    DeviceRearm(&g_dev);
+    RearmDevice(&g_dev);
     pl181->DATACTRL = 0; /* disable data path before next transfer */
     return ZUZU_OK;
 }
@@ -225,7 +225,7 @@ static int Pl181WriteBlk(uint32_t block_num, const uint32_t *buf)
 
     pl181->CLEAR = 0xFFFFFFFF;
     pl181->MASK[0] = 0;
-    DeviceRearm(&g_dev);
+    RearmDevice(&g_dev);
 
     if (waited < 0 || (status & (MCI_DATACRCFAIL | MCI_DATATIMEOUT | MCI_TXUNDERRUN))) {
         LOG_ERROR(LOG_TAG, "write error STATUS=0x%08x", status);
@@ -248,7 +248,7 @@ static Err Transfer(void *ctx, bool write, uint32_t lba, uint32_t count)
 static Err Start(BlockServer *server, Loop *loop)
 {
     static const char *const kCompat[] = {"arm,pl180"}; /* the PL18x primecell */
-    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    TRY(OpenDevice(&g_dev, kCompat, 1));
     pl181 = (Pl181Mmio *)g_dev.regs;
 
     uint32_t pid0 = pl181->PERIPHID[0] & 0xFF;
@@ -261,10 +261,10 @@ static Err Start(BlockServer *server, Loop *loop)
 
     if (Pl181Setup() < 0)
         return ERR_IO;
-    TRY(ShmCreate(&g_buf, BUF_SIZE));
-    TRY(LoopInit(loop));
+    TRY(CreateSharedMemory(&g_buf, BUF_SIZE));
+    TRY(InitLoop(loop));
     /* The card's capacity is not queried, so block_count stays unknown. */
-    return BlockServerStart(
+    return StartBlockServer(
         server, loop, &(BlockSpec){.name = BLOCK_SD_CARD, .buf = g_buf, .transfer = Transfer});
 }
 
@@ -278,5 +278,5 @@ int main(void)
         return rc;
     }
     LOG_INFO(LOG_TAG, "serving " BLOCK_SD_CARD);
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

@@ -29,14 +29,14 @@ typedef struct {
  * @param[in]     code  Key, axis or button.
  * @param[in]     value State or delta.
  */
-void InputSend(InputSender *s, uint16_t type, uint16_t code, int32_t value);
+void SendInput(InputSender *s, uint16_t type, uint16_t code, int32_t value);
 
 /**
  * @brief Sends the queued events. They are dropped if nobody takes them.
  *
  * @param[in,out] s Sender.
  */
-void InputFlush(InputSender *s);
+void FlushInput(InputSender *s);
 
 /**
  * @brief Takes whole events out of a ring.
@@ -46,7 +46,7 @@ void InputFlush(InputSender *s);
  * @param[in]     max  Room in @p out.
  * @return The number of events read.
  */
-uint32_t InputRingRead(InputRing *ring, InputEvent *out, uint32_t max);
+uint32_t ReadInputRing(InputRing *ring, InputEvent *out, uint32_t max);
 
 /** @brief The service's end of an InputRing. The client can write to the ring but not to this. */
 typedef struct {
@@ -60,7 +60,7 @@ typedef struct {
  * @param[out] w    Writer.
  * @param[in]  ring The ring.
  */
-void InputWriterInit(InputWriter *w, InputRing *ring);
+void InitInputWriter(InputWriter *w, InputRing *ring);
 
 /**
  * @brief Adds one event to a ring.
@@ -69,7 +69,7 @@ void InputWriterInit(InputWriter *w, InputRing *ring);
  * @param[in]     ev The event.
  * @return true if it was added, false if the ring is full.
  */
-bool InputWrite(InputWriter *w, const InputEvent *ev);
+bool WriteInput(InputWriter *w, const InputEvent *ev);
 
 #ifdef __cplusplus
 }

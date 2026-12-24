@@ -21,7 +21,7 @@ typedef struct Device Device;
  * @brief Handles a device's interrupt.
  *
  * @param[in] dev The device.
- * @param[in] ctx Pointer given to DeviceOnIrq().
+ * @param[in] ctx Pointer given to SetDeviceIrqHandler().
  */
 typedef void (*DeviceIrqFn)(Device *dev, void *ctx);
 
@@ -30,7 +30,7 @@ struct Device {
     volatile void *regs; /**< Its registers. */
     Handle handle;       /**< Its memory object. */
     uint32_t index;      /**< Its place in the boot device list. */
-    Handle irq_event;    /**< Event for DeviceWaitIrq(), or HANDLE_NONE. */
+    Handle irq_event;    /**< Event for WaitDeviceIrq(), or HANDLE_NONE. */
     DeviceIrqFn on_irq;  /**< Interrupt handler, or NULL. */
     void *irq_ctx;       /**< Its argument. */
 };
@@ -43,18 +43,18 @@ struct Device {
  * @param[in]  count  Number of strings.
  * @return ZUZU_OK, ERR_NOENT if this board has no such device, or another error code.
  */
-Err DeviceOpen(Device *dev, const char *const *compat, uint32_t count);
+Err OpenDevice(Device *dev, const char *const *compat, uint32_t count);
 
 /**
- * @brief Like DeviceOpen(), for one of several devices of the same kind.
+ * @brief Like OpenDevice(), for one of several devices of the same kind.
  *
  * @param[out] dev    Receives the device.
  * @param[in]  compat Compatible strings.
  * @param[in]  count  Number of strings.
  * @param[in]  nth    Matches to skip, in boot-list order; 0 for the first.
- * @return As DeviceOpen().
+ * @return As OpenDevice().
  */
-Err DeviceOpenNth(Device *dev, const char *const *compat, uint32_t count, uint32_t nth);
+Err OpenNthDevice(Device *dev, const char *const *compat, uint32_t count, uint32_t nth);
 
 /**
  * @brief Calls a function on every interrupt, and re-arms the line when it returns.
@@ -65,27 +65,27 @@ Err DeviceOpenNth(Device *dev, const char *const *compat, uint32_t count, uint32
  * @param[in] ctx  Its argument.
  * @return ZUZU_OK, or an error code.
  */
-Err DeviceOnIrq(Device *dev, Loop *loop, DeviceIrqFn fn, void *ctx);
+Err SetDeviceIrqHandler(Device *dev, Loop *loop, DeviceIrqFn fn, void *ctx);
 
 /**
  * @brief Waits for one interrupt in place, for a driver in the middle of a transfer.
  *
- * Use this or DeviceOnIrq() on a device, not both. Call DeviceRearm() once the interrupt is
+ * Use this or SetDeviceIrqHandler() on a device, not both. Call RearmDevice() once the interrupt is
  * cleared at the device.
  *
  * @param[in] dev     The device.
  * @param[in] timeout Longest wait in milliseconds.
  * @return ZUZU_OK, ERR_TIMEOUT, or another error code.
  */
-Err DeviceWaitIrq(Device *dev, Duration timeout);
+Err WaitDeviceIrq(Device *dev, Duration timeout);
 
 /**
- * @brief Lets the device interrupt again after DeviceWaitIrq().
+ * @brief Lets the device interrupt again after WaitDeviceIrq().
  *
  * @param[in] dev The device.
  * @return ZUZU_OK, or an error code.
  */
-Err DeviceRearm(Device *dev);
+Err RearmDevice(Device *dev);
 
 /** @brief Memory a device reads or writes by DMA. */
 typedef struct {
@@ -105,13 +105,13 @@ typedef struct {
  * @param[in]  cached True for cached memory, which needs the DmaBufTo...() calls.
  * @return ZUZU_OK, or an error code.
  */
-Err DmaBufCreate(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cached);
+Err CreateDmaBuffer(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cached);
 
 /**
  * @brief Takes over a DMA buffer that a previous run of this driver left mapped.
  *
  * DMA mappings belong to the device and outlive a driver that crashes. This keeps the first one
- * that fits and unmaps all others. Call it before the first DmaBufCreate().
+ * that fits and unmaps all others. Call it before the first CreateDmaBuffer().
  *
  * @param[out] buf  Receives the buffer.
  * @param[in]  dev  The device.
@@ -119,7 +119,7 @@ Err DmaBufCreate(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cached)
  * @param[in]  dir  Direction it must have been mapped with.
  * @return ZUZU_OK, ERR_NOENT if none fits, or another error code.
  */
-Err DmaBufAdopt(DmaBuf *buf, Device *dev, size_t size, DmaDir dir);
+Err AdoptDmaBuffer(DmaBuf *buf, Device *dev, size_t size, DmaDir dir);
 
 /**
  * @brief Hands part of a cached buffer to the device, after the CPU wrote it.
@@ -129,7 +129,7 @@ Err DmaBufAdopt(DmaBuf *buf, Device *dev, size_t size, DmaDir dir);
  * @param[in] len    Number of bytes.
  * @return ZUZU_OK, or an error code.
  */
-Err DmaBufToDevice(const DmaBuf *buf, size_t offset, size_t len);
+Err SyncDmaBufferToDevice(const DmaBuf *buf, size_t offset, size_t len);
 
 /**
  * @brief Hands part of a cached buffer to the CPU, after the device wrote it.
@@ -139,14 +139,14 @@ Err DmaBufToDevice(const DmaBuf *buf, size_t offset, size_t len);
  * @param[in] len    Number of bytes.
  * @return ZUZU_OK, or an error code.
  */
-Err DmaBufToCpu(const DmaBuf *buf, size_t offset, size_t len);
+Err SyncDmaBufferToCpu(const DmaBuf *buf, size_t offset, size_t len);
 
 /**
  * @brief Ends the DMA mapping and frees the memory. The device must no longer use it.
  *
  * @param[in,out] buf Buffer.
  */
-void DmaBufFree(DmaBuf *buf);
+void FreeDmaBuffer(DmaBuf *buf);
 
 #ifdef __cplusplus
 }

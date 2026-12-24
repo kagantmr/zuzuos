@@ -53,9 +53,9 @@ static void ReapChild(uint32_t slot)
 {
     Child *c = &g_children[slot];
     if (c->task >= 0)
-        HandleClose(c->task);
+        SysCloseHandle(c->task);
     if (c->pid >= 0)
-        HandleDestroy((Handle)c->pid);
+        DestroyHandle((Handle)c->pid);
     *c = (Child){.task = -1, .pid = -1};
 }
 
@@ -85,7 +85,7 @@ static const LvWinWake k_reapers[MAX_CHILDREN] = {Reap0,  Reap1,  Reap2,  Reap3,
 static bool FsdUp(void)
 {
     if (!g_fsd_up)
-        g_fsd_up = FsdConnect(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
+        g_fsd_up = ConnectFs(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
     return g_fsd_up;
 }
 
@@ -102,7 +102,7 @@ static void Launch(const char *path)
         return;
     Handle image = -1;
     size_t size = 0;
-    Err rc = FsdReadImage(&g_fsd, path, &image, &size);
+    Err rc = ReadImageFile(&g_fsd, path, &image, &size);
     if (rc != ZUZU_OK) {
         LOG_WARN(LOG_TAG, "cannot read %s: %s", path, StrToError(rc));
         return;
@@ -116,27 +116,28 @@ static void Launch(const char *path)
     Child *c = &g_children[slot];
     rc = SpawnProcessObjAttr(image, size, strrchr(path, '/') + 1, NULL, 0, 0, &attr, &c->pid,
                              &c->task);
-    HandleClose(image);
+    SysCloseHandle(image);
     if (rc != ZUZU_OK) {
         LOG_WARN(LOG_TAG, "cannot start %s: %s", path, StrToError(rc));
         *c = (Child){.task = -1, .pid = -1};
         return;
     }
-    Bind(EVENT_TASK, LvWinEvent(), c->task, FIRST_CHILD_BIT + slot);
+    Bind(EVENT_TASK, GetLvWinEvent(), c->task, FIRST_CHILD_BIT + slot);
 }
 
 static void Paint(void)
 {
-    const Theme *t = ZzTheme();
+    const Theme *t = GetZzTheme();
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, ZzColor(t->desktop), 0);
+    lv_obj_set_style_bg_color(scr, GetZzColor(t->desktop), 0);
     for (int i = 0; i < (int)PROGRAMS; i++) {
         bool on = i == g_selected;
         lv_obj_set_style_bg_opa(g_names[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_color(g_names[i], ZzColor(t->title), 0);
-        lv_obj_set_style_text_color(g_names[i], ZzColor(on ? t->title_text : t->desktop_text), 0);
+        lv_obj_set_style_bg_color(g_names[i], GetZzColor(t->title), 0);
+        lv_obj_set_style_text_color(g_names[i], GetZzColor(on ? t->title_text : t->desktop_text),
+                                    0);
         lv_obj_set_style_outline_width(g_names[i], on ? 1 : 0, 0);
-        lv_obj_set_style_outline_color(g_names[i], ZzColor(t->accent), 0);
+        lv_obj_set_style_outline_color(g_names[i], GetZzColor(t->accent), 0);
         lv_obj_set_style_outline_pad(g_names[i], 0, 0);
     }
 }
@@ -190,7 +191,7 @@ static void Build(void)
         lv_obj_set_size(glyph, GLYPH_BOX, GLYPH_BOX);
         lv_obj_set_style_text_font(glyph, &lv_font_montserrat_28, 0);
         lv_obj_set_style_text_align(glyph, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(glyph, ZzColor(p->color), 0);
+        lv_obj_set_style_text_color(glyph, GetZzColor(p->color), 0);
         lv_label_set_text(glyph, p->symbol);
 
         lv_obj_t *name = lv_label_create(cell);
@@ -206,7 +207,7 @@ static void Build(void)
 static void FirstBoot(void)
 {
     FsdStat st;
-    if (FsdUp() && FsdGetStat(&g_fsd, SETUP_DONE_PATH, &st) != ZUZU_OK)
+    if (FsdUp() && GetFileStat(&g_fsd, SETUP_DONE_PATH, &st) != ZUZU_OK)
         Launch("/bin/oobe");
 }
 
@@ -216,16 +217,16 @@ int main(void)
         g_children[i] = (Child){.task = -1, .pid = -1};
     WinSpec spec = {.width = (CELL_W * 2) + 12, .height = 0, .layer = WM_LAYER_DESKTOP,
                     .x = 0, .y = 0, .title = "desktop"};
-    Err rc = LvWinOpen(&spec);
+    Err rc = OpenLvWin(&spec);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot open the desktop: %s", StrToError(rc));
         return 1;
     }
     for (uint32_t i = 0; i < MAX_CHILDREN; i++)
-        LvWinOnWake(FIRST_CHILD_BIT + i, k_reapers[i]);
-    LvWinOnTheme(Paint);
+        SetLvWinWakeHandler(FIRST_CHILD_BIT + i, k_reapers[i]);
+    SetLvWinThemeHandler(Paint);
     Build();
     FirstBoot();
-    LvWinRun();
+    RunLvWin();
     return 0;
 }

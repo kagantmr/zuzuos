@@ -24,9 +24,9 @@ static void Refill(void)
 Err NetRandInit(void)
 {
     Handle rnd;
-    TRY(ServiceFind(RND_SERVICE, TIMEOUT_INFINITE, &rnd));
-    Err rc = RndGet(rnd, g_key, sizeof(g_key));
-    HandleDrop(&rnd);
+    TRY(FindService(RND_SERVICE, TIMEOUT_INFINITE, &rnd));
+    Err rc = GetRandom(rnd, g_key, sizeof(g_key));
+    CloseHandle(&rnd);
     return rc;
 }
 

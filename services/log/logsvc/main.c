@@ -97,7 +97,7 @@ static uint8_t SourceMin(const char source[LOG_SOURCE_MAX])
  */
 static void Store(uint8_t client, const LogWireHdr *h, const uint8_t *msg, Ring *ring)
 {
-    LogEntryHdr e = {.timestamp_us = UptimeUs(),
+    LogEntryHdr e = {.timestamp_us = GetUptimeUs(),
                      .seq = g_seq,
                      .length = h->length,
                      .level = h->level,
@@ -120,7 +120,7 @@ static bool ReadExact(PipeEnd *r, void *dst, size_t n)
 {
     uint8_t *p = dst;
     while (n > 0) {
-        int got = PipeRead(r, p, n, TIMEOUT_POLL);
+        int got = ReadPipe(r, p, n, TIMEOUT_POLL);
         if (got <= 0)
             return false;
         p += got;
@@ -166,12 +166,12 @@ static void Drain(Session *s)
 {
     Client *c = s->state;
     uint32_t avail;
-    while ((avail = PipeAvail(&c->pipe)) > 0) {
+    while ((avail = GetPipeAvail(&c->pipe)) > 0) {
         if (TakeRecord(s, avail))
             continue;
         g_malformed++;
         uint8_t scratch[64];
-        while (PipeRead(&c->pipe, scratch, sizeof(scratch), TIMEOUT_POLL) > 0)
+        while (ReadPipe(&c->pipe, scratch, sizeof(scratch), TIMEOUT_POLL) > 0)
             ;
         return;
     }
@@ -192,7 +192,7 @@ static void Feed(Client *c)
         const Ring *ring = crash ? &g_crash : &g_hist;
         if (!f->ok) {
             if (!c->follow) {
-                PipeMarkClosed(&c->pipe, PIPE_WRITER);
+                MarkPipeClosed(&c->pipe, PIPE_WRITER);
                 c->finished = true;
             }
             return;
@@ -202,11 +202,11 @@ static void Feed(Client *c)
         bool wanted = f->h.level >= c->min_level &&
                       (c->source[0] == '\0' || memcmp(f->h.source, c->source, LOG_SOURCE_MAX) == 0);
         if (wanted) {
-            if (PipeFree(&c->pipe) < size)
+            if (GetPipeFree(&c->pipe) < size)
                 return;
             uint8_t buf[LOG_ENTRY_SIZE(LOG_MSG_MAX)];
             RingGet(ring, (uint32_t)(f->pos - ring->base), buf, size);
-            if (PipeTryWriteAll(&c->pipe, buf, size) != ZUZU_OK) {
+            if (TryWritePipe(&c->pipe, buf, size) != ZUZU_OK) {
                 c->finished = true;
                 return;
             }
@@ -235,7 +235,7 @@ static Err OnStart(Request *r, const void *msg)
     c->cursor = req->from_seq;
     CleanSource(c->source, req->source);
     PipeShm *shm = s->shm.ptr;
-    PipeViewInit(&c->pipe, c->kind == LOG_KIND_WRITER ? PIPE_READER : PIPE_WRITER, &shm->ring,
+    InitPipeView(&c->pipe, c->kind == LOG_KIND_WRITER ? PIPE_READER : PIPE_WRITER, &shm->ring,
                  &shm->ctl, (uint8_t *)shm + PIPE_HDR_SIZE, ring, HANDLE_NONE, 0, s->bell,
                  s->bell_bits);
     return ZUZU_OK;
@@ -263,9 +263,9 @@ static void OnGone(Session *s)
     Client *c = s->state;
     if (c->kind == LOG_KIND_WRITER) {
         Drain(s);
-        g_dropped += PipeDropped(&c->pipe);
+        g_dropped += GetPipeDropped(&c->pipe);
     }
-    PipeMarkClosed(&c->pipe, c->pipe.role);
+    MarkPipeClosed(&c->pipe, c->pipe.role);
 }
 
 /**
@@ -327,9 +327,9 @@ static Err OnStats(Request *r, const void *msg)
     for (const Session *s = g_server.sessions; s; s = s->next) {
         const Client *c = s->state;
         if (s->started && c->kind == LOG_KIND_WRITER)
-            rep.dropped += PipeDropped(&c->pipe);
+            rep.dropped += GetPipeDropped(&c->pipe);
     }
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnClaim(Request *r, const void *msg)
@@ -337,7 +337,7 @@ static Err OnClaim(Request *r, const void *msg)
     (void)msg;
     if (g_admin_claimed)
         return ERR_BUSY;
-    TRY(ReplyHandle(r, NULL, 0, g_admin.port, PERM_SEND));
+    TRY(ReplyWithHandle(r, NULL, 0, g_admin.port, PERM_SEND));
     g_admin_claimed = true;
     return ZUZU_OK;
 }
@@ -379,13 +379,13 @@ static const SessionClass kSessions = {
 int main(void)
 {
     static Loop loop;
-    TRY(LoopInit(&loop));
-    LoopAfterPass(&loop, FeedAll, NULL);
-    TRY(ServerStart(&g_admin, &loop,
+    TRY(InitLoop(&loop));
+    SetLoopPassHandler(&loop, FeedAll, NULL);
+    TRY(StartServer(&g_admin, &loop,
                     &(ServerSpec){.ops = kAdminOps, .op_count = OP_COUNT(kAdminOps)}));
-    TRY(ServerStart(
+    TRY(StartServer(
         &g_server, &loop,
         &(ServerSpec){
             .name = LOG_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps), .sessions = &kSessions}));
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

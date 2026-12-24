@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief POSIX syslog() on top of LogWrite().
+ * @brief POSIX syslog() on top of WriteLog().
  */
 
 #include <stdio.h>
@@ -83,7 +83,7 @@ void vsyslog(int priority, const char *format, va_list ap)
 
     if (g_option & LOG_PERROR)
         fprintf(stderr, "%s%s%s\n", g_ident, g_ident[0] ? ": " : "", msg);
-    LogWrite(LevelOf(pri), g_ident[0] ? g_ident : NULL, "%s", msg);
+    WriteLog(LevelOf(pri), g_ident[0] ? g_ident : NULL, "%s", msg);
 }
 
 void syslog(int priority, const char *format, ...)

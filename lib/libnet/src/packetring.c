@@ -10,33 +10,33 @@
 /** @brief Keeps an index inside the ring, whatever the other side wrote. */
 #define SLOT(i) ((i) % NIC_RING_DEPTH)
 
-Err PacketRingPush(NicRing *r, const void *src, uint32_t len)
+Err PushPacket(NicRing *r, const void *src, uint32_t len)
 {
     if (!r || !src || len > NIC_FRAME_SIZE)
         return ERR_OVERFLOW;
-    NicFrame *f = PacketRingReserve(r);
+    NicFrame *f = ReservePacket(r);
     if (!f)
         return ERR_BUFFULL;
     f->len = len;
     memcpy(f->data, src, len);
-    PacketRingCommit(r);
+    CommitPacket(r);
     return ZUZU_OK;
 }
 
-NicFrame *PacketRingReserve(NicRing *r)
+NicFrame *ReservePacket(NicRing *r)
 {
     if (!r || SLOT(r->head + 1) == SLOT(r->tail))
         return NULL;
     return &r->slots[SLOT(r->head)];
 }
 
-void PacketRingCommit(NicRing *r)
+void CommitPacket(NicRing *r)
 {
     ArchDmb();
     r->head = SLOT(r->head + 1);
 }
 
-NicFrame *PacketRingPeek(NicRing *r)
+NicFrame *PeekPacket(NicRing *r)
 {
     if (!r)
         return NULL;
@@ -47,7 +47,7 @@ NicFrame *PacketRingPeek(NicRing *r)
     return &r->slots[tail];
 }
 
-void PacketRingConsume(NicRing *r)
+void ConsumePacket(NicRing *r)
 {
     ArchDmb();
     r->tail = SLOT(r->tail + 1);

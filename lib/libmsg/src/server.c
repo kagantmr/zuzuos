@@ -12,7 +12,7 @@
 /** @brief Most calls handled before the loop looks at its other sources. */
 #define CALLS_PER_PASS 32
 
-Err RequestTakeHandle(Request *r, Handle *out)
+Err TakeRequestHandle(Request *r, Handle *out)
 {
     *out = r->grant;
     r->grant = HANDLE_NONE;
@@ -23,22 +23,22 @@ Err ReplyMove(Request *r, const void *rep, uint32_t len, Handle *move)
 {
     Err rc = r->answered ? ERR_BADARG : len > MSG_BUF_SIZE ? ERR_OVERFLOW : ZUZU_OK;
     if (rc == ZUZU_OK) {
-        MsgWrite(rep, len);
+        WriteMessage(rep, len);
         r->answered = true;
         rc = Reply(len, move ? *move : HANDLE_NONE);
     }
     if (move)
-        HandleDrop(move);
+        CloseHandle(move);
     return rc;
 }
 
-Err ReplyMsg(Request *r, const void *rep, uint32_t len) { return ReplyMove(r, rep, len, NULL); }
+Err ReplyMessage(Request *r, const void *rep, uint32_t len) { return ReplyMove(r, rep, len, NULL); }
 
-Err ReplyHandle(Request *r, const void *rep, uint32_t len, Handle h, uint32_t perms)
+Err ReplyWithHandle(Request *r, const void *rep, uint32_t len, Handle h, uint32_t perms)
 {
     static const ProtoReply kOk = {.status = ZUZU_OK};
     Handle copy;
-    TRY(HandleCopy(h, perms, &copy));
+    TRY(CopyHandle(h, perms, &copy));
     if (!rep) {
         rep = &kOk;
         len = sizeof(kOk);
@@ -46,7 +46,7 @@ Err ReplyHandle(Request *r, const void *rep, uint32_t len, Handle h, uint32_t pe
     return ReplyMove(r, rep, len, &copy);
 }
 
-Err RequestDefer(Request *r, Deferred *out)
+Err DeferRequest(Request *r, Deferred *out)
 {
     *out = (Deferred){0};
     if (r->answered)
@@ -57,13 +57,13 @@ Err RequestDefer(Request *r, Deferred *out)
     return ZUZU_OK;
 }
 
-Err DeferredReply(Deferred *d, const void *rep, uint32_t len)
+Err ReplyDeferred(Deferred *d, const void *rep, uint32_t len)
 {
     if (!d->waiting)
         return ERR_BADARG;
     if (len > MSG_BUF_SIZE)
         return ERR_OVERFLOW;
-    MsgWrite(rep, len);
+    WriteMessage(rep, len);
     d->waiting = false;
     Err rc = ReplyTo(d->ticket, len, HANDLE_NONE);
     return rc == ERR_NOENT ? ERR_DEAD : rc;
@@ -118,7 +118,7 @@ static Err Dispatch(Request *r, const void *msg)
 static void Serve(Server *server, const PortWaitResult *in)
 {
     uint64_t msg[MSG_BUF_SIZE / sizeof(uint64_t)] = {0};
-    MsgRead(msg, in->xlen);
+    ReadMessage(msg, in->xlen);
     ProtoRequest head;
     memcpy(&head, msg, sizeof(head));
 
@@ -129,8 +129,8 @@ static void Serve(Server *server, const PortWaitResult *in)
                  .grant = in->granted};
     ProtoReply rep = {.status = Dispatch(&r, msg)};
     if (!r.answered)
-        ReplyMsg(&r, &rep, sizeof(rep));
-    HandleDrop(&r.grant);
+        ReplyMessage(&r, &rep, sizeof(rep));
+    CloseHandle(&r.grant);
 }
 
 /**
@@ -149,7 +149,7 @@ static void OnCalls(void *ctx)
     }
 }
 
-Err ServerStart(Server *server, Loop *loop, const ServerSpec *spec)
+Err StartServer(Server *server, Loop *loop, const ServerSpec *spec)
 {
     *server = (Server){.loop = loop,
                        .port = spec->port ? *spec->port : HANDLE_NONE,
@@ -158,21 +158,21 @@ Err ServerStart(Server *server, Loop *loop, const ServerSpec *spec)
                        .bell_bit = LOOP_MAX_SOURCES,
                        .death_bit = LOOP_MAX_SOURCES};
     if (!spec->port)
-        TRY(PortNew(&server->port));
+        TRY(CreatePort(&server->port));
 
     uint32_t bit = LOOP_MAX_SOURCES;
-    Err rc = LoopAdd(loop, EVENT_PORT, server->port, OnCalls, server, &bit);
+    Err rc = AddLoopSource(loop, EVENT_PORT, server->port, OnCalls, server, &bit);
     if (rc == ZUZU_OK && spec->sessions)
         rc = SessionsInit(server);
     if (rc == ZUZU_OK && spec->name)
-        rc = ServiceRegister(spec->name, server->port);
+        rc = RegisterService(spec->name, server->port);
     if (rc != ZUZU_OK) {
-        LoopRemove(loop, bit);
+        RemoveLoopSource(loop, bit);
         if (spec->sessions) {
-            LoopRemove(loop, server->bell_bit);
-            LoopRemove(loop, server->death_bit);
+            RemoveLoopSource(loop, server->bell_bit);
+            RemoveLoopSource(loop, server->death_bit);
         }
-        HandleDrop(&server->port);
+        CloseHandle(&server->port);
     }
     return rc;
 }

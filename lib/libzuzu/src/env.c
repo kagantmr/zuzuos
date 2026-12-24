@@ -15,7 +15,7 @@ void __zcrt_env_init(int argc, char **argv)
         g_envp = argv + argc + 1;
 }
 
-const char *EnvGet(const char *name)
+const char *GetEnv(const char *name)
 {
     size_t len = __builtin_strlen(name);
     for (uint32_t i = 0; g_envp && g_envp[i]; i++) {
@@ -25,7 +25,7 @@ const char *EnvGet(const char *name)
     return NULL;
 }
 
-const char *EnvAt(uint32_t index)
+const char *GetEnvAt(uint32_t index)
 {
     if (!g_envp)
         return NULL;

@@ -122,7 +122,7 @@ static Err OnProperty(Request *r, const void *msg)
     MboxReply rep = {0};
     TRY(RunTag(req->tag, req->value, req->buf_len, req->req_len, rep.value, &rep.resp_len));
     uint32_t n = rep.resp_len < req->buf_len ? rep.resp_len : req->buf_len;
-    return ReplyMsg(r, &rep, (uint32_t)offsetof(MboxReply, value) + n);
+    return ReplyMessage(r, &rep, (uint32_t)offsetof(MboxReply, value) + n);
 }
 
 static const Op kOps[] = {
@@ -131,10 +131,10 @@ static const Op kOps[] = {
 
 static Err MboxInit(void)
 {
-    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    TRY(OpenDevice(&g_dev, kCompat, 1));
     g_regs = (volatile uint8_t *)g_dev.regs + MBOX_REG_OFFSET;
 
-    TRY(DmaBufCreate(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL, false));
+    TRY(CreateDmaBuffer(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL, false));
     if (g_dma.bus >= VC_RAM_LIMIT) {
         LOG_ERROR(LOG_TAG, "buffer at 0x%lx is out of VideoCore reach", (unsigned long)g_dma.bus);
         return ERR_NOMEM;
@@ -159,14 +159,14 @@ int main(void)
     static Server server;
     Err rc = MboxInit();
     if (rc == ZUZU_OK)
-        rc = LoopInit(&loop);
+        rc = InitLoop(&loop);
     if (rc == ZUZU_OK)
-        rc = ServerStart(
+        rc = StartServer(
             &server, &loop,
             &(ServerSpec){.name = MBOX_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)});
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

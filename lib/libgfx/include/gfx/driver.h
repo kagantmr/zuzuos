@@ -35,7 +35,7 @@ typedef struct {
  * @param[in]  spec The display.
  * @return ZUZU_OK, ERR_BUSY if there is a display already, or another error code.
  */
-Err GfxDrvOpen(GfxDrv *drv, const GfxDrvSpec *spec);
+Err OpenDisplayDriver(GfxDrv *drv, const GfxDrvSpec *spec);
 
 /**
  * @brief Tells gfxsvc that the page changed.
@@ -43,14 +43,14 @@ Err GfxDrvOpen(GfxDrv *drv, const GfxDrvSpec *spec);
  * @param[in] drv Session.
  * @return ZUZU_OK, ERR_DEAD if gfxsvc is gone, or another error code.
  */
-Err GfxDrvRing(const GfxDrv *drv);
+Err NotifyDisplayDriver(const GfxDrv *drv);
 
 /**
  * @brief Takes the display away from gfxsvc. Safe on a closed session.
  *
  * @param[in,out] drv Session.
  */
-void GfxDrvClose(GfxDrv *drv);
+void CloseDisplayDriver(GfxDrv *drv);
 
 #ifdef __cplusplus
 }

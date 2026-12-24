@@ -37,20 +37,20 @@ static void Disconnect(void)
     if (g_state == STDIO_READY) {
         TtyShm *shm = g_conn.shm;
         for (int i = 0; i < STDIO_ATTACH_RETRIES &&
-                        (ShmRingAvail(&shm->up_hdr) > 0 || ShmRingAvail(&shm->err_hdr) > 0);
+                        (GetShmRingAvail(&shm->up_hdr) > 0 || GetShmRingAvail(&shm->err_hdr) > 0);
              i++) {
-            TtyRing(&g_conn);
+            NotifyTty(&g_conn);
             WaitOn(g_event, STDIO_DRAIN_MS);
         }
-        TtyClose(&g_conn);
+        CloseTty(&g_conn);
         for (int i = 0; i < 3; i++)
-            PipeDetach(&g_tty[i]);
+            DetachPipe(&g_tty[i]);
     }
     g_state = STDIO_IDLE;
     g_focused = false;
 }
 
-int StdioOpenTty(void)
+int OpenStdioTty(void)
 {
     if (g_state == STDIO_READY)
         return 0;
@@ -59,19 +59,19 @@ int StdioOpenTty(void)
 
     /* No ttysvc: try again on the next call. No endpoint: wait, its driver is starting. */
     Handle port;
-    if (ServiceFind(TTY_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK)
+    if (FindService(TTY_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK)
         return -1;
-    HandleDrop(&port);
-    if (g_event < 0 && EventNew(&g_event) != ZUZU_OK)
+    CloseHandle(&port);
+    if (g_event < 0 && CreateEvent(&g_event) != ZUZU_OK)
         return -1;
 
     if (g_alias[0] == '\0')
-        StdioSetTtyAlias(EnvGet("TTY"));
+        SetStdioTtyAlias(GetEnv("TTY"));
     TtySpec spec = {
         .kind = TTY_KIND_CONSUMER, .name = g_alias, .event = g_event, .event_bits = STDIO_BELL};
     Err rc = ERR_NOENT;
     for (int i = 0; i < STDIO_ATTACH_RETRIES && rc == ERR_NOENT; i++) {
-        rc = TtyOpen(&g_conn, &spec);
+        rc = OpenTty(&g_conn, &spec);
         if (rc == ERR_NOENT)
             Sleep(10);
     }
@@ -81,30 +81,30 @@ int StdioOpenTty(void)
         return -1;
     }
 
-    rc = TtySetMode(&g_conn, g_mode);
+    rc = SetTtyMode(&g_conn, g_mode);
     if (rc != ZUZU_OK) {
-        TtyClose(&g_conn);
+        CloseTty(&g_conn);
         return -1;
     }
-    TtyPipes(&g_conn, &g_tty[0], &g_tty[1], &g_tty[2]);
+    GetTtyPipes(&g_conn, &g_tty[0], &g_tty[1], &g_tty[2]);
     if (!g_alias[0])
         __builtin_strcpy(g_alias, g_conn.name);
     g_state = STDIO_READY;
     return 0;
 }
 
-void StdioCloseTty(void) { Disconnect(); }
+void CloseStdioTty(void) { Disconnect(); }
 
-void StdioSetTtyAlias(const char *alias)
+void SetStdioTtyAlias(const char *alias)
 {
     if (!alias || __builtin_strlen(alias) >= TTY_NAME_MAX || g_state == STDIO_READY)
         return;
     __builtin_strcpy(g_alias, alias);
 }
 
-const char *StdioTtyAlias(void) { return g_alias; }
+const char *GetStdioTtyAlias(void) { return g_alias; }
 
-int StdioRouteTty(const char *alias)
+int RouteStdioTty(const char *alias)
 {
     if (!alias || __builtin_strlen(alias) >= TTY_NAME_MAX)
         return -1;
@@ -112,33 +112,33 @@ int StdioRouteTty(const char *alias)
     Disconnect();
     __builtin_strcpy(g_alias, alias);
     g_state = STDIO_IDLE;
-    return StdioOpenTty();
+    return OpenStdioTty();
 }
 
-PipeEnd *StdioStream(int fd)
+PipeEnd *GetStdioStream(int fd)
 {
-    PipeEnd *redirected = (fd == 0)   ? StdioRedirIn()
-                          : (fd == 1) ? StdioRedirOut()
-                          : (fd == 2) ? StdioRedirErr()
+    PipeEnd *redirected = (fd == 0)   ? GetStdioRedirIn()
+                          : (fd == 1) ? GetStdioRedirOut()
+                          : (fd == 2) ? GetStdioRedirErr()
                                       : NULL;
     if (redirected)
         return redirected;
-    if (fd < 0 || fd > 2 || StdioOpenTty() != 0)
+    if (fd < 0 || fd > 2 || OpenStdioTty() != 0)
         return NULL;
     return &g_tty[fd];
 }
 
-bool StdioIsTty(int fd)
+bool IsStdioTty(int fd)
 {
     if (fd < 0 || fd > 2)
         return false;
-    bool redirected = fd == 0   ? StdioRedirIn() != NULL
-                      : fd == 1 ? StdioRedirOut() != NULL
-                                : StdioRedirErr() != NULL;
-    return !redirected && StdioOpenTty() == 0;
+    bool redirected = fd == 0   ? GetStdioRedirIn() != NULL
+                      : fd == 1 ? GetStdioRedirOut() != NULL
+                                : GetStdioRedirErr() != NULL;
+    return !redirected && OpenStdioTty() == 0;
 }
 
-void StdioOnInterrupt(void (*handler)(void)) { g_intr_handler = handler; }
+void SetStdioInterruptHandler(void (*handler)(void)) { g_intr_handler = handler; }
 
 /**
  * @brief ^C while ISIG is set: runs the program's handler, or ends the program.
@@ -147,48 +147,48 @@ void StdioOnInterrupt(void (*handler)(void)) { g_intr_handler = handler; }
  */
 static void Interrupted(PipeEnd *e)
 {
-    PipeAckInterrupt(e);
+    AckPipeInterrupt(e);
     if (g_intr_handler) {
         g_intr_handler();
         return;
     }
-    StdioFini();
+    FinishStdio();
     Quit(130);
 }
 
-int StdioRead(void *buf, size_t cap)
+int ReadStdio(void *buf, size_t cap)
 {
-    PipeEnd *in = StdioStream(0);
+    PipeEnd *in = GetStdioStream(0);
     if (!in)
         return ERR_NOTCONN;
 
     if (g_state == STDIO_READY && in == &g_tty[0] && !g_focused) {
-        if (TtyFocus(&g_conn) != ZUZU_OK)
+        if (FocusTty(&g_conn) != ZUZU_OK)
             return ERR_IO;
         g_focused = true;
     }
 
     for (;;) {
-        int n = PipeRead(in, buf, cap, TIMEOUT_INFINITE);
+        int n = ReadPipe(in, buf, cap, TIMEOUT_INFINITE);
         if (n != ERR_INTR)
             return n;
         Interrupted(in);
     }
 }
 
-int StdioWrite(int fd, const void *buf, size_t len)
+int WriteStdio(int fd, const void *buf, size_t len)
 {
-    PipeEnd *out = (fd == 1 || fd == 2) ? StdioStream(fd) : NULL;
+    PipeEnd *out = (fd == 1 || fd == 2) ? GetStdioStream(fd) : NULL;
     if (!out)
         return ERR_NOTCONN;
 
-    if (PipeInterrupted(out))
+    if (IsPipeInterrupted(out))
         Interrupted(out);
 
     const uint8_t *p = buf;
     size_t left = len;
     while (left > 0) {
-        int n = PipeWrite(out, p, left, TIMEOUT_INFINITE);
+        int n = WritePipe(out, p, left, TIMEOUT_INFINITE);
         if (n == ERR_INTR) {
             Interrupted(out);
             continue;
@@ -201,25 +201,25 @@ int StdioWrite(int fd, const void *buf, size_t len)
     return (int)len;
 }
 
-int StdioSetMode(uint32_t flags)
+int SetStdioMode(uint32_t flags)
 {
     g_mode = flags;
     if (g_state != STDIO_READY)
         return 0;
-    return TtySetMode(&g_conn, g_mode) == ZUZU_OK ? 0 : -1;
+    return SetTtyMode(&g_conn, g_mode) == ZUZU_OK ? 0 : -1;
 }
 
-int StdioSetRaw(int enable)
+int SetStdioRaw(int enable)
 {
-    return StdioSetMode(enable ? TTY_MODE_RAW : (TTY_MODE_COOKED | TTY_ECHO));
+    return SetStdioMode(enable ? TTY_MODE_RAW : (TTY_MODE_COOKED | TTY_ECHO));
 }
 
-uint32_t StdioMode(void) { return g_mode; }
+uint32_t GetStdioMode(void) { return g_mode; }
 
-TtyConn *StdioTtyConn(void) { return g_state == STDIO_READY ? &g_conn : NULL; }
+TtyConn *GetStdioTtyConn(void) { return g_state == STDIO_READY ? &g_conn : NULL; }
 
-void StdioFini(void)
+void FinishStdio(void)
 {
     Disconnect();
-    StdioRedirClose();
+    CloseStdioRedir();
 }

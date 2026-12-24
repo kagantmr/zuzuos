@@ -7,8 +7,8 @@
 #include <msg/client.h>
 #include <string.h>
 
-Err MboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint32_t req_len,
-                 uint32_t *resp_len)
+Err SendMboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint32_t req_len,
+                     uint32_t *resp_len)
 {
     if (buf_len > MBOX_VALUE_MAX || req_len > buf_len)
         return ERR_BADARG;
@@ -20,7 +20,7 @@ Err MboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint3
                      .rep = &rep,
                      .rep_size = sizeof(rep),
                      .rep_min = offsetof(MboxReply, value)};
-    TRY(CallWith(port, &call));
+    TRY(CallServiceEx(port, &call));
     uint32_t n = rep.resp_len < buf_len ? rep.resp_len : buf_len;
     if (call.rep_len < offsetof(MboxReply, value) + n)
         return ERR_MALFORMED;
@@ -30,10 +30,10 @@ Err MboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint3
     return ZUZU_OK;
 }
 
-Err MboxGetMac(Handle port, uint8_t mac[6])
+Err GetMboxMac(Handle port, uint8_t mac[6])
 {
     uint8_t buf[8] = {0};
-    TRY(MboxProperty(port, MBOX_TAG_GET_MAC, buf, sizeof(buf), 0, NULL));
+    TRY(SendMboxProperty(port, MBOX_TAG_GET_MAC, buf, sizeof(buf), 0, NULL));
     memcpy(mac, buf, 6);
     return ZUZU_OK;
 }

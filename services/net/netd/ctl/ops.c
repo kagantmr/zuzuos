@@ -45,7 +45,7 @@ static Err SetAddr(NetInterface *nif, const NetIfAddrRequest *req)
 
     ArpFlush(nif);
     nif->ip = req->ip;
-    nif->netmask = req->ip ? Ipv4PrefixMask(req->prefix_len) : 0;
+    nif->netmask = req->ip ? GetIpv4PrefixMask(req->prefix_len) : 0;
     RouteSetConnected(nif);
     RouteFlush(nif, ROUTE_STATIC);
     if (nif->ip && req->gateway) {
@@ -134,7 +134,7 @@ Err OpIfGet(Request *r, const void *msg)
     strncpy(rep.nif.name, nif->name, sizeof(rep.nif.name) - 1);
     for (int i = 0; i < NIC_STAT_COUNT; i++)
         rep.nif.stat[i] = nif->drv.stats->stat[i];
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 Err OpIfSetAddr(Request *r, const void *msg)
@@ -184,7 +184,7 @@ Err OpRouteGet(Request *r, const void *msg)
                                    .ifindex = route->nif->index,
                                    .metric = route->metric,
                                    .origin = route->origin}};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 Err OpRouteChange(Request *r, const void *msg)
@@ -199,7 +199,7 @@ Err OpNatGet(Request *r, const void *msg)
     NetNatReply rep = {.status = ZUZU_OK};
     if (!NatEntryAt(req->index, &rep.entry))
         return ERR_NOENT;
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 Err OpNatStats(Request *r, const void *msg)
@@ -207,5 +207,5 @@ Err OpNatStats(Request *r, const void *msg)
     (void)msg;
     NetNatStatsReply rep = {.status = ZUZU_OK};
     NatStatsGet(&rep.stats);
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }

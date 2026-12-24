@@ -87,7 +87,7 @@ static void OnKey(uint8_t usage, bool pressed)
 {
     bool shift = (g_keymap.mods & (KEYMOD_LSHIFT | KEYMOD_RSHIFT)) != 0;
     uint8_t seq[KEYMAP_MAX_SEQ];
-    size_t n = KeymapFeed(&g_keymap, usage, pressed, seq, sizeof(seq));
+    size_t n = FeedKeymap(&g_keymap, usage, pressed, seq, sizeof(seq));
     if (!pressed) {
         if (g_key_of_usage[usage]) {
             QueueKey(g_key_of_usage[usage], false);
@@ -108,7 +108,7 @@ static void DrainInput(void)
 {
     InputEvent ev[INPUT_BATCH];
     uint32_t n;
-    while ((n = WinReadInput(&g_win, ev, INPUT_BATCH)) > 0) {
+    while ((n = ReadWindowInput(&g_win, ev, INPUT_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             if (ev[i].type == INPUT_EV_ABS && ev[i].code == INPUT_ABS_X)
                 g_ptr.x = ev[i].value;
@@ -160,20 +160,21 @@ static void FlushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     }
     if (lv_display_flush_is_last(disp)) {
         g_has_damage = false;
-        (void)WinPresent(&g_win, g_damage.x1, g_damage.y1, (uint32_t)lv_area_get_width(&g_damage),
-                         (uint32_t)lv_area_get_height(&g_damage), FRAME_TIMEOUT_MS);
+        (void)PresentWindow(&g_win, g_damage.x1, g_damage.y1,
+                            (uint32_t)lv_area_get_width(&g_damage),
+                            (uint32_t)lv_area_get_height(&g_damage), FRAME_TIMEOUT_MS);
     }
     lv_display_flush_ready(disp);
 }
 
-static uint32_t TickCb(void) { return (uint32_t)UptimeMs(); }
+static uint32_t TickCb(void) { return (uint32_t)GetUptimeMs(); }
 
-Err LvWinOpen(const WinSpec *spec)
+Err OpenLvWin(const WinSpec *spec)
 {
-    g_event = CreateEvent();
+    g_event = SysCreateEvent();
     if (g_event < 0)
         return (Err)g_event;
-    Err rc = WinConnect(&g_conn, CONNECT_WAIT_MS);
+    Err rc = ConnectWm(&g_conn, CONNECT_WAIT_MS);
     if (rc != ZUZU_OK)
         return rc;
     WinSpec s = *spec;
@@ -183,7 +184,7 @@ Err LvWinOpen(const WinSpec *spec)
         s.height = g_conn.screen_h;
     if (s.y < 0)
         s.y += (int32_t)g_conn.screen_h;
-    rc = WinCreate(&g_conn, &s, g_event, WIN_BIT, &g_win);
+    rc = CreateWindow(&g_conn, &s, g_event, WIN_BIT, &g_win);
     if (rc != ZUZU_OK)
         return rc;
 
@@ -200,7 +201,7 @@ Err LvWinOpen(const WinSpec *spec)
     lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(pointer, PointerRead);
 
-    KeymapInit(&g_keymap);
+    InitKeymap(&g_keymap);
     lv_group_t *group = lv_group_create();
     lv_group_set_default(group);
     lv_indev_t *keypad = lv_indev_create();
@@ -208,34 +209,34 @@ Err LvWinOpen(const WinSpec *spec)
     lv_indev_set_read_cb(keypad, KeypadRead);
     lv_indev_set_group(keypad, group);
 
-    Theme theme = *ThemeAt(0);
-    WinGetTheme(&g_conn, &theme);
-    ZzThemeInit(disp, &theme);
+    Theme theme = *GetThemeAt(0);
+    GetWmTheme(&g_conn, &theme);
+    InitZzTheme(disp, &theme);
     return ZUZU_OK;
 }
 
-void LvWinOnWake(uint32_t bit, LvWinWake fn)
+void SetLvWinWakeHandler(uint32_t bit, LvWinWake fn)
 {
     if (bit >= LVWIN_FIRST_USER_BIT && bit < 32U)
         g_wake[bit] = fn;
 }
 
-void LvWinOnWindows(LvWinWake fn) { g_on_windows = fn; }
+void SetLvWinWindowsHandler(LvWinWake fn) { g_on_windows = fn; }
 
-void LvWinOnTheme(LvWinWake fn) { g_on_theme = fn; }
+void SetLvWinThemeHandler(LvWinWake fn) { g_on_theme = fn; }
 
 static void ThemeChanged(void)
 {
     Theme theme;
-    if (WinGetTheme(&g_conn, &theme) != ZUZU_OK)
+    if (GetWmTheme(&g_conn, &theme) != ZUZU_OK)
         return;
-    ZzThemeSet(&theme);
+    SetZzTheme(&theme);
     if (g_on_theme)
         g_on_theme();
     lv_obj_invalidate(lv_screen_active());
 }
 
-void LvWinRun(void)
+void RunLvWin(void)
 {
     for (;;) {
         uint32_t next = lv_timer_handler();
@@ -243,7 +244,7 @@ void LvWinRun(void)
         EventWaitResult w = WaitOnEvent(g_event, wait, 0, false);
         if (w.status != ZUZU_OK)
             continue;
-        uint32_t events = (w.bits & WIN_BIT) ? WinEvents(&g_win) : 0;
+        uint32_t events = (w.bits & WIN_BIT) ? GetWindowEvents(&g_win) : 0;
         if (g_quit || (events & WM_EVT_CLOSE))
             break;
         if (events & WM_EVT_THEME)
@@ -255,17 +256,17 @@ void LvWinRun(void)
                 g_wake[bit]();
         }
     }
-    WinClose(&g_win);
+    CloseWindow(&g_win);
 }
 
-void LvWinQuit(void)
+void QuitLvWin(void)
 {
     g_quit = true;
     Signal(g_event, WIN_BIT, false);
 }
 
-Handle LvWinEvent(void) { return g_event; }
+Handle GetLvWinEvent(void) { return g_event; }
 
-WinConn *LvWinConn(void) { return &g_conn; }
+WinConn *GetLvWinConn(void) { return &g_conn; }
 
-Win *LvWinWindow(void) { return &g_win; }
+Win *GetLvWinWindow(void) { return &g_win; }

@@ -133,7 +133,7 @@ static int BuildInfo(char info[][INFO_LINE_LEN])
     Kv(info[n++], INFO_LINE_LEN, "Timer", tmp);
 
     char up[32];
-    FormatUptime(up, sizeof(up), UptimeMs() / 1000U);
+    FormatUptime(up, sizeof(up), GetUptimeMs() / 1000U);
     Kv(info[n++], INFO_LINE_LEN, "Uptime", up);
 
     unsigned total_mb = (unsigned)(sp->mem_total_kb / 1024U);
@@ -146,7 +146,7 @@ static int BuildInfo(char info[][INFO_LINE_LEN])
     Kv(info[n++], INFO_LINE_LEN, "", tmp);
 
     GfxInfo gfx;
-    if (GfxGetInfo(&gfx) == ZUZU_OK) {
+    if (GetDisplayInfo(&gfx) == ZUZU_OK) {
         snprintf(tmp, sizeof(tmp), "%ux%u %s", (unsigned)gfx.mode.width, (unsigned)gfx.mode.height,
                  gfx.mode.format == GFX_FMT_RGB565 ? "RGB565" : "unknown");
         Kv(info[n++], INFO_LINE_LEN, "Display", tmp);

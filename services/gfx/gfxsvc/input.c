@@ -30,7 +30,7 @@ static void Deliver(uint16_t type, uint16_t code, int32_t value, uint32_t time_m
     if (g_switch_to != NO_VT || g_active == NO_VT)
         return;
     InputEvent ev = {.type = type, .code = code, .value = value, .time_ms = time_ms};
-    if (InputWrite(&g_vts[g_active]->input, &ev))
+    if (WriteInput(&g_vts[g_active]->input, &ev))
         g_input.delivered = true;
 }
 
@@ -55,7 +55,7 @@ static void Announce(void)
 void InputShowPointer(void)
 {
     PlacePointer();
-    uint32_t now = (uint32_t)UptimeMs();
+    uint32_t now = (uint32_t)GetUptimeMs();
     Deliver(INPUT_EV_ABS, INPUT_ABS_X, g_input.x, now);
     Deliver(INPUT_EV_ABS, INPUT_ABS_Y, g_input.y, now);
     Deliver(INPUT_EV_SYN, 0, 0, now);

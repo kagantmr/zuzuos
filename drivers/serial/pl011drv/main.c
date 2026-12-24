@@ -20,7 +20,7 @@ static bool UartTxPump(void)
     bool popped = false;
     while (!(uart->fr & FR_TXFF)) {
         uint8_t b = 0;
-        if (ShmRingPop(&shm->down_hdr, shm->down_data, &b, 1) == 0) {
+        if (PopShmRing(&shm->down_hdr, shm->down_data, &b, 1) == 0) {
             uart->imsc &= ~IMSC_TXIM;
             return popped;
         }
@@ -35,7 +35,7 @@ static bool UartRxPump(void)
 {
     bool pushed_any = false;
     while (!(uart->fr & FR_RXFE)) {
-        if (g_tty.shm && ShmRingFree(&g_tty.shm->up_hdr) == 0) {
+        if (g_tty.shm && GetShmRingFree(&g_tty.shm->up_hdr) == 0) {
             uart->imsc &= ~(IMSC_RXIM | IMSC_RTIM);
             return pushed_any;
         }
@@ -47,7 +47,7 @@ static bool UartRxPump(void)
         if (!g_tty.shm)
             continue;
         uint8_t b = (uint8_t)(dr & 0xFFU);
-        ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, &b, 1);
+        PushShmRing(&g_tty.shm->up_hdr, g_tty.shm->up_data, &b, 1);
         pushed_any = true;
     }
     uart->imsc |= (IMSC_RXIM | IMSC_RTIM);
@@ -64,9 +64,9 @@ static void Pump(void)
         moved |= UartTxPump();
         /* Clearing the interrupt can hide a byte that came after the pump, so look again, unless
          * the byte is only there because ttysvc's ring is full. */
-    } while (!(uart->fr & FR_RXFE) && ShmRingFree(&g_tty.shm->up_hdr) > 0);
+    } while (!(uart->fr & FR_RXFE) && GetShmRingFree(&g_tty.shm->up_hdr) > 0);
     if (moved)
-        TtyRing(&g_tty);
+        NotifyTty(&g_tty);
 }
 
 static void OnIrq(Device *dev, void *ctx)
@@ -85,7 +85,7 @@ static void OnBell(void *ctx)
 static Err Start(Loop *loop)
 {
     static const char *const kCompat[] = {"arm,pl011", "arm,pl011-axi"};
-    TRY(DeviceOpen(&g_dev, kCompat, 2));
+    TRY(OpenDevice(&g_dev, kCompat, 2));
     uart = (volatile Pl011Mmio *)g_dev.regs;
     uart->imsc = 0;
     uart->cr = 0;
@@ -95,13 +95,13 @@ static Err Start(Loop *loop)
     uart->cr = CR_UARTEN | CR_TXE | CR_RXE;
     uart->icr = ICR_ALL;
 
-    TRY(LoopInit(loop));
-    TRY(TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+    TRY(InitLoop(loop));
+    TRY(OpenTty(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
                                    .name = "uart0",
                                    .timeout = TIMEOUT_INFINITE,
                                    .loop = loop,
                                    .on_bell = OnBell}));
-    TRY(DeviceOnIrq(&g_dev, loop, OnIrq, NULL));
+    TRY(SetDeviceIrqHandler(&g_dev, loop, OnIrq, NULL));
     uart->imsc = (IMSC_RXIM | IMSC_RTIM);
     return ZUZU_OK;
 }
@@ -113,5 +113,5 @@ int main(void)
     UserspaceDebugLog("pl011drv: %s rc=%d", rc == ZUZU_OK ? "up" : "cannot start", (int)rc);
     if (rc != ZUZU_OK)
         return rc;
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

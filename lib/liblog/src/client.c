@@ -41,19 +41,19 @@ static Err Open(Conn *conn, Handle *event, PipeEnd *pipe, PipeRole role,
                 const LogStartRequest *start)
 {
     size_t ring = role == PIPE_WRITER ? WRITER_RING : READER_RING;
-    TRY(EventNew(event));
+    TRY(CreateEvent(event));
     CallSpec call = {.req = start, .req_len = sizeof(*start)};
-    Err rc = ConnOpen(conn, &(ConnSpec){.service = LOG_SERVICE,
-                                        .shm_size = PIPE_HDR_SIZE + ring,
-                                        .start = &call,
-                                        .event = event,
-                                        .event_bits = BELL_MASK});
+    Err rc = OpenConnection(conn, &(ConnSpec){.service = LOG_SERVICE,
+                                              .shm_size = PIPE_HDR_SIZE + ring,
+                                              .start = &call,
+                                              .event = event,
+                                              .event_bits = BELL_MASK});
     if (rc != ZUZU_OK) {
-        HandleDrop(event);
+        CloseHandle(event);
         return rc;
     }
     PipeShm *shm = conn->shm.ptr;
-    PipeViewInit(pipe, role, &shm->ring, &shm->ctl, (uint8_t *)shm + PIPE_HDR_SIZE, ring, *event,
+    InitPipeView(pipe, role, &shm->ring, &shm->ctl, (uint8_t *)shm + PIPE_HDR_SIZE, ring, *event,
                  BELL_MASK, conn->bell, conn->bell_bits);
     return ZUZU_OK;
 }
@@ -69,22 +69,22 @@ static void Close(Conn *conn, Handle *event, PipeEnd *pipe)
 {
     if (!conn->open)
         return;
-    PipeMarkClosed(pipe, pipe->role);
+    MarkPipeClosed(pipe, pipe->role);
     ClosePipe(pipe);
-    ConnClose(conn);
-    HandleDrop(event);
+    CloseConnection(conn);
+    CloseHandle(event);
 }
 
-Err LogWriterOpen(LogWriter *w, const char *source)
+Err OpenLogWriter(LogWriter *w, const char *source)
 {
     LogStartRequest req = {.op = SESSION_START, .kind = LOG_KIND_WRITER};
     PutSource(req.source, source);
     return Open(&w->conn, &w->event, &w->pipe, PIPE_WRITER, &req);
 }
 
-Err LogWriterPut(LogWriter *w, uint8_t level, const char *source, const char *msg, uint16_t len)
+Err PutLogRecord(LogWriter *w, uint8_t level, const char *source, const char *msg, uint16_t len)
 {
-    if (!w->conn.open || !HandleIsAlive(w->conn.port))
+    if (!w->conn.open || !IsHandleAlive(w->conn.port))
         return ERR_DEAD;
     if (len > LOG_MSG_MAX)
         len = LOG_MSG_MAX;
@@ -95,12 +95,12 @@ Err LogWriterPut(LogWriter *w, uint8_t level, const char *source, const char *ms
     PutSource(h.source, source);
     memcpy(rec, &h, sizeof(h));
     memcpy(rec + sizeof(h), msg, len);
-    return PipeTryWriteAll(&w->pipe, rec, size);
+    return TryWritePipe(&w->pipe, rec, size);
 }
 
-void LogWriterClose(LogWriter *w) { Close(&w->conn, &w->event, &w->pipe); }
+void CloseLogWriter(LogWriter *w) { Close(&w->conn, &w->event, &w->pipe); }
 
-Err LogReaderOpen(LogReader *r, const LogReaderSpec *spec)
+Err OpenLogReader(LogReader *r, const LogReaderSpec *spec)
 {
     LogStartRequest req = {.op = SESSION_START,
                            .kind = LOG_KIND_READER,
@@ -124,8 +124,8 @@ static int ReadFull(LogReader *r, void *dst, size_t n, Duration timeout)
 {
     size_t got = 0;
     while (got < n) {
-        int k = PipeRead(&r->pipe, (uint8_t *)dst + got, n - got, timeout);
-        if (k == ERR_TIMEOUT && !HandleIsAlive(r->conn.port))
+        int k = ReadPipe(&r->pipe, (uint8_t *)dst + got, n - got, timeout);
+        if (k == ERR_TIMEOUT && !IsHandleAlive(r->conn.port))
             return ERR_DEAD;
         if (k < 0)
             return k;
@@ -136,7 +136,7 @@ static int ReadFull(LogReader *r, void *dst, size_t n, Duration timeout)
     return (int)n;
 }
 
-int LogReaderNext(LogReader *r, LogEntryHdr *h, char *msg, Duration timeout)
+int ReadLogRecord(LogReader *r, LogEntryHdr *h, char *msg, Duration timeout)
 {
     if (!r->conn.open)
         return ERR_NOTCONN;
@@ -154,27 +154,27 @@ int LogReaderNext(LogReader *r, LogEntryHdr *h, char *msg, Duration timeout)
     return 1;
 }
 
-void LogReaderClose(LogReader *r) { Close(&r->conn, &r->event, &r->pipe); }
+void CloseLogReader(LogReader *r) { Close(&r->conn, &r->event, &r->pipe); }
 
-Err LogGetStats(LogStatsReply *out)
+Err GetLogStats(LogStatsReply *out)
 {
     Handle port;
-    TRY(ServiceFind(LOG_SERVICE, TIMEOUT_POLL, &port));
+    TRY(FindService(LOG_SERVICE, TIMEOUT_POLL, &port));
     ProtoRequest req = {.op = LOG_STATS};
-    Err rc = CallMsg(port, &req, sizeof(req), out, sizeof(*out));
-    HandleDrop(&port);
+    Err rc = CallService(port, &req, sizeof(req), out, sizeof(*out));
+    CloseHandle(&port);
     return rc;
 }
 
-Err LogAdminClaim(Handle *admin)
+Err ClaimLogAdmin(Handle *admin)
 {
     *admin = HANDLE_NONE;
     Handle port;
-    TRY(ServiceFind(LOG_SERVICE, TIMEOUT_POLL, &port));
+    TRY(FindService(LOG_SERVICE, TIMEOUT_POLL, &port));
     ProtoRequest req = {.op = LOG_CLAIM};
     CallSpec call = {.req = &req, .req_len = sizeof(req), .take = admin};
-    Err rc = CallWith(port, &call);
-    HandleDrop(&port);
+    Err rc = CallServiceEx(port, &call);
+    CloseHandle(&port);
     return rc;
 }
 
@@ -185,5 +185,5 @@ Err LogCrash(Handle admin, uint8_t level, const char *source, const char *msg, u
     LogCrashRequest req = {.op = LOG_CRASH, .level = level, .length = len};
     PutSource(req.source, source);
     memcpy(req.msg, msg, len);
-    return CallMsg(admin, &req, (uint32_t)offsetof(LogCrashRequest, msg) + len, NULL, 0);
+    return CallService(admin, &req, (uint32_t)offsetof(LogCrashRequest, msg) + len, NULL, 0);
 }

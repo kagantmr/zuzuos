@@ -10,30 +10,30 @@ Err ConnectToNetd(Loop *loop, LoopFn on_bell)
     NicDrvSpec spec = {
         .type = NIC_TYPE_ETH, .link_down = !g_genet.link_up, .loop = loop, .on_bell = on_bell};
     memcpy(spec.mac, g_genet.mac, sizeof(spec.mac));
-    TRY(NicDrvOpen(&g_netd, &spec));
+    TRY(OpenNicDriver(&g_netd, &spec));
     LOG_INFO(LOG_TAG, "registered with netd as %s", g_netd.name);
     return ZUZU_OK;
 }
 
-static void PushFrame(const uint8_t *frame, uint32_t len) { NicDrvPush(&g_netd, frame, len); }
+static void PushFrame(const uint8_t *frame, uint32_t len) { PushNicFrame(&g_netd, frame, len); }
 
 bool NetdRx(void)
 {
     bool more = GenetRxPoll(PushFrame);
-    NicDrvFlush(&g_netd);
+    FlushNicFrames(&g_netd);
     return more;
 }
 
 Err NetdTx(void)
 {
     NicFrame *f;
-    while ((f = PacketRingPeek(&g_netd.shm->tx)) != NULL) {
+    while ((f = PeekPacket(&g_netd.shm->tx)) != NULL) {
         Err rc = GenetTx(f->data, f->len);
         if (rc == ERR_BUSY)
             return ERR_BUSY;
         if (rc != ZUZU_OK)
             g_netd.shm->stats.stat[NIC_STAT_TX_DROPS]++;
-        PacketRingConsume(&g_netd.shm->tx);
+        ConsumePacket(&g_netd.shm->tx);
     }
     return ZUZU_OK;
 }
@@ -56,7 +56,7 @@ void NetdSyncStats(void)
     nic_stats[NIC_STAT_MAC_RX_OVERSIZE] = MibRead(MIB_RX_OVERSIZE);
 }
 
-void NetdReportLink(void) { NicDrvSetLink(&g_netd, g_genet.link_up); }
+void NetdReportLink(void) { SetNicLink(&g_netd, g_genet.link_up); }
 
 /** @brief Write one MAC into MDF slot @p slot and return its enable bit. */
 static uint32_t MdfSet(uint32_t slot, const uint8_t *mac)
@@ -91,6 +91,6 @@ void NetdInitFilter(void) { SetFilter(&(NicFilter){0}); }
 void NetdApplyFilter(void)
 {
     NicFilter filter;
-    if (NicDrvFilter(&g_netd, &filter))
+    if (GetNicFilter(&g_netd, &filter))
         SetFilter(&filter);
 }

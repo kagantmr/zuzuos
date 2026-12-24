@@ -22,42 +22,42 @@ extern "C" {
  * @retval ERR_OVERFLOW @p r or @p src is NULL, or @p len is too large.
  * @retval ERR_BUFFULL  The ring is full.
  */
-Err PacketRingPush(NicRing *r, const void *src, uint32_t len);
+Err PushPacket(NicRing *r, const void *src, uint32_t len);
 
 /**
  * @brief Producer: returns the next free slot to fill in place, without copying.
  *
- * Fill in its data and len, then call PacketRingCommit().
+ * Fill in its data and len, then call CommitPacket().
  *
  * @param[in] r Ring.
  * @return The slot, or NULL if the ring is full or @p r is NULL.
  */
-NicFrame *PacketRingReserve(NicRing *r);
+NicFrame *ReservePacket(NicRing *r);
 
 /**
- * @brief Producer: publishes the slot from PacketRingReserve().
+ * @brief Producer: publishes the slot from ReservePacket().
  *
  * @param[in,out] r Ring.
  */
-void PacketRingCommit(NicRing *r);
+void CommitPacket(NicRing *r);
 
 /**
  * @brief Consumer: returns the oldest frame to read in place, without copying.
  *
- * Call PacketRingConsume() when done with it.
+ * Call ConsumePacket() when done with it.
  *
  * @param[in] r Ring.
  * @return The slot, or NULL if the ring is empty or @p r is NULL. Its length is the producer's
  *         word: check it against NIC_FRAME_SIZE.
  */
-NicFrame *PacketRingPeek(NicRing *r);
+NicFrame *PeekPacket(NicRing *r);
 
 /**
- * @brief Consumer: releases the slot from PacketRingPeek() back to the producer.
+ * @brief Consumer: releases the slot from PeekPacket() back to the producer.
  *
  * @param[in,out] r Ring.
  */
-void PacketRingConsume(NicRing *r);
+void ConsumePacket(NicRing *r);
 
 #ifdef __cplusplus
 }

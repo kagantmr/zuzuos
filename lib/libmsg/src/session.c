@@ -30,9 +30,9 @@ static void Reap(void *ctx)
         server->open--;
         if (s->started && server->spec.sessions->on_close)
             server->spec.sessions->on_close(s);
-        ShmFree(&s->shm);
-        HandleDrop(&s->live);
-        HandleDrop(&s->bell);
+        FreeSharedMemory(&s->shm);
+        CloseHandle(&s->live);
+        CloseHandle(&s->bell);
         free(s);
     }
 }
@@ -61,14 +61,14 @@ static void OnDeath(void *ctx)
 {
     Server *server = ctx;
     for (Session *s = server->sessions; s; s = s->next)
-        if (!HandleIsAlive(s->live))
-            SessionEnd(s);
+        if (!IsHandleAlive(s->live))
+            EndSession(s);
 }
 
 Err SessionsInit(Server *server)
 {
-    TRY(LoopAddBell(server->loop, OnBell, server, &server->bell_bit));
-    return LoopReserve(server->loop, OnDeath, server, &server->death_bit);
+    TRY(AddLoopBell(server->loop, OnBell, server, &server->bell_bit));
+    return ReserveLoopBit(server->loop, OnDeath, server, &server->death_bit);
 }
 
 Session *SessionFind(Server *server, Marker id)
@@ -79,15 +79,15 @@ Session *SessionFind(Server *server, Marker id)
     return NULL;
 }
 
-void SessionEnd(Session *s)
+void EndSession(Session *s)
 {
     if (s->ended)
         return;
     s->ended = true;
-    LoopTimerSet(s->server->loop, &s->server->reaper, 0, Reap, s->server);
+    SetLoopTimer(s->server->loop, &s->server->reaper, 0, Reap, s->server);
 }
 
-Err SessionRing(Session *s)
+Err NotifySession(Session *s)
 {
     return s->bell >= 0 ? Signal(s->bell, s->bell_bits, false) : ZUZU_OK;
 }
@@ -133,14 +133,14 @@ static Err Open(Request *r)
     s->state = (uint8_t *)s + STATE_OFFSET;
     s->id = NextId(server);
     s->bell = HANDLE_NONE;
-    RequestTakeHandle(r, &s->live);
+    TakeRequestHandle(r, &s->live);
 
     Handle own = HANDLE_NONE;
     Err rc = Bind(EVENT_PORT, server->loop->event, s->live, server->death_bit);
     if (rc == ZUZU_OK)
-        rc = HandleDup(server->port, (HandlePerms)(PERM_SEND | PERM_TXFR), s->id, &own);
+        rc = DuplicateHandle(server->port, (HandlePerms)(PERM_SEND | PERM_TXFR), s->id, &own);
     if (rc != ZUZU_OK) {
-        HandleDrop(&s->live);
+        CloseHandle(&s->live);
         free(s);
         return rc;
     }
@@ -152,7 +152,7 @@ static Err Open(Request *r)
                             .shm_max = (uint32_t)class->shm_max};
     rc = ReplyMove(r, &rep, sizeof(rep), &own);
     if (rc != ZUZU_OK)
-        SessionEnd(s);
+        EndSession(s);
     return rc;
 }
 
@@ -168,11 +168,11 @@ static Err SwapBells(Request *r, Session *s, const SessionBellRequest *req)
 {
     if (r->len < sizeof(*req) || r->grant < 0 || req->bits == 0 || (req->bits & EVENT_WAIT_ALL))
         return ERR_BADARG;
-    HandleDrop(&s->bell);
-    RequestTakeHandle(r, &s->bell);
+    CloseHandle(&s->bell);
+    TakeRequestHandle(r, &s->bell);
     s->bell_bits = req->bits;
     SessionBellReply rep = {.bits = 1u << s->server->bell_bit};
-    return ReplyHandle(r, &rep, sizeof(rep), s->server->loop->event, PERM_SEND);
+    return ReplyWithHandle(r, &rep, sizeof(rep), s->server->loop->event, PERM_SEND);
 }
 
 /**
@@ -190,10 +190,10 @@ static Err TakeShm(Request *r, Session *s)
     if (r->grant < 0)
         return ERR_BADARG;
     size_t size = 0;
-    TRY(HandleQuerySize(r->grant, &size));
+    TRY(QueryHandleSize(r->grant, &size));
     if (size < class->shm_min || size > class->shm_max)
         return ERR_BADARG;
-    TRY(ShmMap(&s->shm, r->grant, PROT_READ | PROT_WRITE));
+    TRY(MapSharedMemory(&s->shm, r->grant, PROT_READ | PROT_WRITE));
     r->grant = HANDLE_NONE;
     return ZUZU_OK;
 }
@@ -218,7 +218,7 @@ static Err Start(Request *r, Session *s, const void *msg)
     if (rc == ZUZU_OK)
         s->started = true;
     else
-        SessionEnd(s);
+        EndSession(s);
     return rc;
 }
 
@@ -236,7 +236,7 @@ Err SessionServe(Request *r, Session *s, const void *msg)
     case SESSION_START:
         return Start(r, s, msg);
     case SESSION_CLOSE:
-        SessionEnd(s);
+        EndSession(s);
         return ZUZU_OK;
     default:
         return ERR_NOSYS;

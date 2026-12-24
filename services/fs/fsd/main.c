@@ -91,7 +91,7 @@ static Err OnOpen(Request *r, const void *msg)
     f->used = true;
     c->files[fd] = f;
     FsdOpenReply rep = {.fd = fd};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 /**
@@ -101,7 +101,7 @@ static Err OnOpen(Request *r, const void *msg)
  * @param[in] fd An open descriptor.
  * @return The backend's result; the descriptor is free either way.
  */
-static Err CloseFile(Client *c, uint32_t fd)
+static Err CloseOpenFile(Client *c, uint32_t fd)
 {
     Err rc = kFs->close(g_ctx, c->files[fd]->backend);
     c->files[fd]->used = false;
@@ -114,7 +114,7 @@ static Err OnCloseFile(Request *r, const void *msg)
     const FsdRequest *req = msg;
     if (!FileOf(r, req->fd))
         return ERR_NOENT;
-    return CloseFile(r->session->state, req->fd);
+    return CloseOpenFile(r->session->state, req->fd);
 }
 
 static Err OnRead(Request *r, const void *msg)
@@ -127,7 +127,7 @@ static Err OnRead(Request *r, const void *msg)
     uint32_t len = req->len < shm->size ? req->len : (uint32_t)shm->size;
     FsdCountReply rep = {0};
     TRY(kFs->read(g_ctx, file, shm->ptr, len, &rep.count));
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnWrite(Request *r, const void *msg)
@@ -140,7 +140,7 @@ static Err OnWrite(Request *r, const void *msg)
     uint32_t len = req->len < shm->size ? req->len : (uint32_t)shm->size;
     FsdCountReply rep = {0};
     TRY(kFs->write(g_ctx, file, shm->ptr, len, &rep.count));
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnReadObj(Request *r, const void *msg)
@@ -150,11 +150,11 @@ static Err OnReadObj(Request *r, const void *msg)
     if (!file)
         return ERR_NOENT;
     Handle mem;
-    TRY(RequestTakeHandle(r, &mem));
+    TRY(TakeRequestHandle(r, &mem));
     Shm obj;
-    Err rc = ShmMap(&obj, mem, PROT_READ | PROT_WRITE);
+    Err rc = MapSharedMemory(&obj, mem, PROT_READ | PROT_WRITE);
     if (rc != ZUZU_OK) {
-        HandleDrop(&mem);
+        CloseHandle(&mem);
         return rc;
     }
     FsdCountReply rep = {0};
@@ -163,9 +163,9 @@ static Err OnReadObj(Request *r, const void *msg)
         rc = ERR_BADARG;
     else
         rc = kFs->read(g_ctx, file, (uint8_t *)obj.ptr + req->offset, req->len, &rep.count);
-    ShmFree(&obj);
+    FreeSharedMemory(&obj);
     TRY(rc);
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnSeek(Request *r, const void *msg)
@@ -176,7 +176,7 @@ static Err OnSeek(Request *r, const void *msg)
         return ERR_NOENT;
     FsdSeekReply rep = {0};
     TRY(kFs->seek(g_ctx, file, req->offset, req->whence, &rep.offset));
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnStat(Request *r, const void *msg)
@@ -187,7 +187,7 @@ static Err OnStat(Request *r, const void *msg)
     TRY(TakePath(r, &off, req->len, path));
     FsdStatReply rep = {0};
     TRY(kFs->stat(g_ctx, path, &rep.stat));
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnFstat(Request *r, const void *msg)
@@ -203,7 +203,7 @@ static Err OnFstat(Request *r, const void *msg)
     TRY(kFs->seek(g_ctx, file, 0, FSD_SEEK_END, &end));
     TRY(kFs->seek(g_ctx, file, cur, FSD_SEEK_SET, &back));
     FsdStatReply rep = {.stat = {.size = (uint32_t)end, .type = FSD_TYPE_FILE}};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnReadDir(Request *r, const void *msg)
@@ -218,7 +218,7 @@ static Err OnReadDir(Request *r, const void *msg)
     FsdCountReply rep = {0};
     TRY(kFs->readdir(g_ctx, path, (uint32_t)req->offset, shm->ptr,
                      (uint32_t)(shm->size / sizeof(FsdDirEntry)), &rep.count));
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnUnlink(Request *r, const void *msg)
@@ -252,7 +252,7 @@ static void OnGone(Session *s)
     Client *c = s->state;
     for (uint32_t fd = 0; fd < MAX_CLIENT_FILES; fd++)
         if (c->files[fd])
-            (void)CloseFile(c, fd);
+            (void)CloseOpenFile(c, fd);
 }
 
 #define FS_OP(op, flags, fn) {op, sizeof(FsdRequest), OP_SESSION | (flags), fn}
@@ -287,9 +287,9 @@ int main(void)
         UserspaceDebugLog("fsd: mount failed: %d", (int)rc);
         return 1;
     }
-    rc = LoopInit(&loop);
+    rc = InitLoop(&loop);
     if (rc == ZUZU_OK)
-        rc = ServerStart(&server, &loop,
+        rc = StartServer(&server, &loop,
                          &(ServerSpec){.name = FSD_SERVICE,
                                        .ops = kOps,
                                        .op_count = OP_COUNT(kOps),
@@ -299,5 +299,5 @@ int main(void)
         return 1;
     }
     UserspaceDebugLog("fsd: ready");
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

@@ -76,7 +76,7 @@ static const Op g_ops[] = {
 /** @brief Milliseconds until a timer or a poller needs to run. */
 static uint32_t SleepMs(void)
 {
-    if (PacketRingPeek(netif_lo.drv.rx_ring))
+    if (PeekPacket(netif_lo.drv.rx_ring))
         return TIMEOUT_POLL;
     uint32_t next = TimerNextDeadline(LEGACY_POLL_CAP);
     if (next == TIMER_NO_DEADLINE)
@@ -89,8 +89,8 @@ static uint32_t SleepMs(void)
 static void DrainRx(NetInterface *nif)
 {
     NicFrame *frame;
-    for (int budget = NIC_RING_DEPTH;
-         budget > 0 && (frame = PacketRingPeek(nif->drv.rx_ring)) != NULL; budget--) {
+    for (int budget = NIC_RING_DEPTH; budget > 0 && (frame = PeekPacket(nif->drv.rx_ring)) != NULL;
+         budget--) {
         uint32_t len = frame->len;
         if (nif == &netif_lo) {
             nif->drv.stats->stat[NIC_STAT_TX_PACKETS]++;
@@ -98,7 +98,7 @@ static void DrainRx(NetInterface *nif)
         }
         if (len <= NIC_FRAME_SIZE)
             EthRx(nif, frame->data, (uint16_t)len);
-        PacketRingConsume(nif->drv.rx_ring);
+        ConsumePacket(nif->drv.rx_ring);
     }
 }
 
@@ -137,10 +137,10 @@ int main(int argc, char **argv)
 
     static Loop loop;
     static Server server;
-    TRY(LoopInit(&loop));
+    TRY(InitLoop(&loop));
     retval = AttachStart(&loop, g_service);
     if (retval == ZUZU_OK)
-        retval = ServerStart(&server, &loop,
+        retval = StartServer(&server, &loop,
                              &(ServerSpec){.name = g_service,
                                            .ops = g_ops,
                                            .op_count = OP_COUNT(g_ops),
@@ -153,7 +153,7 @@ int main(int argc, char **argv)
     LOG_INFO(LOG_TAG, "online");
 
     while (1) {
-        retval = LoopStep(&loop, SleepMs());
+        retval = StepLoop(&loop, SleepMs());
         if (retval != ZUZU_OK && retval != ERR_TIMEOUT)
             return retval;
         CheckLink();

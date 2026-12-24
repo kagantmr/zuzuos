@@ -30,10 +30,10 @@ static Handle g_event;
 static Sock *g_socks;
 /** @brief Slots in g_socks. */
 static int g_count;
-/** @brief Memory for the next accepted connection, kept across SockAccept() retries. */
+/** @brief Memory for the next accepted connection, kept across AcceptSocket() retries. */
 static Shm g_spare;
 
-void SockSetService(const char *service) { g_service = service; }
+void SetSocketService(const char *service) { g_service = service; }
 
 /**
  * @brief Opens the session with netd, if it is not open yet.
@@ -44,11 +44,11 @@ static Err Connect(void)
 {
     if (g_netd.open)
         return ZUZU_OK;
-    TRY(EventNew(&g_event));
-    Err rc =
-        ConnOpen(&g_netd, &(ConnSpec){.service = g_service, .event = &g_event, .event_bits = 1});
+    TRY(CreateEvent(&g_event));
+    Err rc = OpenConnection(&g_netd,
+                            &(ConnSpec){.service = g_service, .event = &g_event, .event_bits = 1});
     if (rc != ZUZU_OK)
-        HandleDrop(&g_event);
+        CloseHandle(&g_event);
     return rc;
 }
 
@@ -120,7 +120,7 @@ static Err CallWithMem(const void *req, uint32_t len, const Shm *mem, uint32_t *
                      .rep_size = sizeof(rep),
                      .give = &mem->mem,
                      .give_perms = PERM_MAP | PERM_WRITE};
-    TRY(CallWith(g_netd.port, &call));
+    TRY(CallServiceEx(g_netd.port, &call));
     *id = rep.sock;
     return ZUZU_OK;
 }
@@ -147,19 +147,19 @@ static Err ClosedErr(const Sock *s, Err otherwise)
     return err != ZUZU_OK ? err : otherwise;
 }
 
-Err SockOpen(SockType kind, int *sock)
+Err OpenSocket(SockType kind, int *sock)
 {
     *sock = -1;
     int slot = -1;
     TRY(Connect());
     TRY(FreeSlot(&slot));
     Shm mem;
-    TRY(ShmCreate(&mem, SOCK_MEM_BYTES));
+    TRY(CreateSharedMemory(&mem, SOCK_MEM_BYTES));
     SockOpenRequest req = {.op = SOCK_OPEN, .kind = kind};
     uint32_t id = 0;
     Err rc = CallWithMem(&req, sizeof(req), &mem, &id);
     if (rc != ZUZU_OK) {
-        ShmFree(&mem);
+        FreeSharedMemory(&mem);
         return rc;
     }
     Install(slot, &mem, id);
@@ -167,25 +167,25 @@ Err SockOpen(SockType kind, int *sock)
     return ZUZU_OK;
 }
 
-Err SockBind(int sock, uint16_t port)
+Err BindSocket(int sock, uint16_t port)
 {
     const Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
     SockBindRequest req = {.op = SOCK_BIND, .sock = s->id, .port = port};
-    return CallMsg(g_netd.port, &req, sizeof(req), NULL, 0);
+    return CallService(g_netd.port, &req, sizeof(req), NULL, 0);
 }
 
-Err SockSetOpt(int sock, uint32_t opt, uint32_t value)
+Err SetSocketOption(int sock, uint32_t opt, uint32_t value)
 {
     const Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
     SockOptRequest req = {.op = SOCK_SETOPT, .sock = s->id, .opt = opt, .value = value};
-    return CallMsg(g_netd.port, &req, sizeof(req), NULL, 0);
+    return CallService(g_netd.port, &req, sizeof(req), NULL, 0);
 }
 
-Err SockSendTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len)
+Err SendSocketTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len)
 {
     Sock *s = Find(sock);
     if (!s)
@@ -195,51 +195,51 @@ Err SockSendTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t l
     if (s->shm->state == SOCK_STATE_CLOSED)
         return ERR_NOTCONN;
     uint32_t rec = (sizeof(SockDgramHdr) + len + 3u) & ~3u;
-    uint32_t used = s->tx_head - ShmRingLoadTail(&s->shm->tx);
+    uint32_t used = s->tx_head - LoadShmRingTail(&s->shm->tx);
     if (used > SOCK_RING_SIZE || rec > SOCK_RING_SIZE - used)
         return ERR_BUFFULL;
 
-    uint8_t *ring = SockTxData(s->shm);
+    uint8_t *ring = GetSocketTxData(s->shm);
     SockDgramHdr h = {.peer_ip = ip, .peer_port = port, .len = len};
-    ShmRingWriteAt(ring, SOCK_RING_SIZE, s->tx_head, &h, sizeof(h));
-    ShmRingWriteAt(ring, SOCK_RING_SIZE, s->tx_head + sizeof(h), buf, len);
+    WriteShmRingAt(ring, SOCK_RING_SIZE, s->tx_head, &h, sizeof(h));
+    WriteShmRingAt(ring, SOCK_RING_SIZE, s->tx_head + sizeof(h), buf, len);
     s->tx_head += rec;
-    ShmRingPublishHead(&s->shm->tx, s->tx_head);
-    ConnRing(&g_netd);
+    PublishShmRingHead(&s->shm->tx, s->tx_head);
+    NotifyConnection(&g_netd);
     return ZUZU_OK;
 }
 
-Err SockRecvFrom(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
-                 Duration timeout)
+Err RecvSocketFrom(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
+                   Duration timeout)
 {
     *len = 0;
     Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
-    const uint8_t *ring = SockRxData(s->shm);
+    const uint8_t *ring = GetSocketRxData(s->shm);
     for (;;) {
-        uint32_t head = ShmRingLoadHead(&s->shm->rx);
+        uint32_t head = LoadShmRingHead(&s->shm->rx);
         uint32_t avail = head - s->rx_tail;
         if (avail >= sizeof(SockDgramHdr)) {
             SockDgramHdr h = {0};
             uint32_t rec = UINT32_MAX;
             if (avail <= SOCK_RING_SIZE) {
-                ShmRingReadAt(ring, SOCK_RING_SIZE, s->rx_tail, &h, sizeof(h));
+                ReadShmRingAt(ring, SOCK_RING_SIZE, s->rx_tail, &h, sizeof(h));
                 rec = (sizeof(h) + h.len + 3u) & ~3u;
             }
             if (h.len > SOCK_DGRAM_LIMIT || rec > avail) {
                 s->rx_tail = head;
-                ShmRingPublishTail(&s->shm->rx, head);
+                PublishShmRingTail(&s->shm->rx, head);
                 return ERR_MALFORMED;
             }
             *len = h.len < cap ? h.len : cap;
-            ShmRingReadAt(ring, SOCK_RING_SIZE, s->rx_tail + sizeof(h), buf, *len);
+            ReadShmRingAt(ring, SOCK_RING_SIZE, s->rx_tail + sizeof(h), buf, *len);
             if (ip)
                 *ip = h.peer_ip;
             if (port)
                 *port = h.peer_port;
             s->rx_tail += rec;
-            ShmRingPublishTail(&s->shm->rx, s->rx_tail);
+            PublishShmRingTail(&s->shm->rx, s->rx_tail);
             return ZUZU_OK;
         }
         if (s->shm->state == SOCK_STATE_CLOSED)
@@ -250,25 +250,25 @@ Err SockRecvFrom(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip,
     }
 }
 
-Err SockClose(int sock)
+Err CloseSocket(int sock)
 {
     Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
     SockRequest req = {.op = SOCK_CLOSE, .sock = s->id};
-    Err rc = CallMsg(g_netd.port, &req, sizeof(req), NULL, 0);
-    ShmFree(&s->mem);
+    Err rc = CallService(g_netd.port, &req, sizeof(req), NULL, 0);
+    FreeSharedMemory(&s->mem);
     *s = (Sock){0};
     return rc;
 }
 
-Err SockConnect(int sock, uint32_t ip, uint16_t port, Duration timeout)
+Err ConnectSocket(int sock, uint32_t ip, uint16_t port, Duration timeout)
 {
     const Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
     SockConnectRequest req = {.op = SOCK_CONNECT, .sock = s->id, .ip = ip, .port = port};
-    TRY(CallMsg(g_netd.port, &req, sizeof(req), NULL, 0));
+    TRY(CallService(g_netd.port, &req, sizeof(req), NULL, 0));
     for (;;) {
         uint32_t state = s->shm->state;
         if (state == SOCK_STATE_ESTABLISHED)
@@ -281,17 +281,17 @@ Err SockConnect(int sock, uint32_t ip, uint16_t port, Duration timeout)
     }
 }
 
-Err SockListen(int sock, uint16_t port, int backlog)
+Err ListenSocket(int sock, uint16_t port, int backlog)
 {
     const Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
     SockListenRequest req = {
         .op = SOCK_LISTEN, .sock = s->id, .port = port, .backlog = (uint32_t)backlog};
-    return CallMsg(g_netd.port, &req, sizeof(req), NULL, 0);
+    return CallService(g_netd.port, &req, sizeof(req), NULL, 0);
 }
 
-Err SockAccept(int sock, int *conn, Duration timeout)
+Err AcceptSocket(int sock, int *conn, Duration timeout)
 {
     *conn = -1;
     const Sock *listener = Find(sock);
@@ -302,7 +302,7 @@ Err SockAccept(int sock, int *conn, Duration timeout)
     int slot = -1;
     TRY(FreeSlot(&slot));
     if (!g_spare.ptr)
-        TRY(ShmCreate(&g_spare, SOCK_MEM_BYTES));
+        TRY(CreateSharedMemory(&g_spare, SOCK_MEM_BYTES));
     for (;;) {
         uint32_t id = 0;
         Err rc = CallWithMem(&req, sizeof(req), &g_spare, &id);
@@ -319,54 +319,54 @@ Err SockAccept(int sock, int *conn, Duration timeout)
     }
 }
 
-Err SockWait(Duration timeout) { return g_netd.open ? Wait(timeout) : ERR_NOTCONN; }
+Err WaitSocket(Duration timeout) { return g_netd.open ? Wait(timeout) : ERR_NOTCONN; }
 
-Err SockSend(int sock, const void *buf, uint32_t len)
+Err SendSocket(int sock, const void *buf, uint32_t len)
 {
     Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
-    uint8_t *ring = SockTxData(s->shm);
+    uint8_t *ring = GetSocketTxData(s->shm);
     const uint8_t *p = buf;
     while (len) {
         if (s->shm->state == SOCK_STATE_CLOSED)
             return ClosedErr(s, ERR_NOTCONN);
-        uint32_t used = s->tx_head - ShmRingLoadTail(&s->shm->tx);
+        uint32_t used = s->tx_head - LoadShmRingTail(&s->shm->tx);
         uint32_t room = used < SOCK_RING_SIZE ? SOCK_RING_SIZE - used : 0;
         if (room == 0) {
             TRY(Wait(TIMEOUT_INFINITE));
             continue;
         }
         uint32_t n = len < room ? len : room;
-        ShmRingWriteAt(ring, SOCK_RING_SIZE, s->tx_head, p, n);
+        WriteShmRingAt(ring, SOCK_RING_SIZE, s->tx_head, p, n);
         s->tx_head += n;
         p += n;
         len -= n;
-        ShmRingPublishHead(&s->shm->tx, s->tx_head);
-        ConnRing(&g_netd);
+        PublishShmRingHead(&s->shm->tx, s->tx_head);
+        NotifyConnection(&g_netd);
     }
     return ZUZU_OK;
 }
 
-Err SockRecv(int sock, void *buf, uint32_t cap, uint32_t *len, Duration timeout)
+Err RecvSocket(int sock, void *buf, uint32_t cap, uint32_t *len, Duration timeout)
 {
     *len = 0;
     Sock *s = Find(sock);
     if (!s)
         return ERR_BADARG;
-    const uint8_t *ring = SockRxData(s->shm);
+    const uint8_t *ring = GetSocketRxData(s->shm);
     for (;;) {
         bool eof = s->shm->flags & SOCK_F_EOF;
         bool closed = s->shm->state == SOCK_STATE_CLOSED;
-        uint32_t avail = ShmRingLoadHead(&s->shm->rx) - s->rx_tail;
+        uint32_t avail = LoadShmRingHead(&s->shm->rx) - s->rx_tail;
         if (avail > SOCK_RING_SIZE)
             avail = SOCK_RING_SIZE;
         if (avail) {
             *len = avail < cap ? avail : cap;
-            ShmRingReadAt(ring, SOCK_RING_SIZE, s->rx_tail, buf, *len);
+            ReadShmRingAt(ring, SOCK_RING_SIZE, s->rx_tail, buf, *len);
             s->rx_tail += *len;
-            ShmRingPublishTail(&s->shm->rx, s->rx_tail);
-            ConnRing(&g_netd);
+            PublishShmRingTail(&s->shm->rx, s->rx_tail);
+            NotifyConnection(&g_netd);
             return ZUZU_OK;
         }
         if (eof)

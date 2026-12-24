@@ -17,8 +17,9 @@ static void Send(int i, uint16_t type, uint16_t code, int32_t value)
     Window *w = &g_win[i];
     if (!w->used)
         return;
-    InputEvent ev = {.type = type, .code = code, .value = value, .time_ms = (uint32_t)UptimeMs()};
-    if (InputWrite(&w->input, &ev))
+    InputEvent ev = {
+        .type = type, .code = code, .value = value, .time_ms = (uint32_t)GetUptimeMs()};
+    if (WriteInput(&w->input, &ev))
         g_pending |= 1U << i;
 }
 

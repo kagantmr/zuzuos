@@ -24,7 +24,7 @@ static bool RecvExact(int sock, void *buf, uint32_t len)
     uint32_t got = 0;
     while (got < len) {
         uint32_t n;
-        if (SockRecv(sock, p + got, len - got, &n, TIMEOUT_INFINITE) != ZUZU_OK || n == 0)
+        if (RecvSocket(sock, p + got, len - got, &n, TIMEOUT_INFINITE) != ZUZU_OK || n == 0)
             return false;
         got += n;
     }
@@ -41,11 +41,11 @@ static void ServeTcpRx(int client)
     uint64_t got = 0;
     while (got < n) {
         uint32_t len;
-        if (SockRecv(client, buf, sizeof(buf), &len, TIMEOUT_INFINITE) != ZUZU_OK || len == 0)
+        if (RecvSocket(client, buf, sizeof(buf), &len, TIMEOUT_INFINITE) != ZUZU_OK || len == 0)
             break;
         got += len;
     }
-    SockSend(client, &got, sizeof(got));
+    SendSocket(client, &got, sizeof(got));
 }
 
 /** @brief Read a u64 N and send N bytes back. */
@@ -58,7 +58,7 @@ static void ServeTcpTx(int client)
     uint64_t sent = 0;
     while (sent < n) {
         uint32_t len = n - sent < sizeof(buf) ? (uint32_t)(n - sent) : (uint32_t)sizeof(buf);
-        if (SockSend(client, buf, len) != ZUZU_OK)
+        if (SendSocket(client, buf, len) != ZUZU_OK)
             return;
         sent += len;
     }
@@ -67,7 +67,7 @@ static void ServeTcpTx(int client)
 /** @brief Send one datagram back to its sender. */
 static void ServeUdpEcho(int sock, const uint8_t *buf, uint32_t len, uint32_t ip, uint16_t port)
 {
-    SockSendTo(sock, ip, port, buf, (uint16_t)len);
+    SendSocketTo(sock, ip, port, buf, (uint16_t)len);
 }
 
 /** @brief Count one udp-rx datagram, answer and reset on "done"; true on "quit". */
@@ -78,7 +78,7 @@ static bool ServeUdpRx(int sock, UdpRxState *st, const uint8_t *buf, uint32_t le
         return true;
     if (len == 4 && memcmp(buf, "done", 4) == 0) {
         uint32_t reply[2] = {st->received, st->highest};
-        SockSendTo(sock, ip, port, reply, sizeof(reply));
+        SendSocketTo(sock, ip, port, reply, sizeof(reply));
         st->received = 0;
         st->highest = 0;
         return false;
@@ -97,12 +97,12 @@ static bool ServeUdpRx(int sock, UdpRxState *st, const uint8_t *buf, uint32_t le
 static int OpenListener(uint16_t port)
 {
     int s;
-    Err rc = SockOpen(SOCK_KIND_TCP, &s);
+    Err rc = OpenSocket(SOCK_KIND_TCP, &s);
     if (rc != ZUZU_OK)
         return rc;
-    rc = SockListen(s, port, 1);
+    rc = ListenSocket(s, port, 1);
     if (rc != ZUZU_OK) {
-        SockClose(s);
+        CloseSocket(s);
         return rc;
     }
     return s;
@@ -112,12 +112,12 @@ static int OpenListener(uint16_t port)
 static int OpenUdp(uint16_t port)
 {
     int s;
-    Err rc = SockOpen(SOCK_KIND_UDP, &s);
+    Err rc = OpenSocket(SOCK_KIND_UDP, &s);
     if (rc != ZUZU_OK)
         return rc;
-    rc = SockBind(s, port);
+    rc = BindSocket(s, port);
     if (rc != ZUZU_OK) {
-        SockClose(s);
+        CloseSocket(s);
         return rc;
     }
     return s;
@@ -127,10 +127,10 @@ static int OpenUdp(uint16_t port)
 static bool AcceptAndServe(int listener, void (*serve)(int))
 {
     int c;
-    if (SockAccept(listener, &c, TIMEOUT_POLL) != ZUZU_OK)
+    if (AcceptSocket(listener, &c, TIMEOUT_POLL) != ZUZU_OK)
         return false;
     serve(c);
-    SockClose(c);
+    CloseSocket(c);
     return true;
 }
 
@@ -157,17 +157,18 @@ int main(void)
         uint32_t ip;
         uint16_t port;
         uint32_t n;
-        while (SockRecvFrom(udp_echo, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
+        while (RecvSocketFrom(udp_echo, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) ==
+               ZUZU_OK) {
             ServeUdpEcho(udp_echo, buf, n, ip, port);
             busy = true;
         }
-        while (SockRecvFrom(udp_rx, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
+        while (RecvSocketFrom(udp_rx, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
             if (ServeUdpRx(udp_rx, &st, buf, n, ip, port))
                 return 0;
             busy = true;
         }
 
         if (!busy)
-            SockWait(TIMEOUT_INFINITE);
+            WaitSocket(TIMEOUT_INFINITE);
     }
 }

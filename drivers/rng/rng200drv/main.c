@@ -95,7 +95,7 @@ static Err ReadWord(uint32_t *out)
 /**
  * @brief Read random words and add them to rndsvc's pool.
  * @param[in] words How many, at most FIRST_WORDS.
- * @return ZUZU_OK, or an error from ReadWord() or RndAdd().
+ * @return ZUZU_OK, or an error from ReadWord() or AddEntropy().
  */
 static Err Push(uint32_t words)
 {
@@ -105,7 +105,7 @@ static Err Push(uint32_t words)
         if (rc != ZUZU_OK)
             return rc;
     }
-    return RndAdd(g_rnd, RND_SRC_HW, words * CREDIT_PER_WORD, buf, words * sizeof(buf[0]));
+    return AddEntropy(g_rnd, RND_SRC_HW, words * CREDIT_PER_WORD, buf, words * sizeof(buf[0]));
 }
 
 /**
@@ -121,19 +121,19 @@ static void Refresh(void *ctx)
         LOG_WARN(LOG_TAG, "no entropy sent: %s", StrToError(rc));
     else
         words = REFRESH_WORDS;
-    LoopTimerSet(&g_loop, &g_refresh, REFRESH_MS, Refresh, NULL);
+    SetLoopTimer(&g_loop, &g_refresh, REFRESH_MS, Refresh, NULL);
 }
 
 int main(void)
 {
-    Err rc = DeviceOpen(&g_dev, kCompat, 1);
+    Err rc = OpenDevice(&g_dev, kCompat, 1);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot open the generator: %s", StrToError(rc));
         return rc;
     }
     RngEnable();
-    TRY(ServiceFind(RND_SERVICE, TIMEOUT_INFINITE, &g_rnd));
-    TRY(LoopInit(&g_loop));
+    TRY(FindService(RND_SERVICE, TIMEOUT_INFINITE, &g_rnd));
+    TRY(InitLoop(&g_loop));
     Refresh(NULL);
-    return LoopRun(&g_loop);
+    return RunLoop(&g_loop);
 }

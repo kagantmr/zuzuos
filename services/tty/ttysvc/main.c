@@ -141,12 +141,12 @@ static Err OnStart(Request *r, const void *msg)
     t->shm = r->session->shm.ptr;
     t->order = g_order++;
     memset(t->shm, 0, sizeof(*t->shm));
-    ShmRingInit(&t->shm->up_hdr, TTY_RING_DATA_SIZE);
-    ShmRingInit(&t->shm->down_hdr, TTY_RING_DATA_SIZE);
-    ShmRingInit(&t->shm->err_hdr, TTY_ERR_DATA_SIZE);
+    InitShmRing(&t->shm->up_hdr, TTY_RING_DATA_SIZE);
+    InitShmRing(&t->shm->down_hdr, TTY_RING_DATA_SIZE);
+    InitShmRing(&t->shm->err_hdr, TTY_ERR_DATA_SIZE);
     if (t->provider)
         UserspaceDebugLog("ttysvc: %s has a provider, dir=%u", t->endpoint->name, (unsigned)t->dir);
-    (void)ReplyMsg(r, &rep, sizeof(rep));
+    (void)ReplyMessage(r, &rep, sizeof(rep));
     return ZUZU_OK;
 }
 
@@ -201,7 +201,7 @@ static Err OnGetMode(Request *r, const void *msg)
     if (t->provider)
         return ERR_BADARG;
     TtyModeReply rep = {.mode = t->mode};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnFocus(Request *r, const void *msg)
@@ -245,7 +245,7 @@ static Err OnGetWinsz(Request *r, const void *msg)
     TtyWinszReply rep = {.cols = t->endpoint->cols, .rows = t->endpoint->rows};
     if (rep.cols == 0)
         return ERR_NOENT;
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static const Op kOps[] = {
@@ -292,17 +292,17 @@ static void RouteAll(void *ctx)
         if (!s->started || !t->dirty)
             continue;
         t->dirty = false;
-        (void)SessionRing(s);
+        (void)NotifySession(s);
     }
 }
 
 int main(void)
 {
     static Loop loop;
-    Err rc = LoopInit(&loop);
+    Err rc = InitLoop(&loop);
     if (rc == ZUZU_OK) {
-        LoopAfterPass(&loop, RouteAll, NULL);
-        rc = ServerStart(&g_server, &loop,
+        SetLoopPassHandler(&loop, RouteAll, NULL);
+        rc = StartServer(&g_server, &loop,
                          &(ServerSpec){.name = TTY_SERVICE,
                                        .ops = kOps,
                                        .op_count = OP_COUNT(kOps),
@@ -311,5 +311,5 @@ int main(void)
     UserspaceDebugLog("ttysvc: %s rc=%d", rc == ZUZU_OK ? "up" : "cannot start", (int)rc);
     if (rc != ZUZU_OK)
         return rc;
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

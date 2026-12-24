@@ -30,7 +30,7 @@ extern "C" {
  * @param[out] out Receives the port.
  * @return ZUZU_OK, or an error code.
  */
-Err PortNew(Handle *out);
+Err CreatePort(Handle *out);
 
 /**
  * @brief Creates an event.
@@ -38,7 +38,7 @@ Err PortNew(Handle *out);
  * @param[out] out Receives the event.
  * @return ZUZU_OK, or an error code.
  */
-Err EventNew(Handle *out);
+Err CreateEvent(Handle *out);
 
 /**
  * @brief Makes a copy of a handle that can be sent to another program.
@@ -48,14 +48,14 @@ Err EventNew(Handle *out);
  * @param[out] out   Receives the copy, for the caller to drop.
  * @return ZUZU_OK, or an error code.
  */
-Err HandleCopy(Handle h, uint32_t perms, Handle *out);
+Err CopyHandle(Handle h, uint32_t perms, Handle *out);
 
 /**
  * @brief Closes a handle and sets it to HANDLE_NONE; does nothing if it already is.
  *
  * @param[in,out] h Handle to close.
  */
-void HandleDrop(Handle *h);
+void CloseHandle(Handle *h);
 
 #ifdef __cplusplus
 }

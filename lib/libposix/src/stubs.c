@@ -120,7 +120,7 @@ static int FsdEnsure(void)
 {
     if (fsd_conn.ready)
         return 0;
-    Err rc = FsdConnect(&fsd_conn, FSD_SHM_DEFAULT);
+    Err rc = ConnectFs(&fsd_conn, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK) {
         errno = ENODEV;
         return -1;
@@ -153,7 +153,7 @@ void *_sbrk(intptr_t incr)
     return p;
 }
 
-int _isatty(int file) { return StdioIsTty(file) ? 1 : 0; }
+int _isatty(int file) { return IsStdioTty(file) ? 1 : 0; }
 
 int _write(int file, char *ptr, int len)
 {
@@ -165,7 +165,7 @@ int _write(int file, char *ptr, int len)
     }
 
     if (file == 1 || file == 2) {
-        int put = StdioWrite(file, ptr, (size_t)len);
+        int put = WriteStdio(file, ptr, (size_t)len);
         if (put < 0) {
             errno = put == ERR_DEAD ? EPIPE : EIO;
             return -1;
@@ -180,7 +180,7 @@ int _write(int file, char *ptr, int len)
     int done = 0;
     while (done < len) {
         uint32_t put = 0;
-        Err rc = FsdWrite(&fsd_conn, (uint32_t)fd, ptr + done, (uint32_t)(len - done), &put);
+        Err rc = WriteFile(&fsd_conn, (uint32_t)fd, ptr + done, (uint32_t)(len - done), &put);
         if (rc != ZUZU_OK) {
             if (done)
                 break;
@@ -196,10 +196,10 @@ int _write(int file, char *ptr, int len)
 
 void __attribute__((noreturn)) _exit(int status)
 {
-    FsdDetach(&fsd_conn);
+    DisconnectFs(&fsd_conn);
     DirentDetach();
-    LogShutdown();
-    StdioFini();
+    ShutdownLog();
+    FinishStdio();
     Quit(status);
     for (;;)
         ;
@@ -211,7 +211,7 @@ int _read(int file, char *ptr, int len)
         return len == 0 ? 0 : (errno = EINVAL, -1);
 
     if (file == 0) {
-        int got = StdioRead(ptr, (size_t)len);
+        int got = ReadStdio(ptr, (size_t)len);
         if (got < 0) {
             errno = EIO;
             return -1;
@@ -226,7 +226,7 @@ int _read(int file, char *ptr, int len)
     int done = 0;
     while (done < len) {
         uint32_t got = 0;
-        Err rc = FsdRead(&fsd_conn, (uint32_t)fd, ptr + done, (uint32_t)(len - done), &got);
+        Err rc = ReadFile(&fsd_conn, (uint32_t)fd, ptr + done, (uint32_t)(len - done), &got);
         if (rc != ZUZU_OK) {
             if (done)
                 break;
@@ -248,7 +248,7 @@ int _close(int file)
     if (fd < 0)
         return -1;
 
-    Err rc = FsdClose(&fsd_conn, (uint32_t)fd);
+    Err rc = CloseFile(&fsd_conn, (uint32_t)fd);
     fsd_fd[file] = -1;
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
@@ -268,7 +268,7 @@ int _lseek(int file, int ptr, int dir)
         return -1;
 
     int64_t pos = 0;
-    Err rc = FsdSeek(&fsd_conn, (uint32_t)fd, (int64_t)ptr, (uint32_t)dir, &pos);
+    Err rc = SeekFile(&fsd_conn, (uint32_t)fd, (int64_t)ptr, (uint32_t)dir, &pos);
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
         return -1;
@@ -314,7 +314,7 @@ int _fstat(int file, struct stat *st)
         return -1;
 
     FsdStat fst;
-    Err rc = FsdFstat(&fsd_conn, (uint32_t)fd, &fst);
+    Err rc = GetOpenFileStat(&fsd_conn, (uint32_t)fd, &fst);
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
         return -1;
@@ -340,7 +340,7 @@ int _open(const char *name, int flags, ...)
     if (ResolveCwd(name, abs, sizeof(abs)) != 0)
         return -1;
     uint32_t fd = 0;
-    Err rc = FsdOpen(&fsd_conn, abs, flags_to_fsd_mode(flags), &fd);
+    Err rc = OpenFile(&fsd_conn, abs, flags_to_fsd_mode(flags), &fd);
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
         return -1;
@@ -369,7 +369,7 @@ void __zuzu_env_init(int argc, char **argv)
         environ = argv + argc + 1;
     const char *tty = getenv("TTY");
     if (tty && tty[0])
-        StdioSetTtyAlias(tty);
+        SetStdioTtyAlias(tty);
 }
 
 /**
@@ -386,7 +386,7 @@ static int ResolveCwd(const char *name, char *out, size_t size)
         errno = EFAULT;
         return -1;
     }
-    if (!PathResolve(getenv("PWD"), name, out, size)) {
+    if (!ResolvePath(getenv("PWD"), name, out, size)) {
         errno = ENAMETOOLONG;
         return -1;
     }
@@ -433,8 +433,8 @@ int _gettimeofday(struct timeval *tv, void *tz)
     }
 
     int64_t us;
-    if (!TimeRead(&us))
-        us = (int64_t)UptimeUs();
+    if (!ReadTime(&us))
+        us = (int64_t)GetUptimeUs();
     tv->tv_sec = (time_t)(us / 1000000u);
     tv->tv_usec = (suseconds_t)(us % 1000000u);
     return 0;
@@ -444,7 +444,7 @@ int _gettimeofday(struct timeval *tv, void *tz)
  * split is tracked. */
 clock_t _times(struct tms *buf)
 {
-    clock_t ticks = (clock_t)UptimeMs();
+    clock_t ticks = (clock_t)GetUptimeMs();
 
     if (buf) {
         buf->tms_utime = ticks;
@@ -470,7 +470,7 @@ int _stat(const char *name, struct stat *st)
     if (ResolveCwd(name, abs, sizeof(abs)) != 0)
         return -1;
     FsdStat fst;
-    Err rc = FsdGetStat(&fsd_conn, abs, &fst);
+    Err rc = GetFileStat(&fsd_conn, abs, &fst);
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
         return -1;
@@ -491,7 +491,7 @@ int _unlink(const char *name)
     char abs[PATH_MAX_LEN];
     if (ResolveCwd(name, abs, sizeof(abs)) != 0)
         return -1;
-    Err rc = FsdUnlink(&fsd_conn, abs);
+    Err rc = DeleteFile(&fsd_conn, abs);
     if (rc != ZUZU_OK) {
         errno = err_to_errno(rc);
         return -1;

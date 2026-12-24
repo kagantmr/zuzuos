@@ -7,7 +7,7 @@
 #include <proto/name.h>
 #include <string.h>
 
-Err NicDrvOpen(NicDrv *drv, const NicDrvSpec *spec)
+Err OpenNicDriver(NicDrv *drv, const NicDrvSpec *spec)
 {
     *drv = (NicDrv){0};
     char service[NAME_MAX_LEN];
@@ -23,23 +23,23 @@ Err NicDrvOpen(NicDrv *drv, const NicDrvSpec *spec)
     memcpy(req.mac, spec->mac, sizeof(req.mac));
     NicStartReply rep;
     CallSpec start = {.req = &req, .req_len = sizeof(req), .rep = &rep, .rep_size = sizeof(rep)};
-    TRY(ConnOpen(&drv->conn, &(ConnSpec){.service = service,
-                                         .timeout = TIMEOUT_INFINITE,
-                                         .shm_size = NIC_SHM_BYTES,
-                                         .start = &start,
-                                         .loop = spec->loop,
-                                         .on_bell = spec->on_bell,
-                                         .ctx = spec->ctx}));
+    TRY(OpenConnection(&drv->conn, &(ConnSpec){.service = service,
+                                               .timeout = TIMEOUT_INFINITE,
+                                               .shm_size = NIC_SHM_BYTES,
+                                               .start = &start,
+                                               .loop = spec->loop,
+                                               .on_bell = spec->on_bell,
+                                               .ctx = spec->ctx}));
     drv->shm = drv->conn.shm.ptr;
     memcpy(drv->name, rep.name, sizeof(drv->name));
     drv->name[sizeof(drv->name) - 1] = '\0';
     return ZUZU_OK;
 }
 
-Err NicDrvPush(NicDrv *drv, const void *frame, uint32_t len)
+Err PushNicFrame(NicDrv *drv, const void *frame, uint32_t len)
 {
     volatile uint32_t *stat = drv->shm->stats.stat;
-    Err rc = PacketRingPush(&drv->shm->rx, frame, len);
+    Err rc = PushPacket(&drv->shm->rx, frame, len);
     if (rc == ZUZU_OK) {
         stat[NIC_STAT_RX_PACKETS]++;
         drv->pushed = true;
@@ -49,20 +49,20 @@ Err NicDrvPush(NicDrv *drv, const void *frame, uint32_t len)
     return rc;
 }
 
-void NicDrvFlush(NicDrv *drv)
+void FlushNicFrames(NicDrv *drv)
 {
     if (drv->pushed)
-        ConnRing(&drv->conn);
+        NotifyConnection(&drv->conn);
     drv->pushed = false;
 }
 
-void NicDrvSetLink(NicDrv *drv, bool up)
+void SetNicLink(NicDrv *drv, bool up)
 {
     drv->shm->stats.link_down = !up;
-    ConnRing(&drv->conn);
+    NotifyConnection(&drv->conn);
 }
 
-bool NicDrvFilter(NicDrv *drv, NicFilter *out)
+bool GetNicFilter(NicDrv *drv, NicFilter *out)
 {
     uint32_t seq = __atomic_load_n(&drv->shm->filter_seq, __ATOMIC_ACQUIRE);
     if (seq == drv->filter_seq)
@@ -74,8 +74,8 @@ bool NicDrvFilter(NicDrv *drv, NicFilter *out)
     return true;
 }
 
-void NicDrvClose(NicDrv *drv)
+void CloseNicDriver(NicDrv *drv)
 {
-    ConnClose(&drv->conn);
+    CloseConnection(&drv->conn);
     drv->shm = NULL;
 }

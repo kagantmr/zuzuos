@@ -2,7 +2,7 @@
  * @file
  * @brief Reading and changing netd's interfaces, routes and NAT.
  *
- * Every function takes a netd's port, from ServiceFind() with NET_SERVICE or another netd's name.
+ * Every function takes a netd's port, from FindService() with NET_SERVICE or another netd's name.
  */
 
 #ifndef NET_CONFIG_H
@@ -26,7 +26,7 @@ extern "C" {
  * @param[out] out   Receives the interface.
  * @return ZUZU_OK, ERR_NOENT past the last one, or another error code.
  */
-Err NetIfGet(Handle netd, uint32_t index, NetIf *out);
+Err GetNetInterface(Handle netd, uint32_t index, NetIf *out);
 
 /**
  * @brief Reads the interface with a given name.
@@ -36,7 +36,7 @@ Err NetIfGet(Handle netd, uint32_t index, NetIf *out);
  * @param[out] out  Receives the interface.
  * @return ZUZU_OK, ERR_NOENT if there is none, or another error code.
  */
-Err NetIfFind(Handle netd, const char *name, NetIf *out);
+Err FindNetInterface(Handle netd, const char *name, NetIf *out);
 
 /**
  * @brief Sets an interface's address and default gateway.
@@ -48,7 +48,8 @@ Err NetIfFind(Handle netd, const char *name, NetIf *out);
  * @param[in] gateway    Default gateway through this interface, or 0 for none.
  * @return ZUZU_OK, ERR_BUSY while DHCP is on, or another error code.
  */
-Err NetIfSetAddr(Handle netd, uint32_t index, Ipv4Addr ip, uint32_t prefix_len, Ipv4Addr gateway);
+Err SetNetInterfaceAddr(Handle netd, uint32_t index, Ipv4Addr ip, uint32_t prefix_len,
+                        Ipv4Addr gateway);
 
 /**
  * @brief Changes an interface's flags.
@@ -59,7 +60,7 @@ Err NetIfSetAddr(Handle netd, uint32_t index, Ipv4Addr ip, uint32_t prefix_len, 
  * @param[in] clear NET_IF_F_SETTABLE bits to turn off.
  * @return ZUZU_OK, or an error code.
  */
-Err NetIfSetFlags(Handle netd, uint32_t index, uint32_t set, uint32_t clear);
+Err SetNetInterfaceFlags(Handle netd, uint32_t index, uint32_t set, uint32_t clear);
 
 /**
  * @brief Replaces an interface's receive filter.
@@ -69,7 +70,7 @@ Err NetIfSetFlags(Handle netd, uint32_t index, uint32_t set, uint32_t clear);
  * @param[in] filter New filter.
  * @return ZUZU_OK, or an error code.
  */
-Err NetIfSetFilter(Handle netd, uint32_t index, const NicFilter *filter);
+Err SetNetInterfaceFilter(Handle netd, uint32_t index, const NicFilter *filter);
 
 /**
  * @brief Reads one route.
@@ -79,7 +80,7 @@ Err NetIfSetFilter(Handle netd, uint32_t index, const NicFilter *filter);
  * @param[out] out   Receives the route.
  * @return ZUZU_OK, ERR_NOENT past the last one, or another error code.
  */
-Err NetRouteGet(Handle netd, uint32_t index, NetRoute *out);
+Err GetNetRoute(Handle netd, uint32_t index, NetRoute *out);
 
 /**
  * @brief Adds a static route, or replaces the one it matches.
@@ -88,7 +89,7 @@ Err NetRouteGet(Handle netd, uint32_t index, NetRoute *out);
  * @param[in] route Route; its origin is ignored.
  * @return ZUZU_OK, or an error code.
  */
-Err NetRouteAdd(Handle netd, const NetRoute *route);
+Err AddNetRoute(Handle netd, const NetRoute *route);
 
 /**
  * @brief Deletes the static routes to a network.
@@ -98,17 +99,18 @@ Err NetRouteAdd(Handle netd, const NetRoute *route);
  * @param[in] prefix_len Its prefix length.
  * @return ZUZU_OK, ERR_NOENT if there are none, or another error code.
  */
-Err NetRouteDel(Handle netd, Ipv4Addr dst, uint32_t prefix_len);
+Err DeleteNetRoute(Handle netd, Ipv4Addr dst, uint32_t prefix_len);
 
 /**
- * @brief Reads the first NAT session at slot @p index or later; walk them as with NetIfGet().
+ * @brief Reads the first NAT session at slot @p index or later; walk them as with
+ * GetNetInterface().
  *
  * @param[in]  netd  netd's port.
  * @param[in]  index Slot.
  * @param[out] out   Receives the session.
  * @return ZUZU_OK, ERR_NOENT past the last one, or another error code.
  */
-Err NetNatGet(Handle netd, uint32_t index, NetNatEntry *out);
+Err GetNatEntry(Handle netd, uint32_t index, NetNatEntry *out);
 
 /**
  * @brief Reads the NAT counters.
@@ -117,7 +119,7 @@ Err NetNatGet(Handle netd, uint32_t index, NetNatEntry *out);
  * @param[out] out  Receives the counters.
  * @return ZUZU_OK, or an error code.
  */
-Err NetNatGetStats(Handle netd, NetNatStats *out);
+Err GetNatStats(Handle netd, NetNatStats *out);
 
 #ifdef __cplusplus
 }

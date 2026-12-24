@@ -30,7 +30,7 @@ extern "C" {
  * @param[in] fd 0, 1 or 2.
  * @return The pipe, or NULL if there is none (no terminal service).
  */
-PipeEnd *StdioStream(int fd);
+PipeEnd *GetStdioStream(int fd);
 
 /**
  * @brief Whether @p fd is a terminal rather than a redirected pipe.
@@ -38,7 +38,7 @@ PipeEnd *StdioStream(int fd);
  * @param[in] fd 0, 1 or 2.
  * @return true for a terminal session.
  */
-bool StdioIsTty(int fd);
+bool IsStdioTty(int fd);
 
 /**
  * @brief Reads from stdin, waiting for at least one byte.
@@ -49,7 +49,7 @@ bool StdioIsTty(int fd);
  * @param[in]  cap Room in @p buf.
  * @return Bytes read; 0 at end of input (^D, or the writer closed); a negative Err otherwise.
  */
-int StdioRead(void *buf, size_t cap);
+int ReadStdio(void *buf, size_t cap);
 
 /**
  * @brief Writes all of @p len bytes to stdout or stderr, waiting for room.
@@ -59,17 +59,17 @@ int StdioRead(void *buf, size_t cap);
  * @param[in] len How many.
  * @return @p len, or a negative Err (ERR_DEAD for a broken pipe).
  */
-int StdioWrite(int fd, const void *buf, size_t len);
+int WriteStdio(int fd, const void *buf, size_t len);
 
 /**
  * @brief Connects to the terminal service now, rather than on first use.
  *
  * @return 0, or -1 if there is no terminal service.
  */
-int StdioOpenTty(void);
+int OpenStdioTty(void);
 
 /** @brief Flushes and leaves the terminal session so another program can take the foreground. */
-void StdioCloseTty(void);
+void CloseStdioTty(void);
 
 /**
  * @brief Moves the terminal session to another endpoint.
@@ -77,21 +77,21 @@ void StdioCloseTty(void);
  * @param[in] alias Endpoint name; "" is the default.
  * @return 0, or -1.
  */
-int StdioRouteTty(const char *alias);
+int RouteStdioTty(const char *alias);
 
 /**
  * @brief Chooses the endpoint the first terminal session will attach to, without connecting.
  *
  * @param[in] alias Endpoint name; "" is the default. Ignored if it is too long.
  */
-void StdioSetTtyAlias(const char *alias);
+void SetStdioTtyAlias(const char *alias);
 
 /**
  * @brief The endpoint the terminal session attaches to; once connected, the one it is on.
  *
  * @return The alias, "" while the default has not been resolved.
  */
-const char *StdioTtyAlias(void);
+const char *GetStdioTtyAlias(void);
 
 /**
  * @brief Sets the terminal mode; it survives a reconnect.
@@ -99,7 +99,7 @@ const char *StdioTtyAlias(void);
  * @param[in] flags TTY_MODE_* flags.
  * @return 0, or -1.
  */
-int StdioSetMode(uint32_t flags);
+int SetStdioMode(uint32_t flags);
 
 /**
  * @brief Selects raw or cooked-with-echo mode.
@@ -107,31 +107,31 @@ int StdioSetMode(uint32_t flags);
  * @param[in] enable Non-zero for raw.
  * @return 0, or -1.
  */
-int StdioSetRaw(int enable);
+int SetStdioRaw(int enable);
 
 /**
  * @brief The mode the terminal session is meant to be in.
  *
  * @return TTY_MODE_* flags.
  */
-uint32_t StdioMode(void);
+uint32_t GetStdioMode(void);
 
 /**
  * @brief The terminal session.
  *
  * @return The session, or NULL if there is none.
  */
-TtyConn *StdioTtyConn(void);
+TtyConn *GetStdioTtyConn(void);
 
 /**
  * @brief Sets what ^C does.
  *
  * @param[in] handler Runs in the program's thread; NULL ends the program.
  */
-void StdioOnInterrupt(void (*handler)(void));
+void SetStdioInterruptHandler(void (*handler)(void));
 
 /** @brief Flushes and leaves the terminal and tells the peers of any redirected pipes. */
-void StdioFini(void);
+void FinishStdio(void);
 
 #ifdef __cplusplus
 }

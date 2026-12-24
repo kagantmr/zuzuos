@@ -57,12 +57,12 @@ uint32_t MeasureKhz(uint32_t span_ms, uint32_t rounds)
     if (rounds > ARRAY_LEN(est))
         rounds = ARRAY_LEN(est);
     for (uint32_t r = 0; r < rounds; r++) {
-        uint64_t t1 = UptimeUs();
+        uint64_t t1 = GetUptimeUs();
         uint32_t c0 = ArchMeasure();
-        while (UptimeUs() - t1 < (uint64_t)span_ms * 1000u)
+        while (GetUptimeUs() - t1 < (uint64_t)span_ms * 1000u)
             ;
         uint32_t c1 = ArchMeasure();
-        uint64_t t2 = UptimeUs();
+        uint64_t t2 = GetUptimeUs();
         est[r] = (uint32_t)(((uint64_t)(c1 - c0) * 1000u) / (t2 - t1));
     }
     SortU32(est, rounds);

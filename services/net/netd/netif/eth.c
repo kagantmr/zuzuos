@@ -48,6 +48,6 @@ int EthSendFrame(TxFrame *f, MacAddr dst_mac, uint16_t ethertype)
 
     /* Header lands at slot->data[0], the whole frame is now contiguous. */
     f->slot->len = TxFrameLen(f);
-    PacketRingCommit(f->nif->drv.tx_ring);
-    return f->nif->drv.session ? SessionRing(f->nif->drv.session) : ZUZU_OK;
+    CommitPacket(f->nif->drv.tx_ring);
+    return f->nif->drv.session ? NotifySession(f->nif->drv.session) : ZUZU_OK;
 }

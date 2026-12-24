@@ -84,27 +84,27 @@ static int64_t NtpToUnixUs(const uint32_t ts[2])
 static Err SyncOnce(int sock, Handle rnd)
 {
     NtpPacket req = {.li_vn_mode = NTP_CLIENT};
-    Err rc = RndGet(rnd, req.tx, sizeof(req.tx));
+    Err rc = GetRandom(rnd, req.tx, sizeof(req.tx));
     if (rc != ZUZU_OK)
         return rc;
 
-    int64_t t1 = (int64_t)UptimeUs();
-    rc = SockSendTo(sock, g_server, NTP_PORT, &req, sizeof(req));
+    int64_t t1 = (int64_t)GetUptimeUs();
+    rc = SendSocketTo(sock, g_server, NTP_PORT, &req, sizeof(req));
     if (rc != ZUZU_OK)
         return rc;
 
-    uint64_t deadline = UptimeMs() + NTP_TIMEOUT_MS;
+    uint64_t deadline = GetUptimeMs() + NTP_TIMEOUT_MS;
     NtpPacket rep;
     int64_t t4;
     for (;;) {
-        uint64_t now = UptimeMs();
+        uint64_t now = GetUptimeMs();
         if (now >= deadline)
             return ERR_TIMEOUT;
         uint32_t ip = 0;
         uint16_t port = 0;
         uint32_t n;
-        rc = SockRecvFrom(sock, &rep, sizeof(rep), &n, &ip, &port, (Duration)(deadline - now));
-        t4 = (int64_t)UptimeUs();
+        rc = RecvSocketFrom(sock, &rep, sizeof(rep), &n, &ip, &port, (Duration)(deadline - now));
+        t4 = (int64_t)GetUptimeUs();
         if (rc != ZUZU_OK)
             return rc;
         if (n == sizeof(rep) && ip == g_server && port == NTP_PORT &&
@@ -130,21 +130,21 @@ static void SyncMain(void *arg)
 {
     (void)arg;
     Handle rnd, netd = HANDLE_NONE;
-    Err rc = ServiceFind(RND_SERVICE, TIMEOUT_INFINITE, &rnd);
+    Err rc = FindService(RND_SERVICE, TIMEOUT_INFINITE, &rnd);
     if (rc == ZUZU_OK)
-        rc = ServiceFind(NET_SERVICE, TIMEOUT_INFINITE, &netd);
-    HandleDrop(&netd);
+        rc = FindService(NET_SERVICE, TIMEOUT_INFINITE, &netd);
+    CloseHandle(&netd);
     int sock;
     if (rc == ZUZU_OK)
-        rc = SockOpen(SOCK_KIND_UDP, &sock);
+        rc = OpenSocket(SOCK_KIND_UDP, &sock);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "Couldn't create socket: %s", StrToError(rc));
         return;
     }
-    rc = SockBind(sock, 0);
+    rc = BindSocket(sock, 0);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "Couldn't bind socket: %s", StrToError(rc));
-        SockClose(sock);
+        CloseSocket(sock);
         return;
     }
 
@@ -168,7 +168,7 @@ static void SyncMain(void *arg)
 static Err OnGetPage(Request *r, const void *msg)
 {
     (void)msg;
-    return ReplyHandle(r, NULL, 0, g_shm.mem, PERM_MAP);
+    return ReplyWithHandle(r, NULL, 0, g_shm.mem, PERM_MAP);
 }
 
 static const Op kOps[] = {
@@ -178,18 +178,18 @@ static const Op kOps[] = {
 /** @brief Create the page, then serve it and start syncing. */
 static Err Start(Server *server, Loop *loop)
 {
-    TRY(ShmCreate(&g_shm, sizeof(TimePage)));
+    TRY(CreateSharedMemory(&g_shm, sizeof(TimePage)));
     g_page = g_shm.ptr;
-    TRY(LoopInit(loop));
-    TRY(ServerStart(server, loop,
+    TRY(InitLoop(loop));
+    TRY(StartServer(server, loop,
                     &(ServerSpec){.name = TIME_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)}));
-    return ZTaskSpawnDetached(SyncMain, NULL, 0);
+    return SpawnDetachedZTask(SyncMain, NULL, 0);
 }
 
 int main(int argc, char **argv)
 {
     const char *address = argc > 1 ? argv[1] : "162.159.200.1";
-    if (!Ipv4ToBytes(address, &g_server)) {
+    if (!ParseIpv4(address, &g_server)) {
         LOG_ERROR(LOG_TAG, "bad server address %s", address);
         return ERR_BADARG;
     }
@@ -201,5 +201,5 @@ int main(int argc, char **argv)
         LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

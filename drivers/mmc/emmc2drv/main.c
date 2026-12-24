@@ -213,12 +213,12 @@ static int Emmc2WaitTransfer(uint32_t *pio)
             emmc2->clk_ctrl_reset |= SDHCI_RESET_CMD | SDHCI_RESET_DATA;
             while (emmc2->clk_ctrl_reset & (SDHCI_RESET_CMD | SDHCI_RESET_DATA))
                 ;
-            DeviceRearm(&g_dev);
+            RearmDevice(&g_dev);
             return ERR_IO;
         }
         if (status & SDHCI_INT_XFER_COMPLETE) {
             emmc2->int_status = SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA;
-            DeviceRearm(&g_dev);
+            RearmDevice(&g_dev);
             return ZUZU_OK;
         }
         if (pio && current_op == OP_READ && (status & SDHCI_INT_BUF_RD_READY)) {
@@ -244,11 +244,11 @@ static int Emmc2WaitTransfer(uint32_t *pio)
         if (status)
             emmc2->int_status = status;
         if (irq) {
-            DeviceRearm(&g_dev);
+            RearmDevice(&g_dev);
             irq = false;
         }
 
-        irq = DeviceWaitIrq(&g_dev, POLL_MS) == ZUZU_OK;
+        irq = WaitDeviceIrq(&g_dev, POLL_MS) == ZUZU_OK;
         polls++;
     }
 
@@ -263,7 +263,7 @@ static int Emmc2Transfer(int op, uint32_t block_num, uint32_t count)
 
     current_op = op;
     if (g_sdma)
-        DmaBufToDevice(&g_buf, 0, len);
+        SyncDmaBufferToDevice(&g_buf, 0, len);
 
     emmc2->int_status = 0xFFFFFFFF;
     if (g_sdma)
@@ -288,7 +288,7 @@ static int Emmc2Transfer(int op, uint32_t block_num, uint32_t count)
     int rc = Emmc2SendCmd(cmd, addr, flags);
     rc = (rc < 0) ? ERR_IO : Emmc2WaitTransfer(g_sdma ? NULL : g_buf.shm.ptr);
     if (g_sdma && rc == ZUZU_OK && op == OP_READ)
-        DmaBufToCpu(&g_buf, 0, len);
+        SyncDmaBufferToCpu(&g_buf, 0, len);
     current_op = 0;
     return rc;
 }
@@ -302,7 +302,7 @@ static Err Transfer(void *ctx, bool write, uint32_t lba, uint32_t count)
 static Err Start(BlockServer *server, Loop *loop)
 {
     static const char *const kCompat[] = {"brcm,bcm2711-emmc2"};
-    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    TRY(OpenDevice(&g_dev, kCompat, 1));
     emmc2 = (Emmc2MMIO *)g_dev.regs;
 
     if (Emmc2HwInit() < 0)
@@ -311,16 +311,15 @@ static Err Start(BlockServer *server, Loop *loop)
     if (!g_sdma)
         LOG_INFO(LOG_TAG, "controller has no SDMA, using PIO");
 
-    if (DmaBufAdopt(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL) == ZUZU_OK)
+    if (AdoptDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL) == ZUZU_OK)
         LOG_INFO(LOG_TAG, "took over the DMA buffer of an earlier run");
     else
-        TRY(DmaBufCreate(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL, true));
+        TRY(CreateDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL, true));
 
-    TRY(LoopInit(loop));
+    TRY(InitLoop(loop));
     /* The card's capacity is not queried, so block_count stays unknown. */
-    return BlockServerStart(
-        server, loop,
-        &(BlockSpec){.name = BLOCK_SD_CARD, .buf = g_buf.shm, .transfer = Transfer});
+    return StartBlockServer(
+        server, loop, &(BlockSpec){.name = BLOCK_SD_CARD, .buf = g_buf.shm, .transfer = Transfer});
 }
 
 int main(void)
@@ -332,5 +331,5 @@ int main(void)
         LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-    return LoopRun(&loop);
+    return RunLoop(&loop);
 }

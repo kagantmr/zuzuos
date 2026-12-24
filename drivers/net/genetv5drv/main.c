@@ -21,7 +21,7 @@ static void ServiceRx(void *ctx)
 {
     (void)ctx;
     if (NetdRx())
-        LoopTimerSet(&g_loop, &g_rx_timer, 0, ServiceRx, NULL);
+        SetLoopTimer(&g_loop, &g_rx_timer, 0, ServiceRx, NULL);
 }
 
 /** @brief Send what netd queued; if the ring fills up, wait for the hardware to finish a frame. */
@@ -68,16 +68,16 @@ static void OnPoll(void *ctx)
             RestartRings();
         NetdReportLink();
     }
-    if (GenetTxStuck(UptimeMs()))
+    if (GenetTxStuck(GetUptimeMs()))
         RestartRings();
     NetdSyncStats();
-    LoopTimerSet(&g_loop, &g_poll_timer, GENET_LINK_POLL_MS, OnPoll, ctx);
+    SetLoopTimer(&g_loop, &g_poll_timer, GENET_LINK_POLL_MS, OnPoll, ctx);
 }
 
 /** @brief Bring up the hardware and register with netd. */
 static Err Start(void)
 {
-    TRY(LoopInit(&g_loop));
+    TRY(InitLoop(&g_loop));
     TRY(MapRegs());
     TRY(CheckRev());
     TRY(GetMac());
@@ -95,7 +95,7 @@ static Err Start(void)
     TRY(GenetRxInit());
     TRY(ConnectToNetd(&g_loop, OnNetd));
     NetdInitFilter();
-    TRY(DeviceOnIrq(&g_genet.dev, &g_loop, OnIrq, NULL));
+    TRY(SetDeviceIrqHandler(&g_genet.dev, &g_loop, OnIrq, NULL));
     GenetIrqEnable(RXDMA_MBDONE | TBUF_UNDERRUN | RBUF_OVERFLOW);
     OnPoll(NULL);
     return ZUZU_OK;
@@ -106,7 +106,7 @@ int main(void)
     Err rc = Start();
     if (rc == ZUZU_OK) {
         LOG_INFO(LOG_TAG, "Ready");
-        rc = LoopRun(&g_loop);
+        rc = RunLoop(&g_loop);
     }
     LOG_ERROR(LOG_TAG, "stopped: %s", StrToError(rc));
     GenetShutdown();

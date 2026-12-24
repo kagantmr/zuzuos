@@ -28,7 +28,7 @@ void WinSignal(int i, uint32_t events)
     if (!w->used)
         return;
     __atomic_fetch_or(&w->shm->events, events, __ATOMIC_RELEASE);
-    (void)SessionRing(w->session);
+    (void)NotifySession(w->session);
 }
 
 void WinNotifyEvery(uint32_t events)
@@ -225,7 +225,7 @@ static Err OnStart(Request *r, const void *msg)
                   .shm = shm->ptr,
                   .px = (const uint16_t *)((const uint8_t *)shm->ptr + WM_PIXELS_OFFSET)};
     w->shm->events = WM_EVT_FRAME;
-    InputWriterInit(&w->input, &w->shm->input);
+    InitInputWriter(&w->input, &w->shm->input);
     memcpy(w->title, req->title, WM_TEXT_MAX - 1);
     Place(w, req);
     WinRaise(i);
@@ -234,7 +234,7 @@ static Err OnStart(Request *r, const void *msg)
     WinNotifyAll(WM_EVT_WINDOWS);
     WinSignal(i, WM_EVT_WINDOWS);
     WmStartReply rep = {.id = w->id};
-    (void)ReplyMsg(r, &rep, sizeof(rep));
+    (void)ReplyMessage(r, &rep, sizeof(rep));
     return ZUZU_OK;
 }
 
@@ -285,7 +285,7 @@ static Err OnInfo(Request *r, const void *msg)
 {
     (void)msg;
     WmInfoReply rep = {.width = (uint32_t)g_screen_w, .height = (uint32_t)g_screen_h};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnList(Request *r, const void *msg)
@@ -301,7 +301,7 @@ static Err OnList(Request *r, const void *msg)
         e->layer = (uint8_t)w->layer;
         strncpy(e->title, w->title, WM_LIST_TITLE_MAX - 1);
     }
-    return ReplyMsg(r, &list, sizeof(list));
+    return ReplyMessage(r, &list, sizeof(list));
 }
 
 static Err OnFocus(Request *r, const void *msg)
@@ -321,7 +321,7 @@ static Err OnGetTheme(Request *r, const void *msg)
 {
     (void)msg;
     WmThemeReply rep = {.theme = g_theme};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnSetTheme(Request *r, const void *msg)
@@ -329,7 +329,7 @@ static Err OnSetTheme(Request *r, const void *msg)
     (void)r;
     char name[WM_TEXT_MAX];
     CopyText(name, msg);
-    const Theme *theme = ThemeFind(name);
+    const Theme *theme = FindTheme(name);
     if (!theme)
         return ERR_NOENT;
     SetTheme(theme);
@@ -379,7 +379,7 @@ Err WmServe(Loop *loop)
     };
     size_t pixels = (size_t)g_screen_w * (size_t)g_screen_h * sizeof(uint16_t);
     windows.shm_max = (WM_PIXELS_OFFSET + pixels + 4095U) & ~(size_t)4095U;
-    return ServerStart(
+    return StartServer(
         &server, loop,
         &(ServerSpec){
             .name = WM_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps), .sessions = &windows});

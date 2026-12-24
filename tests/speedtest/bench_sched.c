@@ -19,32 +19,32 @@ typedef struct {
 
 static bool PeerStart(Peer *p, void (*entry)(PingPong *), PingPong *arg, int prio_delta)
 {
-    p->stack = MemMapAnon(SERVER_STACK, 0, PROT_RW);
+    p->stack = MapAnonMem(SERVER_STACK, 0, PROT_RW);
     p->task = CreateTask(-1);
-    if (PtrIsErr(p->stack) || p->task < 0)
+    if (IsErrPtr(p->stack) || p->task < 0)
         return false;
     p->stack[SERVER_STACK - 1] = 0;
     if (prio_delta) {
-        if (TaskSetPriority(p->task, BASE_PRIO + (uint32_t)prio_delta) != ZUZU_OK) {
-            HandleClose(p->task);
-            MemUnmap(p->stack);
+        if (SetTaskPriority(p->task, BASE_PRIO + (uint32_t)prio_delta) != ZUZU_OK) {
+            SysCloseHandle(p->task);
+            UnmapMem(p->stack);
             p->task = -1;
             return false;
         }
     }
-    return TaskStart(p->task, (void *)entry, p->stack + SERVER_STACK, (Register)(VirtAddr)arg,
-                     0) == ZUZU_OK;
+    return StartTask(p->task, (void *)entry, p->stack + SERVER_STACK, (Register)(VirtAddr)arg, 0) ==
+           ZUZU_OK;
 }
 
 static void PeerReap(Peer *p)
 {
     if (p->task >= 0) {
         if (WaitOn(p->task, 1000).r0 != ZUZU_OK)
-            TaskKill(p->task);
-        HandleClose(p->task);
+            KillTask(p->task);
+        SysCloseHandle(p->task);
     }
-    if (!PtrIsErr(p->stack))
-        MemUnmap(p->stack);
+    if (!IsErrPtr(p->stack))
+        UnmapMem(p->stack);
 }
 
 static void YieldPeer(PingPong *pp)
@@ -93,12 +93,12 @@ static void BenchYieldPingPong(void)
 
 static void BenchEventPingPong(int prio_delta, const char *name)
 {
-    PingPong pp = {.ev_a = CreateEvent(), .ev_b = CreateEvent()};
+    PingPong pp = {.ev_a = SysCreateEvent(), .ev_b = SysCreateEvent()};
     Peer p;
     if (pp.ev_a < 0 || pp.ev_b < 0 || !PeerStart(&p, EventEchoPeer, &pp, prio_delta)) {
         printf("%s: setup failed\n", name);
-        HandleClose(pp.ev_a);
-        HandleClose(pp.ev_b);
+        SysCloseHandle(pp.ev_a);
+        SysCloseHandle(pp.ev_b);
         return;
     }
     for (uint32_t i = 0; i < g_warmup; i++) {
@@ -122,17 +122,17 @@ static void BenchEventPingPong(int prio_delta, const char *name)
     snprintf(buf, sizeof(buf), "%s signal", name);
     ReportBuf(buf, g_samples_b, g_n);
     PeerReap(&p);
-    HandleClose(pp.ev_a);
-    HandleClose(pp.ev_b);
+    SysCloseHandle(pp.ev_a);
+    SysCloseHandle(pp.ev_b);
 }
 
 static void BenchWakeLatency(void)
 {
-    PingPong pp = {.ev_a = CreateEvent()};
+    PingPong pp = {.ev_a = SysCreateEvent()};
     Peer p;
     if (pp.ev_a < 0 || !PeerStart(&p, WakeStampPeer, &pp, 1)) {
         printf("wake latency: needs a higher-priority peer, skipped\n");
-        HandleClose(pp.ev_a);
+        SysCloseHandle(pp.ev_a);
         return;
     }
     Yield();
@@ -150,12 +150,12 @@ static void BenchWakeLatency(void)
     Report("signal -> hi-prio wake", g_n);
     ReportBuf("signal + preempt + back", g_samples_b, g_n);
     PeerReap(&p);
-    HandleClose(pp.ev_a);
+    SysCloseHandle(pp.ev_a);
 }
 
 void BenchSched(void)
 {
-    if (TaskSetPriority(-1, BASE_PRIO) != ZUZU_OK)
+    if (SetTaskPriority(-1, BASE_PRIO) != ZUZU_OK)
         printf("sched: could not pin own priority to %u\n", (unsigned)BASE_PRIO);
     OutMeta("base_prio", "%u", (unsigned)BASE_PRIO);
     BenchYieldPingPong();

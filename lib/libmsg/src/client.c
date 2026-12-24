@@ -32,27 +32,27 @@ static Err CallNames(uint32_t op, const char *name, const Handle *give, Handle *
     memcpy(req.name, name, len);
     CallSpec call = {
         .req = &req, .req_len = sizeof(req), .give = give, .give_perms = PERM_SEND, .take = take};
-    return CallWith(NAME_PORT, &call);
+    return CallServiceEx(NAME_PORT, &call);
 }
 
-Err ServiceRegister(const char *name, Handle port)
+Err RegisterService(const char *name, Handle port)
 {
     return CallNames(NAME_REGISTER, name, &port, NULL);
 }
 
-Err ServiceFind(const char *name, Duration timeout, Handle *port)
+Err FindService(const char *name, Duration timeout, Handle *port)
 {
     *port = HANDLE_NONE;
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
     for (;;) {
         Err rc = CallNames(NAME_FIND, name, NULL, port);
-        if (rc != ERR_NOENT || (timeout != TIMEOUT_INFINITE && UptimeMs() - start >= timeout))
+        if (rc != ERR_NOENT || (timeout != TIMEOUT_INFINITE && GetUptimeMs() - start >= timeout))
             return rc;
         Sleep(LOOKUP_STEP_MS);
     }
 }
 
-Err CallWith(Handle port, CallSpec *call)
+Err CallServiceEx(Handle port, CallSpec *call)
 {
     call->rep_len = 0;
     if (call->take)
@@ -62,22 +62,22 @@ Err CallWith(Handle port, CallSpec *call)
 
     Handle copy = HANDLE_NONE;
     if (call->give)
-        TRY(HandleCopy(*call->give, call->give_perms, &copy));
-    MsgWrite(call->req, call->req_len);
+        TRY(CopyHandle(*call->give, call->give_perms, &copy));
+    WriteMessage(call->req, call->req_len);
     uint32_t got = 0;
     Handle back = HANDLE_NONE;
     Err rc = CallPortTimeout(port, call->req_len, copy,
                              call->timeout ? call->timeout : TIMEOUT_INFINITE, &got, &back);
-    HandleDrop(&copy);
+    CloseHandle(&copy);
     if (rc != ZUZU_OK)
         return rc;
 
     ProtoReply head = {.status = ERR_MALFORMED};
     if (got >= sizeof(head))
-        MsgRead(&head, sizeof(head));
+        ReadMessage(&head, sizeof(head));
     if (call->rep) {
         call->rep_len = got < call->rep_size ? got : call->rep_size;
-        MsgRead(call->rep, call->rep_len);
+        ReadMessage(call->rep, call->rep_len);
     }
     if (head.status == ZUZU_OK) {
         uint32_t min = call->rep_min ? call->rep_min : call->rep_size;
@@ -87,14 +87,14 @@ Err CallWith(Handle port, CallSpec *call)
     if (head.status == ZUZU_OK && call->take)
         *call->take = back;
     else
-        HandleDrop(&back);
+        CloseHandle(&back);
     return head.status;
 }
 
-Err CallMsg(Handle port, const void *req, uint32_t req_len, void *rep, uint32_t rep_size)
+Err CallService(Handle port, const void *req, uint32_t req_len, void *rep, uint32_t rep_size)
 {
     CallSpec call = {.req = req, .req_len = req_len, .rep = rep, .rep_size = rep_size};
-    return CallWith(port, &call);
+    return CallServiceEx(port, &call);
 }
 
 /**
@@ -107,9 +107,9 @@ Err CallMsg(Handle port, const void *req, uint32_t req_len, void *rep, uint32_t 
  */
 static Err Open(Conn *conn, const ConnSpec *spec, SessionOpenReply *rep)
 {
-    TRY(PortNew(&conn->live));
+    TRY(CreatePort(&conn->live));
     Handle public;
-    TRY(ServiceFind(spec->service, spec->timeout, &public));
+    TRY(FindService(spec->service, spec->timeout, &public));
     ProtoRequest req = {.op = SESSION_OPEN};
     CallSpec call = {.req = &req,
                      .req_len = sizeof(req),
@@ -118,8 +118,8 @@ static Err Open(Conn *conn, const ConnSpec *spec, SessionOpenReply *rep)
                      .give = &conn->live,
                      .give_perms = PERM_WAIT,
                      .take = &conn->port};
-    Err rc = CallWith(public, &call);
-    HandleDrop(&public);
+    Err rc = CallServiceEx(public, &call);
+    CloseHandle(&public);
     return rc;
 }
 
@@ -135,7 +135,7 @@ static Err SwapBells(Conn *conn, const ConnSpec *spec)
     const Handle *event = spec->event;
     SessionBellRequest req = {.op = SESSION_BELL, .bits = spec->event_bits};
     if (spec->loop) {
-        TRY(LoopAddBell(spec->loop, spec->on_bell, spec->ctx, &conn->loop_bit));
+        TRY(AddLoopBell(spec->loop, spec->on_bell, spec->ctx, &conn->loop_bit));
         conn->loop = spec->loop;
         event = &spec->loop->event;
         req.bits = 1u << conn->loop_bit;
@@ -150,7 +150,7 @@ static Err SwapBells(Conn *conn, const ConnSpec *spec)
                      .give = event,
                      .give_perms = PERM_SEND,
                      .take = &conn->bell};
-    TRY(CallWith(conn->port, &call));
+    TRY(CallServiceEx(conn->port, &call));
     conn->bell_bits = rep.bits;
     return ZUZU_OK;
 }
@@ -170,13 +170,13 @@ static Err ShareShm(Conn *conn, const ConnSpec *spec, const SessionOpenReply *li
         return ZUZU_OK;
     if (size > limit->shm_max)
         return ERR_OVERFLOW;
-    TRY(ShmCreate(&conn->shm, size));
+    TRY(CreateSharedMemory(&conn->shm, size));
     ProtoRequest req = {.op = SESSION_SHM};
     CallSpec call = {.req = &req,
                      .req_len = sizeof(req),
                      .give = &conn->shm.mem,
                      .give_perms = PERM_MAP | PERM_WRITE};
-    return CallWith(conn->port, &call);
+    return CallServiceEx(conn->port, &call);
 }
 
 /**
@@ -190,11 +190,11 @@ static Err Start(const Conn *conn, const ConnSpec *spec)
 {
     ProtoRequest req = {.op = SESSION_START};
     if (!spec->start)
-        return CallMsg(conn->port, &req, sizeof(req), NULL, 0);
+        return CallService(conn->port, &req, sizeof(req), NULL, 0);
     if (spec->start->req_len < sizeof(req))
         return ERR_BADARG;
     memcpy(&req, spec->start->req, sizeof(req));
-    return req.op == SESSION_START ? CallWith(conn->port, spec->start) : ERR_BADARG;
+    return req.op == SESSION_START ? CallServiceEx(conn->port, spec->start) : ERR_BADARG;
 }
 
 /**
@@ -206,17 +206,17 @@ static void Release(Conn *conn)
 {
     ProtoRequest req = {.op = SESSION_CLOSE};
     if (conn->port >= 0)
-        CallMsg(conn->port, &req, sizeof(req), NULL, 0);
+        CallService(conn->port, &req, sizeof(req), NULL, 0);
     if (conn->loop)
-        LoopRemove(conn->loop, conn->loop_bit);
-    ShmFree(&conn->shm);
-    HandleDrop(&conn->port);
-    HandleDrop(&conn->bell);
-    HandleDrop(&conn->live);
+        RemoveLoopSource(conn->loop, conn->loop_bit);
+    FreeSharedMemory(&conn->shm);
+    CloseHandle(&conn->port);
+    CloseHandle(&conn->bell);
+    CloseHandle(&conn->live);
     *conn = (Conn){.port = HANDLE_NONE, .live = HANDLE_NONE, .bell = HANDLE_NONE};
 }
 
-Err ConnOpen(Conn *conn, const ConnSpec *spec)
+Err OpenConnection(Conn *conn, const ConnSpec *spec)
 {
     *conn = (Conn){.port = HANDLE_NONE, .live = HANDLE_NONE, .bell = HANDLE_NONE};
     SessionOpenReply limit = {0};
@@ -235,14 +235,14 @@ Err ConnOpen(Conn *conn, const ConnSpec *spec)
     return ZUZU_OK;
 }
 
-Err ConnRing(const Conn *conn)
+Err NotifyConnection(const Conn *conn)
 {
     if (!conn->open || conn->bell < 0)
         return ERR_NOTCONN;
     return Signal(conn->bell, conn->bell_bits, false);
 }
 
-void ConnClose(Conn *conn)
+void CloseConnection(Conn *conn)
 {
     if (conn->open)
         Release(conn);

@@ -25,16 +25,16 @@ static void OnTask(lv_event_t *e)
         if (w->id != id)
             continue;
         if (w->focused && !w->minimized)
-            WinMinimizeId(LvWinConn(), id);
+            MinimizeWindow(GetLvWinConn(), id);
         else
-            WinFocusId(LvWinConn(), id);
+            FocusWindow(GetLvWinConn(), id);
         return;
     }
 }
 
 static void RefreshTasks(void)
 {
-    if (WinList(LvWinConn(), &g_list) != ZUZU_OK)
+    if (ListWindows(GetLvWinConn(), &g_list) != ZUZU_OK)
         return;
     lv_obj_clean(g_tasks);
     for (uint32_t i = 0; i < g_list.count; i++) {
@@ -61,7 +61,7 @@ static void UpdateTray(lv_timer_t *timer)
     uint32_t used_mb = (sp->mem_total_kb - sp->mem_free_kb) / 1024U;
     char clock[16] = "--:--:--";
     int64_t now_us;
-    if (TimeRead(&now_us)) {
+    if (ReadTime(&now_us)) {
         uint32_t secs = (uint32_t)(now_us / 1000000 % 86400);
         lv_snprintf(clock, sizeof(clock), "%02u:%02u:%02u UTC", (unsigned)(secs / 3600U),
                     (unsigned)(secs / 60U % 60U), (unsigned)(secs % 60U));
@@ -74,13 +74,13 @@ static void Separator(lv_obj_t *bar)
     lv_obj_t *sep = lv_obj_create(bar);
     lv_obj_remove_style_all(sep);
     lv_obj_set_size(sep, 2, BUTTON_H);
-    ZzSunken(sep);
+    AddZzSunken(sep);
 }
 
 static void Build(void)
 {
     lv_obj_t *bar = lv_screen_active();
-    ZzAddStyle(bar, ZZ_STYLE_TASKBAR);
+    AddZzStyle(bar, ZZ_STYLE_TASKBAR);
     lv_obj_set_style_pad_hor(bar, 4, 0);
     lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_set_style_pad_column(bar, 4, 0);
@@ -108,7 +108,7 @@ static void Build(void)
 
     lv_obj_t *tray = lv_obj_create(bar);
     lv_obj_remove_style_all(tray);
-    ZzSunken(tray);
+    AddZzSunken(tray);
     lv_obj_set_style_bg_opa(tray, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_hor(tray, 8, 0);
     lv_obj_set_size(tray, LV_SIZE_CONTENT, BUTTON_H - 2);
@@ -122,14 +122,14 @@ int main(void)
 {
     WinSpec spec = {.width = 0, .height = PANEL_H, .layer = WM_LAYER_PANEL, .y = -PANEL_H,
                     .title = "panel"};
-    Err rc = LvWinOpen(&spec);
+    Err rc = OpenLvWin(&spec);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot open the panel: %s", StrToError(rc));
         return 1;
     }
-    LvWinOnWindows(RefreshTasks);
+    SetLvWinWindowsHandler(RefreshTasks);
     Build();
     RefreshTasks();
-    LvWinRun();
+    RunLvWin();
     return 0;
 }

@@ -160,7 +160,7 @@ PROTO_ASSERT((SOCK_RING_SIZE & (SOCK_RING_SIZE - 1)) == 0, "SOCK_RING_SIZE must 
  * @param[in] s Socket header.
  * @return The first byte of the tx ring.
  */
-static inline uint8_t *SockTxData(SockShm *s) { return (uint8_t *)s + SOCK_HDR_BYTES; }
+static inline uint8_t *GetSocketTxData(SockShm *s) { return (uint8_t *)s + SOCK_HDR_BYTES; }
 
 /**
  * @brief Data area of a socket's rx ring.
@@ -168,7 +168,7 @@ static inline uint8_t *SockTxData(SockShm *s) { return (uint8_t *)s + SOCK_HDR_B
  * @param[in] s Socket header.
  * @return The first byte of the rx ring.
  */
-static inline uint8_t *SockRxData(SockShm *s)
+static inline uint8_t *GetSocketRxData(SockShm *s)
 {
     return (uint8_t *)s + SOCK_HDR_BYTES + SOCK_RING_SIZE;
 }

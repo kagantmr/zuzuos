@@ -42,7 +42,7 @@ static const SpecialKey k_special[] = {
     {HID_KEY_F12, "\x1b[24~"},
 };
 
-void KeymapInit(KeymapState *s)
+void InitKeymap(KeymapState *s)
 {
     s->mods = 0;
     s->caps = false;
@@ -128,7 +128,7 @@ static char ApplyCtrl(char c)
     }
 }
 
-size_t KeymapFeed(KeymapState *s, uint8_t usage, bool pressed, uint8_t *out, size_t cap)
+size_t FeedKeymap(KeymapState *s, uint8_t usage, bool pressed, uint8_t *out, size_t cap)
 {
     if (usage >= HID_KEY_LCTRL && usage <= HID_KEY_RGUI) {
         uint8_t bit = (uint8_t)(1u << (usage - HID_KEY_LCTRL));

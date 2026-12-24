@@ -130,19 +130,19 @@ static void OnIrq(Device *dev, void *ctx)
         } else {
             for (uint32_t i = 0; i < (len + 3) / 4; i++)
                 ((uint32_t *)buf)[i] = nic->rx_data_fifo_port;
-            NicDrvPush(&g_netd, buf, len);
+            PushNicFrame(&g_netd, buf, len);
         }
     }
-    NicDrvFlush(&g_netd);
+    FlushNicFrames(&g_netd);
 }
 
 static void OnNetd(void *ctx)
 {
     (void)ctx;
     const NicFrame *f;
-    while ((f = PacketRingPeek(&g_netd.shm->tx)) != NULL) {
+    while ((f = PeekPacket(&g_netd.shm->tx)) != NULL) {
         NicTxFrame(f);
-        PacketRingConsume(&g_netd.shm->tx);
+        ConsumePacket(&g_netd.shm->tx);
     }
 
     while ((nic->tx_fifo_inf >> 16) & 0xFF)
@@ -152,18 +152,18 @@ static void OnNetd(void *ctx)
 static Err Start(Loop *loop, Device *dev)
 {
     static const char *const compat[] = {"smsc,lan9118"};
-    TRY(LoopInit(loop));
-    TRY(DeviceOpen(dev, compat, 1));
+    TRY(InitLoop(loop));
+    TRY(OpenDevice(dev, compat, 1));
     nic = dev->regs;
     TRY(Lan9118Setup());
 
     NicDrvSpec spec = {.type = NIC_TYPE_ETH, .loop = loop, .on_bell = OnNetd};
     memcpy(spec.mac, mac, sizeof(spec.mac));
-    TRY(NicDrvOpen(&g_netd, &spec));
+    TRY(OpenNicDriver(&g_netd, &spec));
     nic_stats = g_netd.shm->stats.stat;
     LOG_INFO(LOG_TAG, "registered with netd as %s", g_netd.name);
 
-    TRY(DeviceOnIrq(dev, loop, OnIrq, NULL));
+    TRY(SetDeviceIrqHandler(dev, loop, OnIrq, NULL));
     nic->irq_cfg = IRQ_CFG_IRQ_EN | IRQ_CFG_IRQ_POL | IRQ_CFG_IRQ_TYPE;
     nic->int_en = INT_RSFL;
     return ZUZU_OK;
@@ -175,7 +175,7 @@ int main(void)
     static Device dev;
     Err rc = Start(&loop, &dev);
     if (rc == ZUZU_OK)
-        rc = LoopRun(&loop);
+        rc = RunLoop(&loop);
     LOG_ERROR(LOG_TAG, "stopped: %s", StrToError(rc));
     return rc;
 }

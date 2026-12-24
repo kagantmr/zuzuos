@@ -107,7 +107,7 @@ static Err OnAdd(Request *r, const void *msg)
 {
     const AddRequest *req = msg;
     AddReply rep = {.sum = req->a + req->b};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnDrop(Request *r, const void *msg)
@@ -122,21 +122,21 @@ static Err OnFill(Request *r, const void *msg)
     (void)msg;
     Handle mem;
     Shm shm;
-    TRY(RequestTakeHandle(r, &mem));
-    Err rc = ShmMap(&shm, mem, PROT_READ | PROT_WRITE);
+    TRY(TakeRequestHandle(r, &mem));
+    Err rc = MapSharedMemory(&shm, mem, PROT_READ | PROT_WRITE);
     if (rc != ZUZU_OK) {
-        HandleDrop(&mem);
+        CloseHandle(&mem);
         return rc;
     }
     memset(shm.ptr, 0x5A, shm.size);
-    ShmFree(&shm);
+    FreeSharedMemory(&shm);
     return ZUZU_OK;
 }
 
 static Err OnEvent(Request *r, const void *msg)
 {
     (void)msg;
-    return ReplyHandle(r, NULL, 0, g_event, PERM_SEND);
+    return ReplyWithHandle(r, NULL, 0, g_event, PERM_SEND);
 }
 
 static Err OnFail(Request *r, const void *msg)
@@ -149,13 +149,13 @@ static Err OnFail(Request *r, const void *msg)
 static Err OnTiny(Request *r, const void *msg)
 {
     (void)msg;
-    return ReplyMsg(r, "x", 1);
+    return ReplyMessage(r, "x", 1);
 }
 
 static Err OnWait(Request *r, const void *msg)
 {
     (void)msg;
-    TRY(RequestDefer(r, &g_deferred));
+    TRY(DeferRequest(r, &g_deferred));
     g_waiting = true;
     return ZUZU_OK;
 }
@@ -166,7 +166,7 @@ static Err OnWake(Request *r, const void *msg)
     (void)msg;
     AddReply rep = {.sum = 77};
     g_waiting = false;
-    return DeferredReply(&g_deferred, &rep, sizeof(rep));
+    return ReplyDeferred(&g_deferred, &rep, sizeof(rep));
 }
 
 static Err OnCountUp(Request *r, const void *msg)
@@ -174,13 +174,13 @@ static Err OnCountUp(Request *r, const void *msg)
     (void)msg;
     Counter *c = r->session->state;
     AddReply rep = {.sum = ++c->count};
-    return ReplyMsg(r, &rep, sizeof(rep));
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
 static Err OnEnd(Request *r, const void *msg)
 {
     (void)msg;
-    SessionEnd(r->session);
+    EndSession(r->session);
     return ZUZU_OK;
 }
 
@@ -200,7 +200,7 @@ static void OnBell(Session *s)
     if (words[0] == words[1])
         return;
     words[1] = words[0];
-    SessionRing(s);
+    NotifySession(s);
 }
 
 static void OnClose(Session *s)
@@ -240,8 +240,8 @@ static void Serve(void *arg)
 {
     (void)arg;
     Loop loop;
-    if (LoopInit(&loop) == ZUZU_OK && ServerStart(&g_server, &loop, &kSpec) == ZUZU_OK)
-        LoopRun(&loop);
+    if (InitLoop(&loop) == ZUZU_OK && StartServer(&g_server, &loop, &kSpec) == ZUZU_OK)
+        RunLoop(&loop);
     printf("msgtest: the service stopped\n");
 }
 
@@ -250,41 +250,41 @@ static void Serve(void *arg)
 static Err Simple(Handle port, uint32_t op)
 {
     ProtoRequest req = {.op = op};
-    return CallMsg(port, &req, sizeof(req), NULL, 0);
+    return CallService(port, &req, sizeof(req), NULL, 0);
 }
 
 static Err Open(Conn *c, uint32_t start, size_t shm_size, Loop *loop, LoopFn on_bell, void *ctx)
 {
     StartRequest req = {.op = SESSION_START, .start = start};
     CallSpec call = {.req = &req, .req_len = sizeof(req)};
-    return ConnOpen(c, &(ConnSpec){.service = NAME,
-                                   .timeout = WAIT_MS,
-                                   .shm_size = shm_size,
-                                   .start = &call,
-                                   .loop = loop,
-                                   .on_bell = on_bell,
-                                   .ctx = ctx});
+    return OpenConnection(c, &(ConnSpec){.service = NAME,
+                                         .timeout = WAIT_MS,
+                                         .shm_size = shm_size,
+                                         .start = &call,
+                                         .loop = loop,
+                                         .on_bell = on_bell,
+                                         .ctx = ctx});
 }
 
 static void TestOps(Handle port)
 {
     AddRequest add = {.op = OP_ADD, .a = 2, .b = 40};
     AddReply sum = {0};
-    CHECK_ERR(CallMsg(port, &add, sizeof(add), &sum, sizeof(sum)), ZUZU_OK);
+    CHECK_ERR(CallService(port, &add, sizeof(add), &sum, sizeof(sum)), ZUZU_OK);
     CHECK(sum.sum == 42);
-    CHECK_ERR(CallMsg(port, &add, 8, &sum, sizeof(sum)), ERR_BADARG);
-    CHECK_ERR(CallMsg(port, &add, 2, NULL, 0), ERR_BADARG);
-    CHECK_ERR(CallMsg(port, NULL, 0, NULL, 0), ERR_BADARG);
-    CHECK_ERR(CallMsg(port, &add, MSG_BUF_SIZE + 1, NULL, 0), ERR_OVERFLOW);
+    CHECK_ERR(CallService(port, &add, 8, &sum, sizeof(sum)), ERR_BADARG);
+    CHECK_ERR(CallService(port, &add, 2, NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(port, NULL, 0, NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(port, &add, MSG_BUF_SIZE + 1, NULL, 0), ERR_OVERFLOW);
     CHECK_ERR(Simple(port, PROTO_OP(PROTO_USER, 999)), ERR_NOSYS);
     CHECK_ERR(Simple(port, OP_FAIL), ERR_IO);
     CHECK_ERR(Simple(port, OP_TINY), ERR_MALFORMED);
 
     ProtoRequest req = {.op = OP_DROP};
-    CHECK_ERR(CallMsg(port, &req, sizeof(req), &sum, sizeof(sum)), ERR_MALFORMED);
+    CHECK_ERR(CallService(port, &req, sizeof(req), &sum, sizeof(sum)), ERR_MALFORMED);
     Handle none;
     CallSpec call = {.req = &req, .req_len = sizeof(req), .take = &none};
-    CHECK_ERR(CallWith(port, &call), ERR_MALFORMED);
+    CHECK_ERR(CallServiceEx(port, &call), ERR_MALFORMED);
     CHECK(none == HANDLE_NONE);
 }
 
@@ -293,22 +293,22 @@ static void TestHandles(Handle port)
     CHECK_ERR(Simple(port, OP_FILL), ERR_BADARG);
 
     Shm shm;
-    CHECK_ERR(ShmCreate(&shm, 100), ZUZU_OK);
+    CHECK_ERR(CreateSharedMemory(&shm, 100), ZUZU_OK);
     CHECK(shm.size == PAGE);
     ProtoRequest req = {.op = OP_FILL};
     CallSpec call = {
         .req = &req, .req_len = sizeof(req), .give = &shm.mem, .give_perms = PERM_MAP | PERM_WRITE};
-    CHECK_ERR(CallWith(port, &call), ZUZU_OK);
+    CHECK_ERR(CallServiceEx(port, &call), ZUZU_OK);
     const uint8_t *bytes = shm.ptr;
     CHECK(bytes[0] == 0x5A && bytes[PAGE - 1] == 0x5A);
 
     Handle got;
     req.op = OP_EVENT;
     call = (CallSpec){.req = &req, .req_len = sizeof(req), .take = &got};
-    CHECK_ERR(CallWith(port, &call), ZUZU_OK);
+    CHECK_ERR(CallServiceEx(port, &call), ZUZU_OK);
     CHECK_ERR(Signal(got, 1, false), ZUZU_OK);
     CHECK(WaitOnEvent(g_event, WAIT_MS, 1, false).status == ZUZU_OK);
-    HandleDrop(&got);
+    CloseHandle(&got);
 
     static const uint32_t kTries[] = {OP_DROP, OP_FAIL, PROTO_OP(PROTO_USER, 999), SESSION_BELL};
     Err want[] = {ZUZU_OK, ERR_IO, ERR_NOSYS, ERR_NOTCONN};
@@ -318,7 +318,7 @@ static void TestHandles(Handle port)
             req.op = kTries[t];
             call = (CallSpec){
                 .req = &req, .req_len = sizeof(req), .give = &shm.mem, .give_perms = PERM_MAP};
-            bad += CallWith(port, &call) != want[t];
+            bad += CallServiceEx(port, &call) != want[t];
         }
         CHECK(bad == 0);
     }
@@ -329,8 +329,8 @@ static void TestHandles(Handle port)
             break;
         }
     }
-    ShmFree(&shm);
-    ShmFree(&shm);
+    FreeSharedMemory(&shm);
+    FreeSharedMemory(&shm);
 }
 
 typedef struct {
@@ -344,7 +344,7 @@ static void WaitCall(void *arg)
     Waiter *w = arg;
     ProtoRequest req = {.op = OP_WAIT};
     AddReply rep = {0};
-    w->rc = CallMsg(w->port, &req, sizeof(req), &rep, sizeof(rep));
+    w->rc = CallService(w->port, &req, sizeof(req), &rep, sizeof(rep));
     w->sum = rep.sum;
 }
 
@@ -358,21 +358,21 @@ static bool Deferring(void)
 static void TestDefer(Handle port)
 {
     Waiter w = {.port = port, .rc = ERR_IO};
-    ZTask *t = ZTaskSpawn(WaitCall, &w, 0);
+    ZTask *t = SpawnZTask(WaitCall, &w, 0);
     CHECK(t != NULL);
     CHECK(Deferring());
     AddRequest add = {.op = OP_ADD, .a = 1, .b = 1};
     AddReply sum;
-    CHECK_ERR(CallMsg(port, &add, sizeof(add), &sum, sizeof(sum)), ZUZU_OK);
+    CHECK_ERR(CallService(port, &add, sizeof(add), &sum, sizeof(sum)), ZUZU_OK);
     CHECK_ERR(Simple(port, OP_WAKE), ZUZU_OK);
-    CHECK_ERR(ZTaskJoin(t, WAIT_MS, NULL), ZUZU_OK);
+    CHECK_ERR(JoinZTask(t, WAIT_MS, NULL), ZUZU_OK);
     CHECK_ERR(w.rc, ZUZU_OK);
     CHECK(w.sum == 77);
     CHECK_ERR(Simple(port, OP_WAKE), ERR_BADARG);
 
     ProtoRequest req = {.op = OP_WAIT};
     CallSpec call = {.req = &req, .req_len = sizeof(req), .timeout = 50};
-    CHECK_ERR(CallWith(port, &call), ERR_TIMEOUT);
+    CHECK_ERR(CallServiceEx(port, &call), ERR_TIMEOUT);
     CHECK_ERR(Simple(port, OP_WAKE), ERR_DEAD);
 }
 
@@ -381,40 +381,40 @@ static void Bump(void *ctx) { ++*(uint32_t *)ctx; }
 static void TestLoop(void)
 {
     Loop loop;
-    CHECK_ERR(LoopInit(&loop), ZUZU_OK);
+    CHECK_ERR(InitLoop(&loop), ZUZU_OK);
     uint32_t early = 0, late = 0, never = 0, bell = 0, after = 0;
     LoopTimer a = {0}, b = {0}, c = {0};
-    uint64_t start = UptimeMs();
-    LoopTimerSet(&loop, &b, 60, Bump, &late);
-    LoopTimerSet(&loop, &a, 20, Bump, &early);
-    LoopTimerSet(&loop, &c, 30, Bump, &never);
-    LoopTimerCancel(&loop, &c);
-    LoopAfterPass(&loop, Bump, &after);
-    CHECK_ERR(LoopStep(&loop, WAIT_MS), ZUZU_OK);
-    CHECK(early == 1 && late == 0 && UptimeMs() - start >= 20);
-    CHECK_ERR(LoopStep(&loop, WAIT_MS), ZUZU_OK);
-    CHECK(late == 1 && never == 0 && after == 2 && UptimeMs() - start >= 60);
+    uint64_t start = GetUptimeMs();
+    SetLoopTimer(&loop, &b, 60, Bump, &late);
+    SetLoopTimer(&loop, &a, 20, Bump, &early);
+    SetLoopTimer(&loop, &c, 30, Bump, &never);
+    CancelLoopTimer(&loop, &c);
+    SetLoopPassHandler(&loop, Bump, &after);
+    CHECK_ERR(StepLoop(&loop, WAIT_MS), ZUZU_OK);
+    CHECK(early == 1 && late == 0 && GetUptimeMs() - start >= 20);
+    CHECK_ERR(StepLoop(&loop, WAIT_MS), ZUZU_OK);
+    CHECK(late == 1 && never == 0 && after == 2 && GetUptimeMs() - start >= 60);
 
     uint32_t bit;
-    CHECK_ERR(LoopAddBell(&loop, Bump, &bell, &bit), ZUZU_OK);
+    CHECK_ERR(AddLoopBell(&loop, Bump, &bell, &bit), ZUZU_OK);
     CHECK_ERR(Signal(loop.event, 1u << bit, false), ZUZU_OK);
-    CHECK_ERR(LoopStep(&loop, WAIT_MS), ZUZU_OK);
+    CHECK_ERR(StepLoop(&loop, WAIT_MS), ZUZU_OK);
     CHECK(bell == 1);
-    LoopRemove(&loop, bit);
+    RemoveLoopSource(&loop, bit);
     CHECK_ERR(Signal(loop.event, 1u << bit, false), ZUZU_OK);
-    CHECK_ERR(LoopStep(&loop, TIMEOUT_POLL), ZUZU_OK);
+    CHECK_ERR(StepLoop(&loop, TIMEOUT_POLL), ZUZU_OK);
     CHECK(bell == 1);
-    CHECK_ERR(LoopStep(&loop, 10), ERR_TIMEOUT);
+    CHECK_ERR(StepLoop(&loop, 10), ERR_TIMEOUT);
 
     Handle port;
-    CHECK_ERR(PortNew(&port), ZUZU_OK);
-    CHECK_ERR(LoopAdd(&loop, EVENT_PORT, port, Bump, &bell, &bit), ZUZU_OK);
+    CHECK_ERR(CreatePort(&port), ZUZU_OK);
+    CHECK_ERR(AddLoopSource(&loop, EVENT_PORT, port, Bump, &bell, &bit), ZUZU_OK);
     uint32_t bound = bit;
-    LoopRemove(&loop, bit);
-    CHECK_ERR(LoopAddBell(&loop, Bump, &bell, &bit), ZUZU_OK);
+    RemoveLoopSource(&loop, bit);
+    CHECK_ERR(AddLoopBell(&loop, Bump, &bell, &bit), ZUZU_OK);
     CHECK(bit != bound);
-    HandleDrop(&port);
-    HandleDrop(&loop.event);
+    CloseHandle(&port);
+    CloseHandle(&loop.event);
 }
 
 static void TestSessions(Handle port)
@@ -429,41 +429,41 @@ static void TestSessions(Handle port)
     CHECK(a.shm.size == PAGE && b.shm.size == 2 * PAGE);
     ProtoRequest up = {.op = OP_COUNT_UP};
     AddReply rep = {0};
-    CHECK_ERR(CallMsg(a.port, &up, sizeof(up), &rep, sizeof(rep)), ZUZU_OK);
+    CHECK_ERR(CallService(a.port, &up, sizeof(up), &rep, sizeof(rep)), ZUZU_OK);
     CHECK(rep.sum == 11);
-    CHECK_ERR(CallMsg(b.port, &up, sizeof(up), &rep, sizeof(rep)), ZUZU_OK);
+    CHECK_ERR(CallService(b.port, &up, sizeof(up), &rep, sizeof(rep)), ZUZU_OK);
     CHECK(rep.sum == 21);
     CHECK_ERR(Simple(a.port, SESSION_OPEN), ERR_DUPLICATE);
     StartRequest again = {.op = SESSION_START};
-    CHECK_ERR(CallMsg(a.port, &again, sizeof(again), NULL, 0), ERR_DUPLICATE);
-    CHECK_ERR(ConnRing(&a), ERR_NOTCONN);
+    CHECK_ERR(CallService(a.port, &again, sizeof(again), NULL, 0), ERR_DUPLICATE);
+    CHECK_ERR(NotifyConnection(&a), ERR_NOTCONN);
 
-    ConnClose(&a);
-    ConnClose(&a);
+    CloseConnection(&a);
+    CloseConnection(&a);
     CHECK(WaitFor(&g_closed, closed + 1));
     CHECK_ERR(Simple(b.port, OP_END), ZUZU_OK);
     CHECK(WaitFor(&g_closed, closed + 2));
     CHECK_ERR(Simple(b.port, OP_COUNT_UP), ERR_NOTCONN);
-    ConnClose(&b);
+    CloseConnection(&b);
 
     CHECK_ERR(Open(&a, REFUSE, 0, NULL, NULL, NULL), ERR_NOPERM);
     CHECK(!a.open && a.port == HANDLE_NONE);
     CHECK_ERR(Open(&a, 0, 5 * PAGE, NULL, NULL, NULL), ERR_OVERFLOW);
-    CHECK_ERR(ConnOpen(&a, &(ConnSpec){.service = NAME}), ERR_BADARG);
-    CHECK_ERR(ConnOpen(&a, &(ConnSpec){.service = "/svc/nothing", .timeout = 30}), ERR_NOENT);
+    CHECK_ERR(OpenConnection(&a, &(ConnSpec){.service = NAME}), ERR_BADARG);
+    CHECK_ERR(OpenConnection(&a, &(ConnSpec){.service = "/svc/nothing", .timeout = 30}), ERR_NOENT);
 
     Conn many[MAX_SESSIONS];
     for (uint32_t i = 0; i < MAX_SESSIONS; i++)
         CHECK_ERR(Open(&many[i], i, 0, NULL, NULL, NULL), ZUZU_OK);
     CHECK_ERR(Open(&a, 0, 0, NULL, NULL, NULL), ERR_BUSY);
     for (uint32_t i = 0; i < MAX_SESSIONS; i++)
-        ConnClose(&many[i]);
+        CloseConnection(&many[i]);
     CHECK(WaitFor(&g_closed, closed + 2 + MAX_SESSIONS));
 
     uint32_t bad = 0;
     for (int i = 0; i < LEAK_ROUNDS; i++) {
         bad += Open(&a, 0, 0, NULL, NULL, NULL) != ZUZU_OK;
-        ConnClose(&a);
+        CloseConnection(&a);
     }
     CHECK(bad == 0);
     CHECK(WaitFor(&g_closed, closed + 2 + MAX_SESSIONS + LEAK_ROUNDS));
@@ -475,17 +475,17 @@ static void TestBells(void)
     Loop loop;
     uint32_t rung = 0;
     Conn c;
-    CHECK_ERR(LoopInit(&loop), ZUZU_OK);
+    CHECK_ERR(InitLoop(&loop), ZUZU_OK);
     CHECK_ERR(Open(&c, 0, 0, &loop, Bump, &rung), ZUZU_OK);
     volatile uint32_t *words = c.shm.ptr;
     for (uint32_t i = 1; i <= 100 && c.open; i++) {
         words[0] = i;
-        CHECK_ERR(ConnRing(&c), ZUZU_OK);
-        CHECK_ERR(LoopStep(&loop, WAIT_MS), ZUZU_OK);
+        CHECK_ERR(NotifyConnection(&c), ZUZU_OK);
+        CHECK_ERR(StepLoop(&loop, WAIT_MS), ZUZU_OK);
         CHECK(words[1] == i && rung == i);
     }
-    ConnClose(&c);
-    HandleDrop(&loop.event);
+    CloseConnection(&c);
+    CloseHandle(&loop.event);
 }
 
 /* ---- clients that die ---- */
@@ -494,12 +494,12 @@ static int Child(const char *what)
 {
     if (strcmp(what, "name") == 0) {
         Handle named;
-        TRY(PortNew(&named));
-        return ServiceRegister(CHILD_NAME, named);
+        TRY(CreatePort(&named));
+        return RegisterService(CHILD_NAME, named);
     }
     if (strcmp(what, "wait") == 0) {
         Handle port;
-        TRY(ServiceFind(NAME, WAIT_MS, &port));
+        TRY(FindService(NAME, WAIT_MS, &port));
         return Simple(port, OP_WAIT);
     }
     Conn c;
@@ -518,8 +518,8 @@ static Err SpawnSelf(Handle image, size_t size, const char *what, Handle *space,
 
 static void Reap(Handle space, Handle *task)
 {
-    HandleDrop(task);
-    CHECK_ERR(HandleDestroy(space), ZUZU_OK);
+    CloseHandle(task);
+    CHECK_ERR(DestroyHandle(space), ZUZU_OK);
 }
 
 static void TestDeaths(Handle port)
@@ -527,8 +527,8 @@ static void TestDeaths(Handle port)
     FsdConn fs = {0};
     Handle image;
     size_t size;
-    CHECK_ERR(FsdConnect(&fs, PAGE), ZUZU_OK);
-    Err rc = FsdReadImage(&fs, SELF, &image, &size);
+    CHECK_ERR(ConnectFs(&fs, PAGE), ZUZU_OK);
+    Err rc = ReadImageFile(&fs, SELF, &image, &size);
     CHECK_ERR(rc, ZUZU_OK);
     if (rc != ZUZU_OK)
         return;
@@ -544,14 +544,14 @@ static void TestDeaths(Handle port)
     CHECK(WaitFor(&g_server.open, 1));
     Sleep(100);
     CHECK(g_closed == closed + 1);
-    CHECK_ERR(TaskKill(task), ZUZU_OK);
+    CHECK_ERR(KillTask(task), ZUZU_OK);
     Reap(space, &task);
     CHECK(WaitFor(&g_closed, closed + 2));
     CHECK(WaitFor(&g_server.open, 0));
 
     CHECK_ERR(SpawnSelf(image, size, "wait", &space, &task), ZUZU_OK);
     CHECK(Deferring());
-    CHECK_ERR(TaskKill(task), ZUZU_OK);
+    CHECK_ERR(KillTask(task), ZUZU_OK);
     Reap(space, &task);
     Sleep(50);
     CHECK_ERR(Simple(port, OP_WAKE), ERR_DEAD);
@@ -561,11 +561,11 @@ static void TestDeaths(Handle port)
     CHECK(named.status == ZUZU_OK && named.value == ZUZU_OK);
     Reap(space, &task);
     Handle found;
-    CHECK_ERR(ServiceFind(CHILD_NAME, TIMEOUT_POLL, &found), ERR_NOENT);
-    CHECK_ERR(PortNew(&found), ZUZU_OK);
-    CHECK_ERR(ServiceRegister(CHILD_NAME, found), ZUZU_OK);
-    HandleDrop(&image);
-    FsdDetach(&fs);
+    CHECK_ERR(FindService(CHILD_NAME, TIMEOUT_POLL, &found), ERR_NOENT);
+    CHECK_ERR(CreatePort(&found), ZUZU_OK);
+    CHECK_ERR(RegisterService(CHILD_NAME, found), ZUZU_OK);
+    CloseHandle(&image);
+    DisconnectFs(&fs);
 }
 
 /* ---- files, through fsd ---- */
@@ -579,46 +579,46 @@ static void TestFiles(void)
 
     FsdConn fs = {0};
     uint32_t fd, n = 0;
-    CHECK_ERR(FsdUnlink(&fs, kA), ERR_NOTCONN);
-    CHECK_ERR(FsdConnectWait(&fs, FSD_SHM_MIN, 2000), ZUZU_OK);
-    (void)FsdUnlink(&fs, kA);
-    (void)FsdUnlink(&fs, kB);
+    CHECK_ERR(DeleteFile(&fs, kA), ERR_NOTCONN);
+    CHECK_ERR(ConnectFsWait(&fs, FSD_SHM_MIN, 2000), ZUZU_OK);
+    (void)DeleteFile(&fs, kA);
+    (void)DeleteFile(&fs, kB);
 
-    CHECK_ERR(FsdOpen(&fs, kA, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ZUZU_OK);
+    CHECK_ERR(OpenFile(&fs, kA, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ZUZU_OK);
     for (uint32_t done = 0; done < sizeof(out); done += n)
-        if (FsdWrite(&fs, fd, out + done, sizeof(out) - done, &n) != ZUZU_OK || n == 0)
+        if (WriteFile(&fs, fd, out + done, sizeof(out) - done, &n) != ZUZU_OK || n == 0)
             break;
-    CHECK_ERR(FsdClose(&fs, fd), ZUZU_OK);
-    CHECK_ERR(FsdClose(&fs, fd), ERR_NOENT);
-    CHECK_ERR(FsdRead(&fs, 1000, in, 1, &n), ERR_NOENT);
+    CHECK_ERR(CloseFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(CloseFile(&fs, fd), ERR_NOENT);
+    CHECK_ERR(ReadFile(&fs, 1000, in, 1, &n), ERR_NOENT);
 
-    CHECK_ERR(FsdRename(&fs, kA, kB), ZUZU_OK);
+    CHECK_ERR(RenameFile(&fs, kA, kB), ZUZU_OK);
     FsdStat st;
-    CHECK_ERR(FsdGetStat(&fs, kA, &st), ERR_NOENT);
-    CHECK_ERR(FsdGetStat(&fs, kB, &st), ZUZU_OK);
+    CHECK_ERR(GetFileStat(&fs, kA, &st), ERR_NOENT);
+    CHECK_ERR(GetFileStat(&fs, kB, &st), ZUZU_OK);
     CHECK(st.size == sizeof(out) && st.type == FSD_TYPE_FILE);
 
-    CHECK_ERR(FsdOpen(&fs, kB, FSD_MODE_READ, &fd), ZUZU_OK);
+    CHECK_ERR(OpenFile(&fs, kB, FSD_MODE_READ, &fd), ZUZU_OK);
     for (uint32_t done = 0; done < sizeof(in); done += n)
-        if (FsdRead(&fs, fd, in + done, sizeof(in) - done, &n) != ZUZU_OK || n == 0)
+        if (ReadFile(&fs, fd, in + done, sizeof(in) - done, &n) != ZUZU_OK || n == 0)
             break;
     CHECK(memcmp(in, out, sizeof(out)) == 0);
     int64_t pos = 0;
-    CHECK_ERR(FsdSeek(&fs, fd, -10, FSD_SEEK_END, &pos), ZUZU_OK);
+    CHECK_ERR(SeekFile(&fs, fd, -10, FSD_SEEK_END, &pos), ZUZU_OK);
     CHECK(pos == (int64_t)sizeof(out) - 10);
-    CHECK_ERR(FsdFstat(&fs, fd, &st), ZUZU_OK);
+    CHECK_ERR(GetOpenFileStat(&fs, fd, &st), ZUZU_OK);
     CHECK(st.size == sizeof(out));
 
     Shm obj;
-    CHECK_ERR(ShmCreate(&obj, 4096), ZUZU_OK);
-    CHECK_ERR(FsdReadObj(&fs, fd, obj.mem, 100, 4000, &n), ERR_BADARG);
-    CHECK_ERR(FsdReadObj(&fs, fd, obj.mem, 100, 64, &n), ZUZU_OK);
+    CHECK_ERR(CreateSharedMemory(&obj, 4096), ZUZU_OK);
+    CHECK_ERR(ReadFileToMem(&fs, fd, obj.mem, 100, 4000, &n), ERR_BADARG);
+    CHECK_ERR(ReadFileToMem(&fs, fd, obj.mem, 100, 64, &n), ZUZU_OK);
     CHECK(n == 10 && memcmp((uint8_t *)obj.ptr + 100, out + sizeof(out) - 10, 10) == 0);
-    ShmFree(&obj);
+    FreeSharedMemory(&obj);
 
     FsdDirEntry e[8];
     bool found = false;
-    CHECK_ERR(FsdReadDir(&fs, "/settings", 0, e, 8, &n), ZUZU_OK);
+    CHECK_ERR(ReadDirectory(&fs, "/settings", 0, e, 8, &n), ZUZU_OK);
     for (uint32_t i = 0; i < n; i++)
         found |= e[i].size == sizeof(out);
     CHECK(found || n == 8);
@@ -626,25 +626,25 @@ static void TestFiles(void)
     char longest[FSD_PATH_MAX + 1];
     memset(longest, 'a', sizeof(longest));
     longest[FSD_PATH_MAX] = '\0';
-    CHECK_ERR(FsdGetStat(&fs, longest, &st), ERR_OVERFLOW);
+    CHECK_ERR(GetFileStat(&fs, longest, &st), ERR_OVERFLOW);
     FsdRequest bad = {.op = FSD_STAT, .len = 0};
-    CHECK_ERR(CallMsg(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
     bad.len = fs.size + 1;
-    CHECK_ERR(CallMsg(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
 
-    FsdDetach(&fs); /* leaves the file open: fsd has to close it */
-    CHECK_ERR(FsdConnect(&fs, FSD_SHM_MIN), ZUZU_OK);
-    CHECK_ERR(FsdUnlink(&fs, kB), ZUZU_OK);
+    DisconnectFs(&fs); /* leaves the file open: fsd has to close it */
+    CHECK_ERR(ConnectFs(&fs, FSD_SHM_MIN), ZUZU_OK);
+    CHECK_ERR(DeleteFile(&fs, kB), ZUZU_OK);
     for (uint32_t i = 0; i < 100; i++) {
         FsdConn many = {0};
-        if (FsdConnect(&many, FSD_SHM_MIN) != ZUZU_OK ||
-            FsdOpen(&many, "/README.md", FSD_MODE_READ, NULL) != ZUZU_OK) {
+        if (ConnectFs(&many, FSD_SHM_MIN) != ZUZU_OK ||
+            OpenFile(&many, "/README.md", FSD_MODE_READ, NULL) != ZUZU_OK) {
             CHECK(!"fsd ran out of sessions or files");
             break;
         }
-        FsdDetach(&many);
+        DisconnectFs(&many);
     }
-    FsdDetach(&fs);
+    DisconnectFs(&fs);
 }
 
 /* ---- a device: the PL031 clock ---- */
@@ -671,36 +671,36 @@ static void TestNames(void)
 {
     static const char kName[] = "/svc/msgtest-name";
     Handle port, found;
-    CHECK_ERR(PortNew(&port), ZUZU_OK);
-    CHECK_ERR(ServiceFind(kName, TIMEOUT_POLL, &found), ERR_NOENT);
-    CHECK_ERR(ServiceRegister(kName, port), ZUZU_OK);
-    CHECK_ERR(ServiceRegister(kName, port), ERR_DUPLICATE);
+    CHECK_ERR(CreatePort(&port), ZUZU_OK);
+    CHECK_ERR(FindService(kName, TIMEOUT_POLL, &found), ERR_NOENT);
+    CHECK_ERR(RegisterService(kName, port), ZUZU_OK);
+    CHECK_ERR(RegisterService(kName, port), ERR_DUPLICATE);
     for (uint32_t i = 0; i < LEAK_ROUNDS; i++) {
-        if (ServiceFind(kName, TIMEOUT_POLL, &found) != ZUZU_OK)
+        if (FindService(kName, TIMEOUT_POLL, &found) != ZUZU_OK)
             break;
-        HandleDrop(&found);
-        if (ServiceRegister(kName, port) != ERR_DUPLICATE)
+        CloseHandle(&found);
+        if (RegisterService(kName, port) != ERR_DUPLICATE)
             break;
     }
-    CHECK_ERR(ServiceFind(kName, TIMEOUT_POLL, &found), ZUZU_OK);
-    HandleDrop(&found);
+    CHECK_ERR(FindService(kName, TIMEOUT_POLL, &found), ZUZU_OK);
+    CloseHandle(&found);
 
     NameRequest req = {.op = NAME_FIND};
-    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
     memset(req.name, 'x', sizeof(req.name));
-    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
-    CHECK_ERR(CallMsg(NAME_PORT, &req, 8, NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(NAME_PORT, &req, 8, NULL, 0), ERR_BADARG);
     CHECK_ERR(Simple(NAME_PORT, PROTO_OP(PROTO_NAME, 99)), ERR_NOSYS);
     req = (NameRequest){.op = NAME_REGISTER, .name = "/svc/nothing"};
-    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
 
-    CHECK_ERR(ServiceFind(DEVICE_SERVICE, TIMEOUT_POLL, &port), ZUZU_OK);
+    CHECK_ERR(FindService(DEVICE_SERVICE, TIMEOUT_POLL, &port), ZUZU_OK);
     DeviceGetRequest get = {.op = DEVICE_GET};
-    CHECK_ERR(CallMsg(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
     get.count = DEVICE_COMPAT_MAX + 1;
-    CHECK_ERR(CallMsg(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallService(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
     CHECK_ERR(Simple(port, PROTO_OP(PROTO_DEVICE, 99)), ERR_NOSYS);
-    HandleDrop(&port);
+    CloseHandle(&port);
 }
 
 static void TestDevice(void)
@@ -708,8 +708,8 @@ static void TestDevice(void)
     static const char *const kNone[] = {"nobody,nothing"};
     static const char *const kRtc[] = {"arm,pl031"};
     Device dev, second;
-    CHECK_ERR(DeviceOpen(&dev, kNone, 1), ERR_NOENT);
-    Err rc = DeviceOpen(&dev, kRtc, 1);
+    CHECK_ERR(OpenDevice(&dev, kNone, 1), ERR_NOENT);
+    Err rc = OpenDevice(&dev, kRtc, 1);
     if (rc == ERR_NOENT) {
         printf("no PL031 here, device checks skipped\n");
         return;
@@ -717,37 +717,37 @@ static void TestDevice(void)
     CHECK_ERR(rc, ZUZU_OK);
     if (rc != ZUZU_OK)
         return;
-    CHECK_ERR(DeviceOpenNth(&second, kRtc, 1, 9), ERR_NOENT);
+    CHECK_ERR(OpenNthDevice(&second, kRtc, 1, 9), ERR_NOENT);
     CHECK(((volatile uint32_t *)dev.regs)[RTC_ID0] == 0x31);
     for (uint32_t i = 0; i < LEAK_ROUNDS; i++) {
-        rc = DeviceOpen(&second, kRtc, 1);
+        rc = OpenDevice(&second, kRtc, 1);
         if (rc != ZUZU_OK)
             break;
-        MemUnmap((void *)(uintptr_t)second.regs);
-        HandleDrop(&second.handle);
+        UnmapMem((void *)(uintptr_t)second.regs);
+        CloseHandle(&second.handle);
     }
     CHECK_ERR(rc, ZUZU_OK);
 
     Loop loop;
     uint32_t alarms = 0;
-    CHECK_ERR(LoopInit(&loop), ZUZU_OK);
-    CHECK_ERR(DeviceOnIrq(&dev, &loop, OnAlarm, &alarms), ZUZU_OK);
+    CHECK_ERR(InitLoop(&loop), ZUZU_OK);
+    CHECK_ERR(SetDeviceIrqHandler(&dev, &loop, OnAlarm, &alarms), ZUZU_OK);
     for (uint32_t i = 1; i <= 2; i++) {
         SetAlarm(&dev);
-        CHECK_ERR(LoopStep(&loop, WAIT_MS), ZUZU_OK);
+        CHECK_ERR(StepLoop(&loop, WAIT_MS), ZUZU_OK);
         CHECK(alarms == i);
     }
 
     DmaBuf buf;
-    CHECK_ERR(DmaBufCreate(&buf, &dev, PAGE + 1, DMA_BIDIRECTIONAL, true), ZUZU_OK);
+    CHECK_ERR(CreateDmaBuffer(&buf, &dev, PAGE + 1, DMA_BIDIRECTIONAL, true), ZUZU_OK);
     CHECK(buf.shm.size == 2 * PAGE && buf.bus != 0);
-    CHECK_ERR(DmaBufToDevice(&buf, 0, buf.shm.size), ZUZU_OK);
-    CHECK_ERR(DmaBufToCpu(&buf, PAGE, PAGE), ZUZU_OK);
-    CHECK_ERR(DmaBufToCpu(&buf, PAGE, 2 * PAGE), ERR_BADARG);
-    DmaBufFree(&buf);
-    DmaBufFree(&buf);
-    CHECK_ERR(DmaBufCreate(&buf, &dev, PAGE, DMA_FROM_DEVICE, false), ZUZU_OK);
-    DmaBufFree(&buf);
+    CHECK_ERR(SyncDmaBufferToDevice(&buf, 0, buf.shm.size), ZUZU_OK);
+    CHECK_ERR(SyncDmaBufferToCpu(&buf, PAGE, PAGE), ZUZU_OK);
+    CHECK_ERR(SyncDmaBufferToCpu(&buf, PAGE, 2 * PAGE), ERR_BADARG);
+    FreeDmaBuffer(&buf);
+    FreeDmaBuffer(&buf);
+    CHECK_ERR(CreateDmaBuffer(&buf, &dev, PAGE, DMA_FROM_DEVICE, false), ZUZU_OK);
+    FreeDmaBuffer(&buf);
 }
 
 int main(int argc, char **argv)
@@ -755,16 +755,16 @@ int main(int argc, char **argv)
     if (argc > 1)
         return Child(argv[1]);
 
-    if (EventNew(&g_event) != ZUZU_OK || ZTaskSpawnDetached(Serve, NULL, 0) != ZUZU_OK) {
+    if (CreateEvent(&g_event) != ZUZU_OK || SpawnDetachedZTask(Serve, NULL, 0) != ZUZU_OK) {
         printf("msgtest: FAILED to start\n");
         return 1;
     }
     Handle port;
-    CHECK_ERR(ServiceFind(NAME, WAIT_MS, &port), ZUZU_OK);
+    CHECK_ERR(FindService(NAME, WAIT_MS, &port), ZUZU_OK);
     Loop loop;
     Server twin;
-    CHECK_ERR(LoopInit(&loop), ZUZU_OK);
-    CHECK_ERR(ServerStart(&twin, &loop, &kSpec), ERR_DUPLICATE);
+    CHECK_ERR(InitLoop(&loop), ZUZU_OK);
+    CHECK_ERR(StartServer(&twin, &loop, &kSpec), ERR_DUPLICATE);
 
     static const struct {
         const char *name;

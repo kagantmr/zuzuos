@@ -37,8 +37,8 @@ static Err OpGet(Request *r, const void *msg)
     DeviceGetReply rep = {.status = ZUZU_OK};
     if (!FindDevice(req, &rep.index))
         return ERR_NOENT;
-    return ReplyHandle(r, &rep, sizeof(rep), DEVICE_HANDLE_BASE + (Handle)rep.index,
-                       PERM_MAP | PERM_WRITE | PERM_CNTL);
+    return ReplyWithHandle(r, &rep, sizeof(rep), DEVICE_HANDLE_BASE + (Handle)rep.index,
+                           PERM_MAP | PERM_WRITE | PERM_CNTL);
 }
 
 static const Op g_ops[] = {
@@ -48,10 +48,10 @@ static const Op g_ops[] = {
 Err DevicesStart(Loop *loop)
 {
     static Server server;
-    TRY(ServerStart(&server, loop, &(ServerSpec){.ops = g_ops, .op_count = OP_COUNT(g_ops)}));
+    TRY(StartServer(&server, loop, &(ServerSpec){.ops = g_ops, .op_count = OP_COUNT(g_ops)}));
     Handle port;
-    TRY(HandleCopy(server.port, PERM_SEND, &port));
+    TRY(CopyHandle(server.port, PERM_SEND, &port));
     Err rc = NameAdd(DEVICE_SERVICE, &port);
-    HandleDrop(&port);
+    CloseHandle(&port);
     return rc;
 }

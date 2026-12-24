@@ -78,8 +78,8 @@ const GfxConn *DisplayConn(void) { return &g_gfx; }
 
 Err DisplayInit(Loop *loop, LoopFn on_bell)
 {
-    TRY(GfxOpen(&g_gfx,
-                &(GfxSpec){.timeout = DISPLAY_WAIT_MS, .loop = loop, .on_bell = on_bell}));
+    TRY(OpenDisplay(&g_gfx,
+                    &(GfxSpec){.timeout = DISPLAY_WAIT_MS, .loop = loop, .on_bell = on_bell}));
     const GfxMode *mode = &g_gfx.info.mode;
     g_fb = g_gfx.fb.ptr;
     g_active = g_gfx.info.active != 0;
@@ -90,7 +90,7 @@ Err DisplayInit(Loop *loop, LoopFn on_bell)
     if (g_rows > MAX_ROWS)
         g_rows = MAX_ROWS;
     if (mode->format != GFX_FMT_RGB565 || g_cols == 0 || g_rows == 0) {
-        GfxClose(&g_gfx);
+        CloseDisplay(&g_gfx);
         return ERR_BADARG;
     }
     return ZUZU_OK;

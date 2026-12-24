@@ -12,9 +12,9 @@ static const char *const compats[1] = {"brcm,bcm2711-genet-v5"};
 
 Err MapRegs(void)
 {
-    Err rc = DeviceOpen(&g_genet.dev, compats, 1);
+    Err rc = OpenDevice(&g_genet.dev, compats, 1);
     if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "DeviceOpen failed: %s", StrToError(rc));
+        LOG_ERROR(LOG_TAG, "OpenDevice failed: %s", StrToError(rc));
         return rc;
     }
     g_genet.base = (uint8_t *)g_genet.dev.regs;
@@ -44,11 +44,11 @@ Err CheckRev(void)
 Err GetMac(void)
 {
     Handle mbox;
-    TRY(ServiceFind(MBOX_SERVICE, TIMEOUT_INFINITE, &mbox));
-    Err rc = MboxGetMac(mbox, g_genet.mac);
-    HandleDrop(&mbox);
+    TRY(FindService(MBOX_SERVICE, TIMEOUT_INFINITE, &mbox));
+    Err rc = GetMboxMac(mbox, g_genet.mac);
+    CloseHandle(&mbox);
     if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "MboxGetMac failed: %s", StrToError(rc));
+        LOG_ERROR(LOG_TAG, "GetMboxMac failed: %s", StrToError(rc));
         return rc;
     }
     LOG_INFO(LOG_TAG, "MAC %02x:%02x:%02x:%02x:%02x:%02x", g_genet.mac[0], g_genet.mac[1],
@@ -84,10 +84,10 @@ Err DmaReclaim(void)
     size_t count = 0;
     Err rc;
     for (;;) {
-        r = HandleQueryAt(g_genet.dev.handle, QUERY_DMA_ID, 0);
+        r = QueryHandleAt(g_genet.dev.handle, QUERY_DMA_ID, 0);
         if (r.r0 != ZUZU_OK)
             break;
-        if ((rc = DmaUnmap(g_genet.dev.handle, r.r1)) != ZUZU_OK) {
+        if ((rc = UnmapDma(g_genet.dev.handle, r.r1)) != ZUZU_OK) {
             return (rc);
         }
         count++;

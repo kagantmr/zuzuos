@@ -15,8 +15,8 @@ static Arena heap;
 void *sbrk(intptr_t incr)
 {
     if (!heap.base) {
-        VirtAddr p = (VirtAddr)MemMapAnon(HEAP_RESERVE, 0, PROT_READ | PROT_WRITE);
-        if (PtrIsErr((void *)p))
+        VirtAddr p = (VirtAddr)MapAnonMem(HEAP_RESERVE, 0, PROT_READ | PROT_WRITE);
+        if (IsErrPtr((void *)p))
             return (void *)-1;
         heap.base = p;
         heap.brk = p;

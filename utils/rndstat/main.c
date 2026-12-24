@@ -20,19 +20,19 @@ static unsigned long Ago(uint64_t now_ms, uint64_t then_ms)
 int main(void)
 {
     Handle port;
-    if (ServiceFind(RND_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK) {
+    if (FindService(RND_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK) {
         printf("rndstat: rndsvc is not running\n");
         return 1;
     }
 
     RndStatusReply st;
-    Err rc = RndGetStatus(port, &st);
+    Err rc = GetRandomStatus(port, &st);
     if (rc != ZUZU_OK) {
         printf("rndstat: %s\n", StrToError(rc));
         return 1;
     }
 
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     printf("level     %s\n",
            st.level < sizeof(level_names) / sizeof(level_names[0]) ? level_names[st.level] : "?");
     if (st.reseeds)

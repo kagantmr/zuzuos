@@ -8,7 +8,7 @@
 /** @brief Largest value a CSI parameter accumulates to. */
 #define PARAM_CAP 100000U
 
-void AnsiInit(Ansi *a, const AnsiHandlers *handlers, void *ctx)
+void InitAnsiParser(Ansi *a, const AnsiHandlers *handlers, void *ctx)
 {
     *a = (Ansi){.handlers = handlers, .ctx = ctx, .state = ANSI_GROUND};
 }
@@ -39,7 +39,7 @@ static void CsiPush(Ansi *a)
     a->have_cur = false;
 }
 
-void AnsiFeed(Ansi *a, uint8_t b)
+void FeedAnsiParser(Ansi *a, uint8_t b)
 {
     const AnsiHandlers *h = a->handlers;
 

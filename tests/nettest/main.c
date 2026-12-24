@@ -10,24 +10,24 @@
 int main(void)
 {
     int udp;
-    Err rc = SockOpen(SOCK_KIND_UDP, &udp);
+    Err rc = OpenSocket(SOCK_KIND_UDP, &udp);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("nettest: udp open failed rc=%d", rc);
         return rc;
     }
-    rc = SockBind(udp, UDP_PORT);
+    rc = BindSocket(udp, UDP_PORT);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("nettest: udp bind failed rc=%d", rc);
         return rc;
     }
 
     int listener;
-    rc = SockOpen(SOCK_KIND_TCP, &listener);
+    rc = OpenSocket(SOCK_KIND_TCP, &listener);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("nettest: tcp open failed rc=%d", rc);
         return rc;
     }
-    rc = SockListen(listener, TCP_PORT, 4);
+    rc = ListenSocket(listener, TCP_PORT, 4);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("nettest: tcp listen failed rc=%d", rc);
         return rc;
@@ -42,38 +42,38 @@ int main(void)
         uint32_t ip;
         uint16_t port;
         uint32_t n;
-        if (SockRecvFrom(udp, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
+        if (RecvSocketFrom(udp, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
             busy = true;
             if (n >= 4 && memcmp(buf, "quit", 4) == 0)
                 break;
-            SockSendTo(udp, ip, port, buf, (uint16_t)n);
+            SendSocketTo(udp, ip, port, buf, (uint16_t)n);
         }
 
-        if (client < 0 && SockAccept(listener, &client, TIMEOUT_POLL) == ZUZU_OK) {
+        if (client < 0 && AcceptSocket(listener, &client, TIMEOUT_POLL) == ZUZU_OK) {
             busy = true;
             UserspaceDebugLog("nettest: tcp client accepted");
         }
 
         if (client >= 0) {
-            rc = SockRecv(client, buf, sizeof(buf), &n, TIMEOUT_POLL);
+            rc = RecvSocket(client, buf, sizeof(buf), &n, TIMEOUT_POLL);
             if (rc == ZUZU_OK && n > 0) {
                 busy = true;
-                SockSend(client, buf, n);
+                SendSocket(client, buf, n);
             } else if (rc != ERR_TIMEOUT) {
                 busy = true;
                 UserspaceDebugLog("nettest: tcp client done rc=%d", rc);
-                SockClose(client);
+                CloseSocket(client);
                 client = -1;
             }
         }
 
         if (!busy)
-            SockWait(TIMEOUT_INFINITE);
+            WaitSocket(TIMEOUT_INFINITE);
     }
 
     if (client >= 0)
-        SockClose(client);
-    SockClose(listener);
-    SockClose(udp);
+        CloseSocket(client);
+    CloseSocket(listener);
+    CloseSocket(udp);
     return 0;
 }

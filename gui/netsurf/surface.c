@@ -136,7 +136,7 @@ static void Drain(ZuzuSurface *s)
 {
     InputEvent in[INPUT_BATCH];
     uint32_t n;
-    while ((n = WinReadInput(&s->win, in, INPUT_BATCH)) > 0) {
+    while ((n = ReadWindowInput(&s->win, in, INPUT_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             nsfb_event_t ev = {0};
             switch (in[i].type) {
@@ -209,8 +209,8 @@ static int ZuzuInitialise(nsfb_t *nsfb)
     ZuzuSurface *s = calloc(1, sizeof(*s));
     if (!s)
         return -1;
-    s->event = CreateEvent();
-    if (s->event < 0 || WinConnect(&s->conn, CONNECT_WAIT_MS) != ZUZU_OK) {
+    s->event = SysCreateEvent();
+    if (s->event < 0 || ConnectWm(&s->conn, CONNECT_WAIT_MS) != ZUZU_OK) {
         free(s);
         return -1;
     }
@@ -228,7 +228,7 @@ static int ZuzuInitialise(nsfb_t *nsfb)
         .layer = WM_LAYER_NORMAL,
         .title = "NetSurf",
     };
-    if (WinCreate(&s->conn, &spec, s->event, WIN_BIT, &s->win) != ZUZU_OK) {
+    if (CreateWindow(&s->conn, &spec, s->event, WIN_BIT, &s->win) != ZUZU_OK) {
         free(s);
         return -1;
     }
@@ -250,7 +250,7 @@ static int ZuzuFinalise(nsfb_t *nsfb)
     if (!s)
         return 0;
     if (s->open)
-        WinClose(&s->win);
+        CloseWindow(&s->win);
     nsfb->surface_priv = NULL;
     nsfb->ptr = NULL;
     free(s);
@@ -268,7 +268,7 @@ static bool ZuzuInput(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     Duration wait = timeout < 0 ? TIMEOUT_INFINITE : (Duration)timeout;
     (void)WaitOnEvent(s->event, wait, WIN_BIT, false);
-    if (WinEvents(&s->win) & WM_EVT_CLOSE) {
+    if (GetWindowEvents(&s->win) & WM_EVT_CLOSE) {
         event->type = NSFB_EVENT_CONTROL;
         event->value.controlcode = NSFB_CONTROL_QUIT;
         return true;
@@ -288,7 +288,8 @@ static int ZuzuUpdate(nsfb_t *nsfb, nsfb_bbox_t *box)
     int y1 = box->y1 > nsfb->height ? nsfb->height : box->y1;
     if (x1 <= x0 || y1 <= y0)
         return 0;
-    (void)WinPresent(&s->win, x0, y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0), FRAME_TIMEOUT_MS);
+    (void)PresentWindow(&s->win, x0, y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                        FRAME_TIMEOUT_MS);
     return 0;
 }
 

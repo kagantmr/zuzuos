@@ -19,7 +19,7 @@ static Err OnOpen(Request *r, const void *msg)
     BlockOpenReply rep = {.buf_size = (uint32_t)spec->buf.size,
                           .block_size = BLOCK_BYTES,
                           .block_count = spec->block_count};
-    return ReplyHandle(r, &rep, sizeof(rep), spec->buf.mem, PERM_MAP | PERM_WRITE);
+    return ReplyWithHandle(r, &rep, sizeof(rep), spec->buf.mem, PERM_MAP | PERM_WRITE);
 }
 
 /**
@@ -45,10 +45,10 @@ static const Op kOps[] = {
     {BLOCK_WRITE, sizeof(BlockRequest), 0, OnTransfer},
 };
 
-Err BlockServerStart(BlockServer *bs, Loop *loop, const BlockSpec *spec)
+Err StartBlockServer(BlockServer *bs, Loop *loop, const BlockSpec *spec)
 {
     bs->spec = *spec;
     ServerSpec server = {
         .name = spec->name, .ops = kOps, .op_count = OP_COUNT(kOps), .ctx = &bs->spec};
-    return ServerStart(&bs->server, loop, &server);
+    return StartServer(&bs->server, loop, &server);
 }

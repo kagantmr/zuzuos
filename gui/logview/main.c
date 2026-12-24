@@ -37,14 +37,14 @@ static Row *RowAt(uint32_t i) { return &g_rows[(g_head + i) % MAX_ROWS]; }
 static void Reopen(void)
 {
     if (g_open)
-        LogReaderClose(&g_reader);
+        CloseLogReader(&g_reader);
     g_open = false;
     g_head = 0;
     g_count = 0;
     g_shown = 0;
     lv_table_set_row_count(g_table, 0);
-    Err rc = LogReaderOpen(
-        &g_reader, &(LogReaderSpec){.min_level = g_min_level, .flags = LOG_READ_FOLLOW});
+    Err rc = OpenLogReader(&g_reader,
+                           &(LogReaderSpec){.min_level = g_min_level, .flags = LOG_READ_FOLLOW});
     if (rc == ERR_NOENT) {
         lv_label_set_text(g_status, "logsvc is not running");
         return;
@@ -89,11 +89,11 @@ static void Poll(lv_timer_t *timer)
     for (int i = 0; g_open && i < PER_POLL; i++) {
         LogEntryHdr h;
         char msg[TEXT_MAX];
-        int n = LogReaderNext(&g_reader, &h, msg, TIMEOUT_POLL);
+        int n = ReadLogRecord(&g_reader, &h, msg, TIMEOUT_POLL);
         if (n == ERR_TIMEOUT || n == ERR_INTR)
             break;
         if (n <= 0) {
-            LogReaderClose(&g_reader);
+            CloseLogReader(&g_reader);
             g_open = false;
             break;
         }
@@ -140,7 +140,7 @@ static void Build(lv_obj_t *parent)
     lv_obj_set_width(level, 110);
     lv_obj_add_event_cb(level, LevelChanged, LV_EVENT_VALUE_CHANGED, NULL);
     g_status = lv_label_create(bar);
-    ZzAddStyle(g_status, ZZ_STYLE_DIM);
+    AddZzStyle(g_status, ZZ_STYLE_DIM);
     lv_label_set_text(g_status, "");
 
     g_table = lv_table_create(parent);
@@ -164,9 +164,9 @@ static void Build(lv_obj_t *parent)
 int main(void)
 {
     WinSpec spec = {.width = 880, .height = 560, .layer = WM_LAYER_NORMAL, .title = "Logs"};
-    if (LvWinOpen(&spec) != ZUZU_OK)
+    if (OpenLvWin(&spec) != ZUZU_OK)
         return 1;
-    Build(ZzRoot());
-    LvWinRun();
+    Build(CreateZzRoot());
+    RunLvWin();
     return 0;
 }

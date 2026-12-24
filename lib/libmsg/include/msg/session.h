@@ -59,14 +59,14 @@ struct SessionClass {
  * @param[in] s Session.
  * @return ZUZU_OK, or an error code.
  */
-Err SessionRing(Session *s);
+Err NotifySession(Session *s);
 
 /**
  * @brief Ends a session from the service's side. It is freed once the current callback returns.
  *
  * @param[in] s Session.
  */
-void SessionEnd(Session *s);
+void EndSession(Session *s);
 
 #ifdef __cplusplus
 }

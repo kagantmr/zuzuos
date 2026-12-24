@@ -29,7 +29,7 @@ static void DrainInput(void)
     uint32_t n;
     int32_t x = -1;
     int32_t y = -1;
-    while ((n = GfxReadInput(&g_gfx, ev, INPUT_BATCH)) > 0) {
+    while ((n = ReadDisplayInput(&g_gfx, ev, INPUT_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             if (g_booting)
                 continue;
@@ -64,10 +64,10 @@ static void DrainInput(void)
 static void OnGfx(void *ctx)
 {
     (void)ctx;
-    uint32_t events = GfxEvents(&g_gfx);
+    uint32_t events = GetDisplayEvents(&g_gfx);
     if (events & GFX_EVT_DEACTIVATE) {
         g_active = false;
-        (void)GfxDeactivated(&g_gfx);
+        (void)AckDisplayDeactivate(&g_gfx);
     }
     if (events & GFX_EVT_ACTIVATE) {
         g_active = true;
@@ -80,8 +80,8 @@ static void OnGfx(void *ctx)
 static void OnSplashFrame(void *ctx)
 {
     (void)ctx;
-    if (SplashTick(UptimeMs()))
-        LoopTimerSet(&g_loop, &g_splash_timer, SPLASH_FRAME_MS, OnSplashFrame, NULL);
+    if (SplashTick(GetUptimeMs()))
+        SetLoopTimer(&g_loop, &g_splash_timer, SPLASH_FRAME_MS, OnSplashFrame, NULL);
 }
 
 static void SignalFrames(void)
@@ -105,8 +105,9 @@ static void Compose(void *ctx)
 
 static Err Start(void)
 {
-    TRY(LoopInit(&g_loop));
-    TRY(GfxOpen(&g_gfx, &(GfxSpec){.timeout = DISPLAY_WAIT_MS, .loop = &g_loop, .on_bell = OnGfx}));
+    TRY(InitLoop(&g_loop));
+    TRY(OpenDisplay(&g_gfx,
+                    &(GfxSpec){.timeout = DISPLAY_WAIT_MS, .loop = &g_loop, .on_bell = OnGfx}));
     const GfxMode *mode = &g_gfx.info.mode;
     if (mode->format != GFX_FMT_RGB565)
         return ERR_NOSYS;
@@ -117,11 +118,11 @@ static Err Start(void)
 
     ComposeInit(g_gfx.fb.ptr, mode->stride / sizeof(uint16_t));
     TRY(WmServe(&g_loop));
-    LoopAfterPass(&g_loop, Compose, NULL);
-    SplashStart(UptimeMs());
+    SetLoopPassHandler(&g_loop, Compose, NULL);
+    SplashStart(GetUptimeMs());
     OnSplashFrame(NULL);
     if (!g_active)
-        (void)GfxSwitch(g_gfx.info.vt);
+        (void)SwitchDisplay(g_gfx.info.vt);
     return ZUZU_OK;
 }
 
@@ -133,5 +134,5 @@ int main(void)
         return rc;
     }
     LOG_INFO(LOG_TAG, "serving " WM_SERVICE);
-    return LoopRun(&g_loop);
+    return RunLoop(&g_loop);
 }

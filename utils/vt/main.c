@@ -7,7 +7,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         GfxInfo info;
-        Err rc = GfxGetInfo(&info);
+        Err rc = GetDisplayInfo(&info);
         if (rc != ZUZU_OK) {
             printf("vt: %s\n", StrToError(rc));
             return 1;
@@ -22,7 +22,7 @@ int main(int argc, char **argv)
         printf("usage: vt [1-%u]\n", GFX_MAX_VTS);
         return 1;
     }
-    Err rc = GfxSwitch((uint32_t)n);
+    Err rc = SwitchDisplay((uint32_t)n);
     if (rc != ZUZU_OK) {
         printf("vt: %s\n", StrToError(rc));
         return 1;

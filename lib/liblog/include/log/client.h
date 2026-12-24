@@ -28,7 +28,7 @@ typedef struct {
  * @param[in]  source Tag for records written without one, or NULL.
  * @return ZUZU_OK, ERR_NOENT if logsvc is not running, or another error code.
  */
-Err LogWriterOpen(LogWriter *w, const char *source);
+Err OpenLogWriter(LogWriter *w, const char *source);
 
 /**
  * @brief Writes one record. Never waits.
@@ -40,14 +40,14 @@ Err LogWriterOpen(LogWriter *w, const char *source);
  * @param[in] len    Its length; cut to LOG_MSG_MAX.
  * @return ZUZU_OK, ERR_BUFFULL if the record was dropped, or ERR_DEAD if logsvc is gone.
  */
-Err LogWriterPut(LogWriter *w, uint8_t level, const char *source, const char *msg, uint16_t len);
+Err PutLogRecord(LogWriter *w, uint8_t level, const char *source, const char *msg, uint16_t len);
 
 /**
  * @brief Closes a writer. Records already written are kept.
  *
  * @param[in,out] w Writer.
  */
-void LogWriterClose(LogWriter *w);
+void CloseLogWriter(LogWriter *w);
 
 /** @brief A session that reads records. */
 typedef struct {
@@ -71,7 +71,7 @@ typedef struct {
  * @param[in]  spec What to read.
  * @return ZUZU_OK, ERR_NOENT if logsvc is not running, or another error code.
  */
-Err LogReaderOpen(LogReader *r, const LogReaderSpec *spec);
+Err OpenLogReader(LogReader *r, const LogReaderSpec *spec);
 
 /**
  * @brief Reads the next record.
@@ -83,14 +83,14 @@ Err LogReaderOpen(LogReader *r, const LogReaderSpec *spec);
  * @return 1 for a record, 0 after the last one, ERR_TIMEOUT, ERR_DEAD if logsvc is gone, or
  *         another error code.
  */
-int LogReaderNext(LogReader *r, LogEntryHdr *h, char *msg, Duration timeout);
+int ReadLogRecord(LogReader *r, LogEntryHdr *h, char *msg, Duration timeout);
 
 /**
  * @brief Closes a reader.
  *
  * @param[in,out] r Reader.
  */
-void LogReaderClose(LogReader *r);
+void CloseLogReader(LogReader *r);
 
 /**
  * @brief Reads logsvc's counters.
@@ -98,7 +98,7 @@ void LogReaderClose(LogReader *r);
  * @param[out] out Receives them.
  * @return ZUZU_OK, ERR_NOENT if logsvc is not running, or another error code.
  */
-Err LogGetStats(LogStatsReply *out);
+Err GetLogStats(LogStatsReply *out);
 
 /**
  * @brief Takes the admin port, which only the first caller gets. rootsvc does it at boot.
@@ -107,12 +107,12 @@ Err LogGetStats(LogStatsReply *out);
  * @return ZUZU_OK, ERR_NOENT if logsvc is not running, ERR_BUSY if it was taken already, or another
  *         error code.
  */
-Err LogAdminClaim(Handle *admin);
+Err ClaimLogAdmin(Handle *admin);
 
 /**
  * @brief Records that a program died, where debug output cannot evict it.
  *
- * @param[in] admin  Port from LogAdminClaim().
+ * @param[in] admin  Port from ClaimLogAdmin().
  * @param[in] level  A LogLevel.
  * @param[in] source Who died, or NULL.
  * @param[in] msg    Message; needs no NUL.

@@ -32,10 +32,10 @@ bool AttachParseStatic(const char *arg)
     StaticAddr *s = &g_static[g_static_count];
     memset(s, 0, sizeof(*s));
     uint32_t prefix;
-    if (!Ipv4ParseCidr(eq + 1, &s->ip, &prefix))
+    if (!ParseIpv4Cidr(eq + 1, &s->ip, &prefix))
         return false;
     memcpy(s->name, arg, (size_t)(eq - arg));
-    s->netmask = Ipv4PrefixMask(prefix);
+    s->netmask = GetIpv4PrefixMask(prefix);
     g_static_count++;
     return true;
 }
@@ -62,7 +62,7 @@ static void ConfigureNew(NetInterface *nif)
         nif->netmask = s->netmask;
     } else if (cfg && !(cfg->flags & NET_IF_F_DHCP)) {
         nif->ip = cfg->ip;
-        nif->netmask = Ipv4PrefixMask(cfg->prefix_len);
+        nif->netmask = GetIpv4PrefixMask(cfg->prefix_len);
     }
 
     if (nif->ip) {
@@ -140,10 +140,10 @@ static Err OnDriver(Request *r, const void *msg)
     shm->stats.link_down = req->link_down;
     NicStartReply rep = {.status = ZUZU_OK};
     memcpy(rep.name, nif->name, sizeof(rep.name));
-    TRY(ReplyMsg(r, &rep, sizeof(rep)));
+    TRY(ReplyMessage(r, &rep, sizeof(rep)));
 
     if (nif->drv.session)
-        SessionEnd(nif->drv.session);
+        EndSession(nif->drv.session);
     ((DriverState *)s->state)->nif = nif;
     memcpy(nif->mac, req->mac, sizeof(nif->mac));
     NetifSetDriver(nif, s);
@@ -185,5 +185,5 @@ Err AttachStart(Loop *loop, const char *service)
     int len = snprintf(name, sizeof(name), "%s" NIC_SERVICE_SUFFIX, service);
     if (len < 0 || (size_t)len >= sizeof(name))
         return ERR_OVERFLOW;
-    return ServerStart(&server, loop, &(ServerSpec){.name = name, .sessions = &drivers});
+    return StartServer(&server, loop, &(ServerSpec){.name = name, .sessions = &drivers});
 }

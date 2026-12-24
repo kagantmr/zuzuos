@@ -3,7 +3,7 @@
 
 int TxFrameInit(TxFrame *f, NetInterface *nif, uint16_t headroom)
 {
-    NicFrame *slot = PacketRingReserve(nif->drv.tx_ring);
+    NicFrame *slot = ReservePacket(nif->drv.tx_ring);
     if (!slot)
         return ERR_BUFFULL;
     f->slot = slot;

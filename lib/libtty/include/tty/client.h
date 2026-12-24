@@ -43,7 +43,7 @@ typedef struct {
  * @return ZUZU_OK, ERR_NOENT if ttysvc or the endpoint does not exist yet, ERR_BUSY if the endpoint
  *         has its most providers, or another error code.
  */
-Err TtyOpen(TtyConn *c, const TtySpec *spec);
+Err OpenTty(TtyConn *c, const TtySpec *spec);
 
 /**
  * @brief Tells ttysvc that a ring was written or read.
@@ -51,7 +51,7 @@ Err TtyOpen(TtyConn *c, const TtySpec *spec);
  * @param[in] c Session.
  * @return ZUZU_OK, or an error code.
  */
-Err TtyRing(const TtyConn *c);
+Err NotifyTty(const TtyConn *c);
 
 /**
  * @brief Sets a consumer's mode.
@@ -60,7 +60,7 @@ Err TtyRing(const TtyConn *c);
  * @param[in] mode TTY_* mode bits.
  * @return ZUZU_OK, or an error code.
  */
-Err TtySetMode(const TtyConn *c, uint32_t mode);
+Err SetTtyMode(const TtyConn *c, uint32_t mode);
 
 /**
  * @brief Reads a consumer's mode.
@@ -69,7 +69,7 @@ Err TtySetMode(const TtyConn *c, uint32_t mode);
  * @param[out] mode Receives the TTY_* mode bits.
  * @return ZUZU_OK, or an error code.
  */
-Err TtyGetMode(const TtyConn *c, uint32_t *mode);
+Err GetTtyMode(const TtyConn *c, uint32_t *mode);
 
 /**
  * @brief Makes a consumer the one that gets the terminal's input.
@@ -77,7 +77,7 @@ Err TtyGetMode(const TtyConn *c, uint32_t *mode);
  * @param[in] c Session.
  * @return ZUZU_OK, or an error code.
  */
-Err TtyFocus(const TtyConn *c);
+Err FocusTty(const TtyConn *c);
 
 /**
  * @brief Sets the terminal's size, for providers.
@@ -87,7 +87,7 @@ Err TtyFocus(const TtyConn *c);
  * @param[in] rows Character rows.
  * @return ZUZU_OK, or an error code.
  */
-Err TtySetWinsz(const TtyConn *c, uint32_t cols, uint32_t rows);
+Err SetTtyWinsz(const TtyConn *c, uint32_t cols, uint32_t rows);
 
 /**
  * @brief Reads the terminal's size.
@@ -97,7 +97,7 @@ Err TtySetWinsz(const TtyConn *c, uint32_t cols, uint32_t rows);
  * @param[out] rows Receives the character rows.
  * @return ZUZU_OK, ERR_NOENT if no provider has set a size, or another error code.
  */
-Err TtyGetWinsz(const TtyConn *c, uint32_t *cols, uint32_t *rows);
+Err GetTtyWinsz(const TtyConn *c, uint32_t *cols, uint32_t *rows);
 
 /**
  * @brief Makes the three pipe ends of a consumer opened with an event.
@@ -109,14 +109,14 @@ Err TtyGetWinsz(const TtyConn *c, uint32_t *cols, uint32_t *rows);
  * @param[out] out Receives the writer of its output.
  * @param[out] err Receives the writer of its errors.
  */
-void TtyPipes(const TtyConn *c, PipeEnd *in, PipeEnd *out, PipeEnd *err);
+void GetTtyPipes(const TtyConn *c, PipeEnd *in, PipeEnd *out, PipeEnd *err);
 
 /**
  * @brief Closes a session. Safe on a closed one.
  *
  * @param[in,out] c Session.
  */
-void TtyClose(TtyConn *c);
+void CloseTty(TtyConn *c);
 
 #ifdef __cplusplus
 }

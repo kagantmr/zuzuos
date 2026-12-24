@@ -24,19 +24,19 @@ extern "C" {
  * @param[out] port    Receives its port, for the caller to drop.
  * @return ZUZU_OK, ERR_NOENT if it did not appear in time, or another error code.
  */
-Err ServiceFind(const char *name, Duration timeout, Handle *port);
+Err FindService(const char *name, Duration timeout, Handle *port);
 
 /**
  * @brief Registers a service under a name.
  *
- * ServerStart() does this for a server with a name. The name is free again once the program ends,
+ * StartServer() does this for a server with a name. The name is free again once the program ends,
  * but only if it still holds @p port then: a port whose owner closed it early stays registered.
  *
  * @param[in] name Service name.
  * @param[in] port Its port; stays the caller's.
  * @return ZUZU_OK, ERR_DUPLICATE if a live service has the name, or another error code.
  */
-Err ServiceRegister(const char *name, Handle port);
+Err RegisterService(const char *name, Handle port);
 
 /** @brief A call with all its options. Fields left zero are not used. */
 typedef struct {
@@ -60,7 +60,7 @@ typedef struct {
  * @return The reply's status, ERR_MALFORMED if the reply is too short or lacks the handle
  *         @c take asks for, ERR_DEAD if the service is gone, or another error code.
  */
-Err CallWith(Handle port, CallSpec *call);
+Err CallServiceEx(Handle port, CallSpec *call);
 
 /**
  * @brief Calls a service with a request and a fixed-size reply.
@@ -70,14 +70,14 @@ Err CallWith(Handle port, CallSpec *call);
  * @param[in]  req_len  Its length in bytes.
  * @param[out] rep      Receives the reply; NULL to look at the status only.
  * @param[in]  rep_size Its size in bytes.
- * @return As CallWith().
+ * @return As CallServiceEx().
  */
-Err CallMsg(Handle port, const void *req, uint32_t req_len, void *rep, uint32_t rep_size);
+Err CallService(Handle port, const void *req, uint32_t req_len, void *rep, uint32_t rep_size);
 
 /** @brief The client's end of a session. A zeroed Conn is closed. */
 typedef struct {
     bool open;          /**< The session is open. */
-    Handle port;        /**< The session's own port, for CallMsg() and CallWith(). */
+    Handle port;        /**< The session's own port, for CallService() and CallServiceEx(). */
     Shm shm;            /**< Memory shared with the service, or empty. */
     Handle live;        /**< Port the service watches to notice this program's death. */
     Handle bell;        /**< The service's event, or HANDLE_NONE. */
@@ -109,7 +109,7 @@ typedef struct {
  * @return ZUZU_OK, ERR_NOENT if the service did not appear in time, or another error code;
  *         @p conn is closed on failure.
  */
-Err ConnOpen(Conn *conn, const ConnSpec *spec);
+Err OpenConnection(Conn *conn, const ConnSpec *spec);
 
 /**
  * @brief Rings the service's doorbell.
@@ -117,14 +117,14 @@ Err ConnOpen(Conn *conn, const ConnSpec *spec);
  * @param[in] conn Session.
  * @return ZUZU_OK, or an error code.
  */
-Err ConnRing(const Conn *conn);
+Err NotifyConnection(const Conn *conn);
 
 /**
  * @brief Ends a session and frees everything it holds. Safe on a closed one.
  *
  * @param[in,out] conn Session.
  */
-void ConnClose(Conn *conn);
+void CloseConnection(Conn *conn);
 
 #ifdef __cplusplus
 }

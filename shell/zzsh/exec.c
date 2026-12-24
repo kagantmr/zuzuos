@@ -75,9 +75,9 @@ static void IntrWatchOpen(IntrWatch *w, Handle ev)
                     .name = VarGet("TTY"),
                     .event = ev,
                     .event_bits = 1u << INTR_BIT};
-    if (TtyOpen(&w->conn, &spec) != ZUZU_OK)
+    if (OpenTty(&w->conn, &spec) != ZUZU_OK)
         return;
-    TtySetMode(&w->conn, TTY_ISIG);
+    SetTtyMode(&w->conn, TTY_ISIG);
     w->seen = w->conn.shm->down_ctl.intr_seq;
 }
 
@@ -103,7 +103,7 @@ static bool IntrWatchFired(IntrWatch *w)
  *
  * @param[in,out] w The watch.
  */
-static void IntrWatchClose(IntrWatch *w) { TtyClose(&w->conn); }
+static void IntrWatchClose(IntrWatch *w) { CloseTty(&w->conn); }
 /** @brief Longest environment handed to a child. */
 #define ENV_MAX 4096
 /** @brief Longest argument list handed to a child. */
@@ -117,7 +117,7 @@ bool ShEnsureFsd(void)
 {
     if (g_fsd.ready)
         return true;
-    return FsdConnect(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
+    return ConnectFs(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
 }
 
 FsdConn *ShFsd(void) { return &g_fsd; }
@@ -159,7 +159,7 @@ void ShPrintf(const char *fmt, ...)
     size_t off = 0;
     while (off < (size_t)n) {
         uint32_t put = 0;
-        if (FsdWrite(&g_fsd, (uint32_t)g_out_fd, buf + off, (uint32_t)n - (uint32_t)off, &put) !=
+        if (WriteFile(&g_fsd, (uint32_t)g_out_fd, buf + off, (uint32_t)n - (uint32_t)off, &put) !=
                 ZUZU_OK ||
             put == 0)
             return;
@@ -176,14 +176,14 @@ void ShPrintf(const char *fmt, ...)
  */
 static bool StatPath(const char *path, FsdStat *st)
 {
-    return ShEnsureFsd() && strlen(path) < PATH_MAX_LEN && FsdGetStat(&g_fsd, path, st) == ZUZU_OK;
+    return ShEnsureFsd() && strlen(path) < PATH_MAX_LEN && GetFileStat(&g_fsd, path, st) == ZUZU_OK;
 }
 
 bool ShChdir(const char *path)
 {
     char abs[PATH_MAX_LEN];
     FsdStat st;
-    if (!PathResolve(g_cwd, path, abs, sizeof(abs)))
+    if (!ResolvePath(g_cwd, path, abs, sizeof(abs)))
         return false;
     if (strcmp(abs, "/") != 0 && (!StatPath(abs, &st) || st.type != FSD_TYPE_DIR))
         return false;
@@ -200,7 +200,7 @@ bool ShFindProgram(const char *name, char *out, size_t cap)
 {
     FsdStat st;
     if (strchr(name, '/')) {
-        return PathResolve(g_cwd, name, out, cap) && StatPath(out, &st) && st.type == FSD_TYPE_FILE;
+        return ResolvePath(g_cwd, name, out, cap) && StatPath(out, &st) && st.type == FSD_TYPE_FILE;
     }
 
     const char *path = VarGet("PATH");
@@ -214,7 +214,7 @@ bool ShFindProgram(const char *name, char *out, size_t cap)
             memcpy(dir, path, dl);
             dir[dl] = '\0';
             if (snprintf(cand, sizeof(cand), "%s/%s", dir, name) < (int)sizeof(cand) &&
-                PathResolve(g_cwd, cand, out, cap) && StatPath(out, &st) &&
+                ResolvePath(g_cwd, cand, out, cap) && StatPath(out, &st) &&
                 st.type == FSD_TYPE_FILE)
                 return true;
         }
@@ -239,14 +239,14 @@ static Handle LoadImage(const char *path, size_t *len, bool *owned)
         return -1;
 
     *len = st.size;
-    Handle obj = ImgCacheGet(&g_images, path, st.size, st.mtime);
+    Handle obj = GetCachedImage(&g_images, path, st.size, st.mtime);
     if (obj >= 0) {
         *owned = false;
         return obj;
     }
-    if (FsdReadImage(&g_fsd, path, &obj, len) != ZUZU_OK)
+    if (ReadImageFile(&g_fsd, path, &obj, len) != ZUZU_OK)
         return -1;
-    *owned = !ImgCachePut(&g_images, path, st.size, st.mtime, obj);
+    *owned = !PutCachedImage(&g_images, path, st.size, st.mtime, obj);
     return obj;
 }
 
@@ -445,7 +445,7 @@ static int BiSource(int argc, char **argv)
         return 1;
     }
     char path[PATH_MAX_LEN];
-    if (!PathResolve(g_cwd, argv[1], path, sizeof(path))) {
+    if (!ResolvePath(g_cwd, argv[1], path, sizeof(path))) {
         ShPrintf("source: path too long\n");
         return 1;
     }
@@ -495,7 +495,7 @@ static int TestExpr(int n, char **a)
             return a[1][0] != '\0';
         if (strcmp(a[0], "-n") == 0)
             return a[1][0] == '\0';
-        bool have = PathResolve(g_cwd, a[1], path, sizeof(path)) && StatPath(path, &st);
+        bool have = ResolvePath(g_cwd, a[1], path, sizeof(path)) && StatPath(path, &st);
         if (strcmp(a[0], "-e") == 0)
             return !have;
         if (strcmp(a[0], "-f") == 0)
@@ -581,13 +581,13 @@ static int BiTftp(int argc, char **argv)
     const char *base = strrchr(file, '/');
     const char *dest = argc - i == 2 ? argv[i + 1] : (base ? base + 1 : file);
     char path[PATH_MAX_LEN];
-    if (!PathResolve(g_cwd, dest, path, sizeof(path)) || !ShEnsureFsd()) {
+    if (!ResolvePath(g_cwd, dest, path, sizeof(path)) || !ShEnsureFsd()) {
         ShPrintf("tftp: %s: cannot open\n", dest);
         return 1;
     }
     if (TftpGet(ShFsd(), server, file, path) != 0)
         return 1;
-    ImgCacheDrop(&g_images, path);
+    DropCachedImage(&g_images, path);
     return 0;
 }
 
@@ -705,9 +705,9 @@ static int SpawnStage(const ShCmd *c, const PipeEnd *in, const PipeEnd *out, Han
     Err rc =
         SpawnProcessObjAttr(image, len, name, argbuf, argpos, (uint32_t)c->argc, &attr, pid, task);
     if (owned)
-        HandleClose(image);
+        SysCloseHandle(image);
     else if (rc != ZUZU_OK)
-        ImgCacheDrop(&g_images, path);
+        DropCachedImage(&g_images, path);
     if (rc != ZUZU_OK) {
         ShPrintf("zzsh: %s: cannot run (%s)\n", c->argv[0], StrToError(rc));
         return STATUS_CANNOT_RUN;
@@ -752,7 +752,7 @@ static bool PumpStep(Pump *pu)
     if (pu->in_active) {
         if (pu->ioff == pu->ilen && !pu->ieof) {
             uint32_t got = 0;
-            if (FsdRead(&g_fsd, pu->in_fd, pu->ibuf, sizeof(pu->ibuf), &got) != ZUZU_OK ||
+            if (ReadFile(&g_fsd, pu->in_fd, pu->ibuf, sizeof(pu->ibuf), &got) != ZUZU_OK ||
                 got == 0) {
                 pu->ieof = true;
             } else {
@@ -761,7 +761,7 @@ static bool PumpStep(Pump *pu)
             }
         }
         if (pu->ioff < pu->ilen) {
-            int n = PipeWrite(pu->in_pipe, pu->ibuf + pu->ioff, pu->ilen - pu->ioff, TIMEOUT_POLL);
+            int n = WritePipe(pu->in_pipe, pu->ibuf + pu->ioff, pu->ilen - pu->ioff, TIMEOUT_POLL);
             if (n > 0) {
                 pu->ioff += (size_t)n;
                 did = true;
@@ -771,7 +771,7 @@ static bool PumpStep(Pump *pu)
             }
         }
         if (pu->ieof && pu->ioff == pu->ilen) {
-            PipeMarkClosed(pu->in_pipe, PIPE_WRITER);
+            MarkPipeClosed(pu->in_pipe, PIPE_WRITER);
             pu->in_active = false;
             did = true;
         }
@@ -781,7 +781,7 @@ static bool PumpStep(Pump *pu)
         if (pu->feed[i].active) {
             const Capture *cp = pu->feed[i].cap;
             if (pu->feed[i].off < cp->len) {
-                int n = PipeWrite(pu->feed[i].w, cp->buf + pu->feed[i].off,
+                int n = WritePipe(pu->feed[i].w, cp->buf + pu->feed[i].off,
                                   cp->len - pu->feed[i].off, TIMEOUT_POLL);
                 if (n > 0) {
                     pu->feed[i].off += (size_t)n;
@@ -791,14 +791,14 @@ static bool PumpStep(Pump *pu)
                 }
             }
             if (pu->feed[i].off >= cp->len) {
-                PipeMarkClosed(pu->feed[i].w, PIPE_WRITER);
+                MarkPipeClosed(pu->feed[i].w, PIPE_WRITER);
                 pu->feed[i].active = false;
                 did = true;
             }
         }
         if (pu->drain[i].active) {
             uint8_t sink[256];
-            int n = PipeRead(pu->drain[i].r, sink, sizeof(sink), TIMEOUT_POLL);
+            int n = ReadPipe(pu->drain[i].r, sink, sizeof(sink), TIMEOUT_POLL);
             if (n > 0) {
                 did = true;
             } else if (n == 0) {
@@ -810,12 +810,12 @@ static bool PumpStep(Pump *pu)
 
     if (pu->out_active) {
         uint8_t buf[512];
-        int n = PipeRead(pu->out_pipe, buf, sizeof(buf), TIMEOUT_POLL);
+        int n = ReadPipe(pu->out_pipe, buf, sizeof(buf), TIMEOUT_POLL);
         if (n > 0) {
             size_t off = 0;
             while (off < (size_t)n) {
                 uint32_t put = 0;
-                if (FsdWrite(&g_fsd, pu->out_fd, buf + off, (uint32_t)n - (uint32_t)off, &put) !=
+                if (WriteFile(&g_fsd, pu->out_fd, buf + off, (uint32_t)n - (uint32_t)off, &put) !=
                         ZUZU_OK ||
                     put == 0)
                     break;
@@ -856,8 +856,8 @@ static bool PumpBusy(const Pump *pu)
 static bool OpenRedirect(const char *file, uint32_t mode, uint32_t *fd)
 {
     char path[PATH_MAX_LEN];
-    if (!PathResolve(g_cwd, file, path, sizeof(path)) || !ShEnsureFsd() ||
-        FsdOpen(&g_fsd, path, mode, fd) != ZUZU_OK) {
+    if (!ResolvePath(g_cwd, file, path, sizeof(path)) || !ShEnsureFsd() ||
+        OpenFile(&g_fsd, path, mode, fd) != ZUZU_OK) {
         ShPrintf("zzsh: %s: cannot open\n", file);
         return false;
     }
@@ -901,7 +901,7 @@ static int RunInShell(const ShCmd *c)
     int rc = FindBuiltin(c->argv[0])(c->argc, (char **)c->argv);
     if (c->out) {
         g_out_fd = -1;
-        FsdClose(&g_fsd, fd);
+        CloseFile(&g_fsd, fd);
     }
     return rc;
 }
@@ -971,7 +971,7 @@ static int RunPrograms(const ShPipeline *pl)
             FSD_MODE_WRITE | (last->append ? FSD_MODE_OPEN_APPEND : FSD_MODE_CREATE_ALWAYS);
         if (!OpenRedirect(last->out, mode, &out_fd)) {
             if (in_open)
-                FsdClose(&g_fsd, in_fd);
+                CloseFile(&g_fsd, in_fd);
             return 1;
         }
         out_open = true;
@@ -1033,8 +1033,8 @@ static int RunPrograms(const ShPipeline *pl)
         for (int i = 0; i < started; i++) {
             if (is_builtin[i])
                 continue;
-            HandleDestroy((Handle)pid[i]);
-            HandleClose(task[i]);
+            DestroyHandle((Handle)pid[i]);
+            SysCloseHandle(task[i]);
         }
         started = 0;
         status[0] = spawn_status;
@@ -1067,13 +1067,13 @@ static int RunPrograms(const ShPipeline *pl)
         }
     }
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     unsigned live = 0;
     for (int i = 0; i < started; i++) {
         if (is_builtin[i])
             continue;
         if (ev < 0 || Bind(EVENT_TASK, ev, task[i], (uint32_t)i) != ZUZU_OK) {
-            HandleDestroy((Handle)pid[i]); /* cannot be watched: end it rather than hang */
+            DestroyHandle((Handle)pid[i]); /* cannot be watched: end it rather than hang */
             status[i] = STATUS_CANNOT_RUN;
             continue;
         }
@@ -1095,11 +1095,11 @@ static int RunPrograms(const ShPipeline *pl)
         if (kill_at && (wait == TIMEOUT_INFINITE || wait > INTR_GRACE_MS))
             wait = INTR_GRACE_MS;
         EventWaitResult r = WaitOnEvent(ev, wait, 0, false);
-        if (kill_at && UptimeMs() >= kill_at) {
+        if (kill_at && GetUptimeMs() >= kill_at) {
             kill_at = 0;
             for (int i = 0; i < started; i++) {
                 if (live & (1u << i))
-                    HandleDestroy((Handle)pid[i]);
+                    DestroyHandle((Handle)pid[i]);
             }
         }
         if (r.status != ZUZU_OK) {
@@ -1110,9 +1110,9 @@ static int RunPrograms(const ShPipeline *pl)
         if ((r.bits & (1u << INTR_BIT)) && IntrWatchFired(&intr)) {
             interrupted = true;
             if (!kill_at)
-                kill_at = UptimeMs() + INTR_GRACE_MS;
+                kill_at = GetUptimeMs() + INTR_GRACE_MS;
             else
-                kill_at = UptimeMs();
+                kill_at = GetUptimeMs();
         }
         for (int i = 0; i < started; i++) {
             if (!(live & (1u << i)) || !(r.bits & (1u << i)))
@@ -1123,24 +1123,24 @@ static int RunPrograms(const ShPipeline *pl)
                 status[i] = STATUS_INTERRUPTED;
             /* stage i's output pipe loses its writer, and its input pipe its reader */
             if (i < n - 1)
-                PipeMarkClosed(&pw[i], PIPE_WRITER);
+                MarkPipeClosed(&pw[i], PIPE_WRITER);
             else if (out_open)
-                PipeMarkClosed(&pw[out_pipe], PIPE_WRITER);
+                MarkPipeClosed(&pw[out_pipe], PIPE_WRITER);
             if (i > 0)
-                PipeMarkClosed(&pr[i - 1], PIPE_READER);
+                MarkPipeClosed(&pr[i - 1], PIPE_READER);
             else if (in_open)
-                PipeMarkClosed(&pr[in_pipe], PIPE_READER);
+                MarkPipeClosed(&pr[in_pipe], PIPE_READER);
         }
     }
     IntrWatchClose(&intr);
     for (int i = 0; i < started; i++) {
         if (is_builtin[i])
             continue;
-        HandleClose(task[i]);
-        HandleDestroy((Handle)pid[i]);
+        SysCloseHandle(task[i]);
+        DestroyHandle((Handle)pid[i]);
     }
     if (ev >= 0)
-        HandleClose(ev);
+        SysCloseHandle(ev);
     if (is_builtin[n - 1] && !out_open && cap[n - 1].len > 0)
         printf("%.*s", (int)cap[n - 1].len, cap[n - 1].buf);
 
@@ -1152,9 +1152,9 @@ cleanup:
         ClosePipe(&pr[i]);
     }
     if (in_open)
-        FsdClose(&g_fsd, in_fd);
+        CloseFile(&g_fsd, in_fd);
     if (out_open)
-        FsdClose(&g_fsd, out_fd);
+        CloseFile(&g_fsd, out_fd);
     return status[started > 0 ? started - 1 : 0];
 
 fail_pipes:
@@ -1164,9 +1164,9 @@ fail_pipes:
         ClosePipe(&pr[i]);
     }
     if (in_open)
-        FsdClose(&g_fsd, in_fd);
+        CloseFile(&g_fsd, in_fd);
     if (out_open)
-        FsdClose(&g_fsd, out_fd);
+        CloseFile(&g_fsd, out_fd);
     return STATUS_CANNOT_RUN;
 }
 
@@ -1226,22 +1226,23 @@ int ShSource(const char *path)
     FsdStat st;
     uint32_t fd = 0;
     if (!StatPath(path, &st) || st.type != FSD_TYPE_FILE || st.size > SCRIPT_MAX ||
-        FsdOpen(&g_fsd, path, FSD_MODE_READ, &fd) != ZUZU_OK)
+        OpenFile(&g_fsd, path, FSD_MODE_READ, &fd) != ZUZU_OK)
         return -1;
 
     char *text = malloc(st.size + 1);
     if (!text) {
-        FsdClose(&g_fsd, fd);
+        CloseFile(&g_fsd, fd);
         return -1;
     }
     size_t len = 0;
     while (len < st.size) {
         uint32_t got = 0;
-        if (FsdRead(&g_fsd, fd, text + len, (uint32_t)(st.size - len), &got) != ZUZU_OK || got == 0)
+        if (ReadFile(&g_fsd, fd, text + len, (uint32_t)(st.size - len), &got) != ZUZU_OK ||
+            got == 0)
             break;
         len += got;
     }
-    FsdClose(&g_fsd, fd);
+    CloseFile(&g_fsd, fd);
     text[len] = '\0';
 
     int rc = 0;

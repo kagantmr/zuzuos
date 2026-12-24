@@ -26,7 +26,7 @@ extern "C" {
  * @param[in]  out_size Size of @p out.
  * @return true on success, false if a part or the whole path does not fit.
  */
-bool PathNormalize(const char *path, char *out, size_t out_size);
+bool NormalizePath(const char *path, char *out, size_t out_size);
 
 /**
  * @brief Turns @p path into a clean absolute path, taking a relative one from @p cwd.
@@ -37,7 +37,7 @@ bool PathNormalize(const char *path, char *out, size_t out_size);
  * @param[in]  out_size Size of @p out.
  * @return true on success, false if it does not fit.
  */
-bool PathResolve(const char *cwd, const char *path, char *out, size_t out_size);
+bool ResolvePath(const char *cwd, const char *path, char *out, size_t out_size);
 
 #ifdef __cplusplus
 }

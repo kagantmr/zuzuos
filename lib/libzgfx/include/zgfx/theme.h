@@ -5,7 +5,7 @@
  * Every theme has the same Windows 98 shape (raised bevels, gradient title bars, square
  * corners); themes differ in colour.
  *
- * wm owns the current theme; programs read it with WinGetTheme() and are told about a change by
+ * wm owns the current theme; programs read it with GetWmTheme() and are told about a change by
  * WM_EVT_THEME. Colours are 0xRRGGBB.
  */
 
@@ -21,15 +21,15 @@ extern "C" {
 #include <zuzu/types.h>
 
 /** @brief Number of built-in themes. @return The count. */
-uint32_t ThemeCount(void);
+uint32_t GetThemeCount(void);
 
 /**
  * @brief A built-in theme by position.
  *
- * @param[in] index 0 to ThemeCount() - 1; 0 is the default.
+ * @param[in] index 0 to GetThemeCount() - 1; 0 is the default.
  * @return The theme, or NULL past the end.
  */
-const Theme *ThemeAt(uint32_t index);
+const Theme *GetThemeAt(uint32_t index);
 
 /**
  * @brief A built-in theme by name.
@@ -37,7 +37,7 @@ const Theme *ThemeAt(uint32_t index);
  * @param[in] name Theme name.
  * @return The theme, or NULL if there is none by that name.
  */
-const Theme *ThemeFind(const char *name);
+const Theme *FindTheme(const char *name);
 
 /** @brief File that keeps the chosen theme's name across boots. */
 #define THEME_SETTING_PATH "/settings/theme"
@@ -48,7 +48,7 @@ const Theme *ThemeFind(const char *name);
  * @param[in] name Theme name.
  * @return ZUZU_OK, or an fsd error.
  */
-Err ThemeSave(const char *name);
+Err SaveTheme(const char *name);
 
 /**
  * @brief Reads the saved theme name.
@@ -57,7 +57,7 @@ Err ThemeSave(const char *name);
  * @param[in]  size Size of @p name.
  * @return ZUZU_OK, or an fsd error.
  */
-Err ThemeLoadSaved(char *name, uint32_t size);
+Err LoadSavedTheme(char *name, uint32_t size);
 
 #ifdef __cplusplus
 }

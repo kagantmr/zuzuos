@@ -45,7 +45,7 @@ void NetifSendFilter(NetInterface *n)
     NicShm *shm = n->drv.session->shm.ptr;
     shm->filter = n->filter;
     __atomic_fetch_add(&shm->filter_seq, 1, __ATOMIC_RELEASE);
-    SessionRing(n->drv.session);
+    NotifySession(n->drv.session);
 }
 
 NetInterface *NetifDefault(void)

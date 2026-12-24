@@ -13,7 +13,7 @@ static uint32_t g_count;
 static void MarkCurrent(void)
 {
     for (uint32_t i = 0; i < g_count; i++) {
-        if (strcmp(ThemeAt(i)->name, ZzTheme()->name) == 0)
+        if (strcmp(GetThemeAt(i)->name, GetZzTheme()->name) == 0)
             lv_obj_add_state(g_buttons[i], LV_STATE_CHECKED);
         else
             lv_obj_remove_state(g_buttons[i], LV_STATE_CHECKED);
@@ -22,13 +22,13 @@ static void MarkCurrent(void)
 
 static void Picked(lv_event_t *e)
 {
-    const Theme *theme = ThemeAt((uint32_t)(uintptr_t)lv_event_get_user_data(e));
-    Err rc = WinSetTheme(LvWinConn(), theme->name);
+    const Theme *theme = GetThemeAt((uint32_t)(uintptr_t)lv_event_get_user_data(e));
+    Err rc = SetWmTheme(GetLvWinConn(), theme->name);
     if (rc != ZUZU_OK) {
         lv_label_set_text_fmt(g_status, "Could not apply %s: %s", theme->name, StrToError(rc));
         return;
     }
-    rc = ThemeSave(theme->name);
+    rc = SaveTheme(theme->name);
     if (rc == ZUZU_OK)
         lv_label_set_text_fmt(g_status, "Using %s.", theme->name);
     else
@@ -42,7 +42,7 @@ static void Swatch(lv_obj_t *parent, uint32_t rgb)
     lv_obj_remove_style_all(s);
     lv_obj_set_size(s, 14, 14);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s, ZzColor(rgb), 0);
+    lv_obj_set_style_bg_color(s, GetZzColor(rgb), 0);
     lv_obj_set_style_border_width(s, 1, 0);
     lv_obj_set_style_border_color(s, lv_color_black(), 0);
     lv_obj_set_clickable(s, false);
@@ -53,12 +53,12 @@ static void Build(lv_obj_t *parent)
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 10, 0);
 
-    lv_obj_t *group = ZzGroup(parent, "Theme");
+    lv_obj_t *group = CreateZzGroup(parent, "Theme");
     lv_obj_set_width(group, LV_PCT(100));
     lv_obj_set_flex_grow(group, 1);
-    g_count = ThemeCount() < MAX_THEMES ? ThemeCount() : MAX_THEMES;
+    g_count = GetThemeCount() < MAX_THEMES ? GetThemeCount() : MAX_THEMES;
     for (uint32_t i = 0; i < g_count; i++) {
-        const Theme *t = ThemeAt(i);
+        const Theme *t = GetThemeAt(i);
         lv_obj_t *btn = lv_button_create(group);
         lv_obj_set_size(btn, LV_PCT(100), 36);
         lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
@@ -77,7 +77,7 @@ static void Build(lv_obj_t *parent)
     }
 
     g_status = lv_label_create(parent);
-    ZzAddStyle(g_status, ZZ_STYLE_DIM);
+    AddZzStyle(g_status, ZZ_STYLE_DIM);
     lv_obj_set_width(g_status, LV_PCT(100));
     lv_label_set_long_mode(g_status, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(g_status, "Pick a theme. It is saved and used again at the next boot.");
@@ -87,10 +87,10 @@ static void Build(lv_obj_t *parent)
 int main(void)
 {
     WinSpec spec = {.width = 420, .height = 320, .layer = WM_LAYER_NORMAL, .title = "Appearance"};
-    if (LvWinOpen(&spec) != ZUZU_OK)
+    if (OpenLvWin(&spec) != ZUZU_OK)
         return 1;
-    Build(ZzRoot());
-    LvWinOnTheme(MarkCurrent);
-    LvWinRun();
+    Build(CreateZzRoot());
+    SetLvWinThemeHandler(MarkCurrent);
+    RunLvWin();
     return 0;
 }

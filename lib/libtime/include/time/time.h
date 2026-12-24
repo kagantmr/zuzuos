@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/** @brief Gap between two looks for timesvc in TimeRead(), in milliseconds. */
+/** @brief Gap between two looks for timesvc in ReadTime(), in milliseconds. */
 #define TIME_RETRY_MS 1000u
 
 /**
@@ -22,16 +22,16 @@ extern "C" {
  *
  * @return The page, mapped for the rest of the program, or NULL.
  */
-const TimePage *TimeMapPage(void);
+const TimePage *MapTimePage(void);
 
 /**
  * @brief Reads the current time.
  *
- * @param[in]  p   Page from TimeMapPage().
+ * @param[in]  p   Page from MapTimePage().
  * @param[out] out Receives the Unix time in microseconds, UTC; only written on success.
  * @return true on success, false until timesvc's first sync.
  */
-bool TimeNowUs(const TimePage *p, int64_t *out);
+bool ReadTimePage(const TimePage *p, int64_t *out);
 
 /**
  * @brief Reads the current time, finding timesvc on first use.
@@ -42,7 +42,7 @@ bool TimeNowUs(const TimePage *p, int64_t *out);
  * @param[out] out Receives the Unix time in microseconds, UTC; only written on success.
  * @return true on success, false while the time is not known.
  */
-bool TimeRead(int64_t *out);
+bool ReadTime(int64_t *out);
 
 #ifdef __cplusplus
 }

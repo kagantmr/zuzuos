@@ -28,17 +28,17 @@ typedef struct {
  * @param[in]  size Bytes wanted, rounded up to whole pages.
  * @return ZUZU_OK, or an error code; @p shm is empty on failure.
  */
-Err ShmCreate(Shm *shm, size_t size);
+Err CreateSharedMemory(Shm *shm, size_t size);
 
 /**
- * @brief ShmCreate() with memory flags.
+ * @brief CreateSharedMemory() with memory flags.
  *
  * @param[out] shm   Receives the memory.
  * @param[in]  size  Bytes wanted, rounded up to whole pages.
  * @param[in]  flags MEM_* bits.
  * @return ZUZU_OK, or an error code.
  */
-Err ShmAlloc(Shm *shm, size_t size, uint32_t flags);
+Err AllocSharedMemory(Shm *shm, size_t size, uint32_t flags);
 
 /**
  * @brief Maps a memory object received from another program.
@@ -48,14 +48,14 @@ Err ShmAlloc(Shm *shm, size_t size, uint32_t flags);
  * @param[in]  prot PROT_* bits.
  * @return ZUZU_OK, or an error code; @p shm is empty on failure.
  */
-Err ShmMap(Shm *shm, Handle mem, uint32_t prot);
+Err MapSharedMemory(Shm *shm, Handle mem, uint32_t prot);
 
 /**
  * @brief Unmaps the memory and closes its handle. Safe on an empty Shm.
  *
  * @param[in,out] shm Memory to free; empty afterwards.
  */
-void ShmFree(Shm *shm);
+void FreeSharedMemory(Shm *shm);
 
 #ifdef __cplusplus
 }

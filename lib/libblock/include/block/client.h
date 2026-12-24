@@ -29,7 +29,7 @@ typedef struct {
  * @param[in]  timeout How long to wait for the driver, in milliseconds.
  * @return ZUZU_OK, ERR_NOENT if no driver came, or another error code.
  */
-Err BlockOpen(BlockDev *dev, const char *name, Duration timeout);
+Err OpenBlockDevice(BlockDev *dev, const char *name, Duration timeout);
 
 /**
  * @brief Reads blocks to the start of the transfer buffer.
@@ -39,7 +39,7 @@ Err BlockOpen(BlockDev *dev, const char *name, Duration timeout);
  * @param[in] count Number of blocks; they must fit in the buffer.
  * @return ZUZU_OK, or an error code.
  */
-Err BlockRead(const BlockDev *dev, uint32_t lba, uint32_t count);
+Err ReadBlocks(const BlockDev *dev, uint32_t lba, uint32_t count);
 
 /**
  * @brief Writes blocks from the start of the transfer buffer.
@@ -49,14 +49,14 @@ Err BlockRead(const BlockDev *dev, uint32_t lba, uint32_t count);
  * @param[in] count Number of blocks; they must fit in the buffer.
  * @return ZUZU_OK, or an error code.
  */
-Err BlockWrite(const BlockDev *dev, uint32_t lba, uint32_t count);
+Err WriteBlocks(const BlockDev *dev, uint32_t lba, uint32_t count);
 
 /**
  * @brief Unmaps the buffer and closes the port.
  *
  * @param[in,out] dev Device.
  */
-void BlockClose(BlockDev *dev);
+void CloseBlockDevice(BlockDev *dev);
 
 #ifdef __cplusplus
 }

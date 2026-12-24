@@ -11,7 +11,7 @@
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>
 
-/** @brief Lowest level LogWrite() prints; set with LogSetLevel(). */
+/** @brief Lowest level WriteLog() prints; set with SetLogLevel(). */
 static LogLevel g_min_level = CONFIG_LOG_LEVEL;
 
 /** @brief How long to wait before looking for logsvc again after it was not there. */
@@ -21,7 +21,7 @@ static LogLevel g_min_level = CONFIG_LOG_LEVEL;
 static LogWriter g_writer;
 /** @brief Earliest time to look for logsvc again. */
 static uint64_t g_retry_us;
-/** @brief LogWrite() is running: a nested call falls back to stdout. */
+/** @brief WriteLog() is running: a nested call falls back to stdout. */
 static bool g_busy;
 
 /**
@@ -33,12 +33,12 @@ static bool LogsvcEnsure(const char *tag)
 {
     if (g_writer.conn.open)
         return true;
-    uint64_t now = UptimeUs();
+    uint64_t now = GetUptimeUs();
     if (now < g_retry_us)
         return false;
     g_retry_us = now + LOGSVC_RETRY_US;
 
-    return LogWriterOpen(&g_writer, tag) == ZUZU_OK;
+    return OpenLogWriter(&g_writer, tag) == ZUZU_OK;
 }
 
 /**
@@ -54,16 +54,16 @@ static bool LogsvcSend(LogLevel level, const char *tag, const char *msg, uint16_
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!LogsvcEnsure(tag))
             return false;
-        Err rc = LogWriterPut(&g_writer, (uint8_t)level, tag, msg, len);
+        Err rc = PutLogRecord(&g_writer, (uint8_t)level, tag, msg, len);
         if (rc != ERR_DEAD)
             return true; /* ERR_BUFFULL is counted in the pipe: the record is dropped by design */
-        LogWriterClose(&g_writer);
+        CloseLogWriter(&g_writer);
         g_retry_us = 0;
     }
     return false;
 }
 
-void LogShutdown(void) { LogWriterClose(&g_writer); }
+void ShutdownLog(void) { CloseLogWriter(&g_writer); }
 
 /**
  * @brief Returns the fixed-width label printed for a level.
@@ -117,11 +117,11 @@ static const char *LevelToStyle(LogLevel level)
     }
 }
 
-void LogSetLevel(LogLevel min_level) { g_min_level = min_level; }
+void SetLogLevel(LogLevel min_level) { g_min_level = min_level; }
 
-LogLevel LogGetLevel(void) { return g_min_level; }
+LogLevel GetLogLevel(void) { return g_min_level; }
 
-void LogWrite(LogLevel level, const char *tag, const char *fmt, ...)
+void WriteLog(LogLevel level, const char *tag, const char *fmt, ...)
 {
     if (level < g_min_level)
         return;
@@ -148,7 +148,7 @@ void LogWrite(LogLevel level, const char *tag, const char *fmt, ...)
     const char *lvl_label = LevelToLabel(level);
     const char *lvl_style = LevelToStyle(level);
     const char *safe_tag = tag ? tag : "";
-    unsigned long long ticks = (unsigned long long)UptimeMs();
+    unsigned long long ticks = (unsigned long long)GetUptimeMs();
 
     char line_buf[256];
 #pragma GCC diagnostic push

@@ -11,10 +11,10 @@
 /** @brief Mask for one event bit. */
 #define MASK(bit) (1u << (bit))
 
-Err LoopInit(Loop *loop)
+Err InitLoop(Loop *loop)
 {
     *loop = (Loop){.event = HANDLE_NONE};
-    return EventNew(&loop->event);
+    return CreateEvent(&loop->event);
 }
 
 /**
@@ -40,20 +40,20 @@ static Err TakeBit(Loop *loop, uint32_t avoid, LoopFn fn, void *ctx, uint32_t *b
     return ERR_BUSY;
 }
 
-Err LoopReserve(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit)
+Err ReserveLoopBit(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit)
 {
     TRY(TakeBit(loop, 0, fn, ctx, bit));
     loop->bound |= MASK(*bit);
     return ZUZU_OK;
 }
 
-Err LoopAdd(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32_t *bit)
+Err AddLoopSource(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32_t *bit)
 {
     uint32_t b;
-    TRY(LoopReserve(loop, fn, ctx, &b));
+    TRY(ReserveLoopBit(loop, fn, ctx, &b));
     Err rc = Bind(type, loop->event, obj, b);
     if (rc != ZUZU_OK) {
-        LoopRemove(loop, b);
+        RemoveLoopSource(loop, b);
         return rc;
     }
     if (bit)
@@ -61,12 +61,12 @@ Err LoopAdd(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32
     return ZUZU_OK;
 }
 
-Err LoopAddBell(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit)
+Err AddLoopBell(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit)
 {
     return TakeBit(loop, loop->bound, fn, ctx, bit);
 }
 
-void LoopRemove(Loop *loop, uint32_t bit)
+void RemoveLoopSource(Loop *loop, uint32_t bit)
 {
     if (bit >= LOOP_MAX_SOURCES)
         return;
@@ -74,12 +74,12 @@ void LoopRemove(Loop *loop, uint32_t bit)
     loop->used &= ~MASK(bit);
 }
 
-void LoopAfterPass(Loop *loop, LoopFn fn, void *ctx)
+void SetLoopPassHandler(Loop *loop, LoopFn fn, void *ctx)
 {
     loop->after = (LoopSource){.fn = fn, .ctx = ctx};
 }
 
-void LoopTimerCancel(Loop *loop, LoopTimer *timer)
+void CancelLoopTimer(Loop *loop, LoopTimer *timer)
 {
     if (!timer->armed)
         return;
@@ -92,10 +92,10 @@ void LoopTimerCancel(Loop *loop, LoopTimer *timer)
     timer->armed = false;
 }
 
-void LoopTimerSet(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void *ctx)
+void SetLoopTimer(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void *ctx)
 {
-    LoopTimerCancel(loop, timer);
-    timer->due_ms = UptimeMs() + after;
+    CancelLoopTimer(loop, timer);
+    timer->due_ms = GetUptimeMs() + after;
     timer->fn = fn;
     timer->ctx = ctx;
     timer->armed = true;
@@ -114,24 +114,24 @@ void LoopTimerSet(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void 
  */
 static bool RunTimers(Loop *loop)
 {
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     uint32_t due = 0;
     for (const LoopTimer *t = loop->timers; t && t->due_ms <= now; t = t->next)
         due++;
     bool fired = false;
     for (; due > 0 && loop->timers && loop->timers->due_ms <= now; due--) {
         LoopTimer *t = loop->timers;
-        LoopTimerCancel(loop, t);
+        CancelLoopTimer(loop, t);
         t->fn(t->ctx);
         fired = true;
     }
     return fired;
 }
 
-Err LoopStep(Loop *loop, Duration timeout)
+Err StepLoop(Loop *loop, Duration timeout)
 {
     if (loop->timers) {
-        uint64_t now = UptimeMs();
+        uint64_t now = GetUptimeMs();
         uint64_t due = loop->timers->due_ms;
         uint64_t left = due > now ? due - now : 0;
         if (left < timeout)
@@ -154,10 +154,10 @@ Err LoopStep(Loop *loop, Duration timeout)
     return fired ? ZUZU_OK : ev.status;
 }
 
-Err LoopRun(Loop *loop)
+Err RunLoop(Loop *loop)
 {
     while (!loop->stopped) {
-        Err rc = LoopStep(loop, TIMEOUT_INFINITE);
+        Err rc = StepLoop(loop, TIMEOUT_INFINITE);
         if (rc != ZUZU_OK && rc != ERR_TIMEOUT)
             return rc;
     }
@@ -165,7 +165,7 @@ Err LoopRun(Loop *loop)
     return loop->result;
 }
 
-void LoopStop(Loop *loop, Err result)
+void StopLoop(Loop *loop, Err result)
 {
     loop->stopped = true;
     loop->result = result;

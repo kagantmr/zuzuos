@@ -26,7 +26,7 @@ typedef struct {
 typedef struct {
     Duration timeout; /**< Longest wait for a display in milliseconds. */
     Loop *loop;       /**< Loop to run @c on_bell on. */
-    LoopFn on_bell;   /**< Called when GfxEvents() may return something. */
+    LoopFn on_bell;   /**< Called when GetDisplayEvents() may return something. */
     void *ctx;        /**< Its argument. */
 } GfxSpec;
 
@@ -38,7 +38,7 @@ typedef struct {
  * @return ZUZU_OK, ERR_NOENT if no display appeared in time, ERR_BUSY if all VTs are taken, or
  *         another error code.
  */
-Err GfxOpen(GfxConn *c, const GfxSpec *spec);
+Err OpenDisplay(GfxConn *c, const GfxSpec *spec);
 
 /**
  * @brief Takes the events raised since the last call.
@@ -46,7 +46,7 @@ Err GfxOpen(GfxConn *c, const GfxSpec *spec);
  * @param[in] c Virtual terminal.
  * @return GFX_EVT_* bits.
  */
-uint32_t GfxEvents(const GfxConn *c);
+uint32_t GetDisplayEvents(const GfxConn *c);
 
 /**
  * @brief Reads input for this VT.
@@ -56,7 +56,7 @@ uint32_t GfxEvents(const GfxConn *c);
  * @param[in]  max Room in @p out.
  * @return The number of events read.
  */
-uint32_t GfxReadInput(const GfxConn *c, InputEvent *out, uint32_t max);
+uint32_t ReadDisplayInput(const GfxConn *c, InputEvent *out, uint32_t max);
 
 /**
  * @brief Shows another image from the next frame on.
@@ -65,7 +65,7 @@ uint32_t GfxReadInput(const GfxConn *c, InputEvent *out, uint32_t max);
  * @param[in] image Image to show.
  * @return ZUZU_OK, ERR_BUSY if a flip is pending or this VT is not active, or another error code.
  */
-Err GfxFlip(const GfxConn *c, uint32_t image);
+Err FlipDisplay(const GfxConn *c, uint32_t image);
 
 /**
  * @brief Turns GFX_EVT_VSYNC on or off.
@@ -74,7 +74,7 @@ Err GfxFlip(const GfxConn *c, uint32_t image);
  * @param[in] on Whether to raise it.
  * @return ZUZU_OK, ERR_BUSY if this VT is not active, or another error code.
  */
-Err GfxSetVsync(const GfxConn *c, bool on);
+Err SetDisplayVsync(const GfxConn *c, bool on);
 
 /**
  * @brief Answers GFX_EVT_DEACTIVATE once drawing has stopped.
@@ -82,14 +82,14 @@ Err GfxSetVsync(const GfxConn *c, bool on);
  * @param[in] c Virtual terminal.
  * @return ZUZU_OK, or an error code.
  */
-Err GfxDeactivated(const GfxConn *c);
+Err AckDisplayDeactivate(const GfxConn *c);
 
 /**
  * @brief Closes a virtual terminal. Safe on a closed one.
  *
  * @param[in,out] c Virtual terminal.
  */
-void GfxClose(GfxConn *c);
+void CloseDisplay(GfxConn *c);
 
 /**
  * @brief Reads the display's geometry and the number of the active VT, without opening one.
@@ -97,7 +97,7 @@ void GfxClose(GfxConn *c);
  * @param[out] info Receives it.
  * @return ZUZU_OK, ERR_NOENT if there is no display, or another error code.
  */
-Err GfxGetInfo(GfxInfo *info);
+Err GetDisplayInfo(GfxInfo *info);
 
 /**
  * @brief Makes a VT active. The switch may finish after the call returns.
@@ -106,7 +106,7 @@ Err GfxGetInfo(GfxInfo *info);
  * @return ZUZU_OK, ERR_NOENT if nobody has that VT, ERR_BUSY during another switch, or another
  *         error code.
  */
-Err GfxSwitch(uint32_t vt);
+Err SwitchDisplay(uint32_t vt);
 
 #ifdef __cplusplus
 }

@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-bool Ipv4ToBytes(const char *s, Ipv4Addr *out)
+bool ParseIpv4(const char *s, Ipv4Addr *out)
 {
     uint32_t addr = 0;
     for (int i = 0; i < 4; i++) {
@@ -29,7 +29,7 @@ bool Ipv4ToBytes(const char *s, Ipv4Addr *out)
     return true;
 }
 
-Ipv4Addr Ipv4PrefixMask(uint32_t prefix_len)
+Ipv4Addr GetIpv4PrefixMask(uint32_t prefix_len)
 {
     uint32_t mask = 0;
     for (uint32_t i = 0; i < 4 && prefix_len > 8 * i; i++) {
@@ -39,7 +39,7 @@ Ipv4Addr Ipv4PrefixMask(uint32_t prefix_len)
     return mask;
 }
 
-bool Ipv4ParseCidr(const char *s, Ipv4Addr *ip, uint32_t *prefix_len)
+bool ParseIpv4Cidr(const char *s, Ipv4Addr *ip, uint32_t *prefix_len)
 {
     const char *slash = strchr(s, '/');
     if (!slash)
@@ -59,10 +59,10 @@ bool Ipv4ParseCidr(const char *s, Ipv4Addr *ip, uint32_t *prefix_len)
         if (*p < '0' || *p > '9' || (prefix = prefix * 10 + (uint32_t)(*p - '0')) > 32)
             return false;
     }
-    if (!Ipv4ToBytes(buf, ip))
+    if (!ParseIpv4(buf, ip))
         return false;
     *prefix_len = prefix;
     return true;
 }
 
-void Ipv4ToStr(Ipv4Addr ip, char *buf) { (void)snprintf(buf, 16, "%u.%u.%u.%u", IP4(ip)); }
+void FormatIpv4(Ipv4Addr ip, char *buf) { (void)snprintf(buf, 16, "%u.%u.%u.%u", IP4(ip)); }

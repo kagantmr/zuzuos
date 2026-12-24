@@ -7,13 +7,13 @@
 #include <zuzu/zuzu.h>
 
 /* Raw-mode readers (full-screen editors) do their own echo and line editing. */
-int zuzu_console_set_raw(int enable) { return StdioSetRaw(enable); }
+int zuzu_console_set_raw(int enable) { return SetStdioRaw(enable); }
 
 /* Lets ttysvc hand the foreground to the next session, and tells the peers of any redirected
  * pipes this process is going away. */
-void ConsoleClose(void) { StdioFini(); }
+void ConsoleClose(void) { FinishStdio(); }
 
-void zuzu_console_on_interrupt(void (*handler)(void)) { StdioOnInterrupt(handler); }
+void zuzu_console_on_interrupt(void (*handler)(void)) { SetStdioInterruptHandler(handler); }
 
 static struct termios console_termios;
 static int console_termios_ready;
@@ -79,7 +79,7 @@ static uint32_t ConsoleTtyFlags(const struct termios *t)
 
 static int ConsoleIsTty(int fd)
 {
-    if (!StdioIsTty(fd)) {
+    if (!IsStdioTty(fd)) {
         errno = ENOTTY;
         return 0;
     }
@@ -91,9 +91,9 @@ int tcgetattr(int fd, struct termios *t)
     if (!ConsoleIsTty(fd))
         return -1;
 
-    uint32_t m = StdioMode();
-    if (TtyGetMode(StdioTtyConn(), &m) != ZUZU_OK)
-        m = StdioMode();
+    uint32_t m = GetStdioMode();
+    if (GetTtyMode(GetStdioTtyConn(), &m) != ZUZU_OK)
+        m = GetStdioMode();
     ConsoleTermiosInit();
     ConsoleApplyFlags(&console_termios, m);
     *t = console_termios;
@@ -108,7 +108,7 @@ int tcsetattr(int fd, int action, const struct termios *t)
 
     ConsoleTermiosInit();
     console_termios = *t;
-    if (StdioSetMode(ConsoleTtyFlags(t)) != 0) {
+    if (SetStdioMode(ConsoleTtyFlags(t)) != 0) {
         errno = EIO;
         return -1;
     }
@@ -157,7 +157,7 @@ int ioctl(int fd, unsigned long request, ...)
 
     uint32_t cols = 0;
     uint32_t rows = 0;
-    if (TtyGetWinsz(StdioTtyConn(), &cols, &rows) != ZUZU_OK || !arg) {
+    if (GetTtyWinsz(GetStdioTtyConn(), &cols, &rows) != ZUZU_OK || !arg) {
         errno = ENOTTY;
         return -1;
     }

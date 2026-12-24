@@ -11,7 +11,7 @@ static uint64_t g_tx_progress_ms;
 
 Err GenetTxInit(void)
 {
-    Err rc = DmaBufCreate(&g_tx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_TO_DEVICE, true);
+    Err rc = CreateDmaBuffer(&g_tx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_TO_DEVICE, true);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "tx buffer failed: %s", StrToError(rc));
         return rc;
@@ -42,7 +42,7 @@ void GenetTxRingStart(void)
     g_tx_prod = idx;
     g_tx_slot = idx & (GENET_RING_SIZE - 1);
     g_tx_cons_seen = idx;
-    g_tx_progress_ms = UptimeMs();
+    g_tx_progress_ms = GetUptimeMs();
 
     g_genet.tdma->ctrl = DMA_RING16_BUF_EN | DMA_EN;
     g_genet.umac->cmd |= CMD_TX_EN;
@@ -62,7 +62,7 @@ Err GenetTx(const void *frame, uint32_t len)
     }
 
     if (((g_tx_prod - cons) & GENET_IDX_MASK) == 0)
-        g_tx_progress_ms = UptimeMs();
+        g_tx_progress_ms = GetUptimeMs();
 
     uint8_t *buf = (uint8_t *)g_tx_buf.shm.ptr + (g_tx_slot * GENET_BUF_SIZE);
     memcpy(buf, frame, len);
@@ -70,7 +70,7 @@ Err GenetTx(const void *frame, uint32_t len)
         memset(buf + len, 0, GENET_MIN_FRAME - len);
         len = GENET_MIN_FRAME;
     }
-    TRY(DmaBufToDevice(&g_tx_buf, g_tx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)));
+    TRY(SyncDmaBufferToDevice(&g_tx_buf, g_tx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)));
 
     GenetDesc *d = &g_genet.tx_desc[g_tx_slot];
     d->addr_lo = (uint32_t)g_tx_buf.bus + (g_tx_slot * GENET_BUF_SIZE);
@@ -93,7 +93,7 @@ void GenetTxReclaim(void)
     g_genet.tx_completed += done;
     g_tx_cons_seen = cons;
     if (done > 0)
-        g_tx_progress_ms = UptimeMs();
+        g_tx_progress_ms = GetUptimeMs();
 }
 
 bool GenetTxStuck(uint64_t now)

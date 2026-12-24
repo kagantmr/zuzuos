@@ -112,7 +112,7 @@ static inline SvcResult WaitOn(Handle h, Duration timeout)
 }
 
 /**
- * @brief Tells whether a pointer returned by MemMap() or MemMapAnon() is an error.
+ * @brief Tells whether a pointer returned by MapMem() or MapAnonMem() is an error.
  *
  * Those calls return either an address or a negative Err cast to a pointer;
  * the error range is the top 4095 bytes of the address space.
@@ -120,21 +120,21 @@ static inline SvcResult WaitOn(Handle h, Duration timeout)
  * @param[in] p Pointer to test.
  * @return Non-zero if @p p encodes an error; recover it with `(Err)(intptr_t)p`.
  */
-static inline int PtrIsErr(const void *p) { return (VirtAddr)p >= (VirtAddr)(-4095); }
+static inline int IsErrPtr(const void *p) { return (VirtAddr)p >= (VirtAddr)(-4095); }
 
 #ifdef CONFIG_ZUZU_BENCH
 /**
  * @brief Clears the kernel's benchmark counters (CONFIG_ZUZU_BENCH builds only; a no-op otherwise).
  */
-static inline void BenchReset(void) { ArchInvokeSvc(SVC_BENCH, BENCH_RESET, 0, 0, 0); }
+static inline void ResetBench(void) { ArchInvokeSvc(SVC_BENCH, BENCH_RESET, 0, 0, 0); }
 /**
  * @brief Prints the kernel's benchmark counters to the kernel console
  *        (CONFIG_ZUZU_BENCH builds only; a no-op otherwise).
  */
-static inline void BenchDump(void) { ArchInvokeSvc(SVC_BENCH, BENCH_DUMP, 0, 0, 0); }
+static inline void DumpBench(void) { ArchInvokeSvc(SVC_BENCH, BENCH_DUMP, 0, 0, 0); }
 #else
-static inline void BenchReset(void) {}
-static inline void BenchDump(void) {}
+static inline void ResetBench(void) {}
+static inline void DumpBench(void) {}
 #endif
 
 /** @} */
@@ -149,7 +149,7 @@ static inline void BenchDump(void) {}
  *
  * @p marker is only applied when @p h is a port owned by the caller's space;
  * a server uses it to tell its callers apart. Any other handle keeps its
- * current marker. HandleDup() is the easier form.
+ * current marker. DuplicateHandle() is the easier form.
  *
  * @syscall_num SVC_MANAGEHANDLE / MNGHNDL_DUPLICATE
  * @syscall_group handle
@@ -163,7 +163,7 @@ static inline void BenchDump(void) {}
  * @retval ERR_BADHANDLE @p h is not a live handle.
  * @retval ERR_NOMEM     The caller's handle table is full.
  */
-static inline SvcResult HandleDuplicate(Handle h, HandlePerms perms, Marker marker)
+static inline SvcResult SysDuplicateHandle(Handle h, HandlePerms perms, Marker marker)
 {
     return ArchInvokeSvc4(SVC_MANAGEHANDLE, h, MNGHNDL_DUPLICATE, perms, (Register)marker);
 }
@@ -179,9 +179,9 @@ static inline SvcResult HandleDuplicate(Handle h, HandlePerms perms, Marker mark
  * @param[in] mask Permissions to keep; everything outside it is removed.
  * @return ZUZU_OK, or an error code.
  * @retval ERR_BADHANDLE @p h is not a live handle.
- * @retval ERR_BUSY Can't restrict because @p h is mapped, unmap or MemProtect before you Restrict.
+ * @retval ERR_BUSY Can't restrict because @p h is mapped, unmap or ProtectMem before you Restrict.
  */
-static inline Err HandleRestrict(Handle h, HandlePerms mask)
+static inline Err RestrictHandle(Handle h, HandlePerms mask)
 {
     return ArchInvokeSvc(SVC_MANAGEHANDLE, h, MNGHNDL_RESTRICT, mask, 0);
 }
@@ -204,7 +204,7 @@ static inline Err HandleRestrict(Handle h, HandlePerms mask)
  * @retval ERR_BADHANDLE @p h is not a live handle.
  * @retval ERR_BADARG    @p h names the caller's own space or one of its ancestors.
  */
-static inline Err HandleClose(Handle h)
+static inline Err SysCloseHandle(Handle h)
 {
     return ArchInvokeSvc(SVC_MANAGEHANDLE, h, MNGHNDL_CLOSE, 0, 0);
 }
@@ -213,7 +213,7 @@ static inline Err HandleClose(Handle h)
  * @brief Closes a handle and, for a space, tears the space down.
  *
  * Destroying a space kills all its tasks and releases everything it holds.
- * For any other object this is the same as HandleClose().
+ * For any other object this is the same as SysCloseHandle().
  *
  * @syscall_num SVC_MANAGEHANDLE / MNGHNDL_DESTROY
  * @syscall_group handle
@@ -225,7 +225,7 @@ static inline Err HandleClose(Handle h)
  * @retval ERR_BADARG    @p h names the caller's own space or one of its ancestors.
  * @retval ERR_NOPERM    @p h is a space handle without PERM_CNTL; the handle is kept.
  */
-static inline Err HandleDestroy(Handle h)
+static inline Err DestroyHandle(Handle h)
 {
     return ArchInvokeSvc(SVC_MANAGEHANDLE, h, MNGHNDL_DESTROY, 0, 0);
 }
@@ -260,25 +260,25 @@ static inline Err HandleDestroy(Handle h)
  * @retval ERR_NOPERM    DMA queries need PERM_MAP on the device handle.
  * @retval ERR_NOENT     No DMA mapping at that position or with that id.
  */
-static inline SvcResult HandleQueryAt(Handle h, QueryWhat what, size_t index)
+static inline SvcResult QueryHandleAt(Handle h, QueryWhat what, size_t index)
 {
     return ArchInvokeSvc4(SVC_MANAGEHANDLE, h, MNGHNDL_QUERY, what, (Register)index);
 }
 
 /**
- * @brief HandleQueryAt() for properties that take no index.
+ * @brief QueryHandleAt() for properties that take no index.
  *
  * @param[in] h    Handle to inspect.
  * @param[in] what Property to read.
- * @return As HandleQueryAt().
+ * @return As QueryHandleAt().
  */
-static inline SvcResult HandleQuery(Handle h, QueryWhat what) { return HandleQueryAt(h, what, 0); }
+static inline SvcResult QueryHandle(Handle h, QueryWhat what) { return QueryHandleAt(h, what, 0); }
 
 /**
  * @brief Copies a handle into another space's handle table.
  *
  * The copy keeps the marker of @p h. The receiving space has to learn the new
- * handle's value some other way (by convention, or a message). HandleGrantTo()
+ * handle's value some other way (by convention, or a message). GrantHandle()
  * is the easier form.
  *
  * @syscall_num SVC_MANAGEHANDLE / MNGHNDL_GRANT
@@ -296,60 +296,59 @@ static inline SvcResult HandleQuery(Handle h, QueryWhat what) { return HandleQue
  * @retval ERR_DEAD      The target space has been torn down.
  * @retval ERR_NOMEM     The target's handle table is full.
  */
-static inline SvcResult HandleGrant(Handle h, Handle target_space_handle, HandlePerms perms)
+static inline SvcResult SysGrantHandle(Handle h, Handle target_space_handle, HandlePerms perms)
 {
     return ArchInvokeSvc4(SVC_MANAGEHANDLE, h, MNGHNDL_GRANT, target_space_handle, perms);
 }
 
 /**
- * @brief HandleDuplicate() that stores the new handle in @p out.
+ * @brief SysDuplicateHandle() that stores the new handle in @p out.
  *
  * @param[in]  h      Handle to duplicate.
  * @param[in]  perms  Permissions for the copy.
  * @param[in]  marker Marker for the copy (own ports only).
  * @param[out] out    Receives the new handle on success; may be NULL.
- * @return As HandleDuplicate().
- * @see HandleDuplicate()
+ * @return As SysDuplicateHandle().
+ * @see SysDuplicateHandle()
  */
-static inline Err HandleDup(Handle h, HandlePerms perms, Marker marker, Handle *out)
+static inline Err DuplicateHandle(Handle h, HandlePerms perms, Marker marker, Handle *out)
 {
-    SvcResult r = HandleDuplicate(h, perms, marker);
+    SvcResult r = SysDuplicateHandle(h, perms, marker);
     if (r.r0 == ZUZU_OK && out)
         *out = (Handle)r.r1;
     return (Err)r.r0;
 }
 
 /**
- * @brief HandleGrant() that stores the target's handle value in @p out.
+ * @brief SysGrantHandle() that stores the target's handle value in @p out.
  *
  * @param[in]  h                   Handle to grant.
  * @param[in]  target_space_handle Space to receive it, with PERM_CNTL.
  * @param[in]  perms               Permissions for the copy.
  * @param[out] out                 Receives the handle's value in the target; may be NULL.
- * @return As HandleGrant().
- * @see HandleGrant()
+ * @return As SysGrantHandle().
+ * @see SysGrantHandle()
  */
-static inline Err HandleGrantTo(Handle h, Handle target_space_handle, HandlePerms perms,
-                                Handle *out)
+static inline Err GrantHandle(Handle h, Handle target_space_handle, HandlePerms perms, Handle *out)
 {
-    SvcResult r = HandleGrant(h, target_space_handle, perms);
+    SvcResult r = SysGrantHandle(h, target_space_handle, perms);
     if (r.r0 == ZUZU_OK && out)
         *out = (Handle)r.r1;
     return (Err)r.r0;
 }
 
 /**
- * @brief HandleQuery() that stores the value in @p out.
+ * @brief QueryHandle() that stores the value in @p out.
  *
  * @param[in]  h    Handle to inspect.
  * @param[in]  what Property to read.
  * @param[out] out  Receives the value on success; may be NULL.
- * @return As HandleQueryAt().
- * @see HandleQueryAt()
+ * @return As QueryHandleAt().
+ * @see QueryHandleAt()
  */
-static inline Err HandleQueryValue(Handle h, QueryWhat what, uint32_t *out)
+static inline Err QueryHandleValue(Handle h, QueryWhat what, uint32_t *out)
 {
-    SvcResult r = HandleQuery(h, what);
+    SvcResult r = QueryHandle(h, what);
     if (r.r0 == ZUZU_OK && out)
         *out = (uint32_t)r.r1;
     return (Err)r.r0;
@@ -360,12 +359,12 @@ static inline Err HandleQueryValue(Handle h, QueryWhat what, uint32_t *out)
  *
  * @param[in]  h   Memory object handle.
  * @param[out] out Receives the size on success; may be NULL.
- * @return As HandleQueryAt() with QUERY_SIZE.
+ * @return As QueryHandleAt() with QUERY_SIZE.
  */
-static inline Err HandleQuerySize(Handle h, size_t *out)
+static inline Err QueryHandleSize(Handle h, size_t *out)
 {
     uint32_t v = 0;
-    Err rc = HandleQueryValue(h, QUERY_SIZE, &v);
+    Err rc = QueryHandleValue(h, QUERY_SIZE, &v);
     if (rc == ZUZU_OK && out)
         *out = v;
     return rc;
@@ -377,10 +376,10 @@ static inline Err HandleQuerySize(Handle h, size_t *out)
  * @param[in] h Handle to test.
  * @return true if @p h is a live handle whose QUERY_STATUS is not ERR_DEAD.
  */
-static inline bool HandleIsAlive(Handle h)
+static inline bool IsHandleAlive(Handle h)
 {
     uint32_t st = 0;
-    return HandleQueryValue(h, QUERY_STATUS, &st) == ZUZU_OK && (Err)st != ERR_DEAD;
+    return QueryHandleValue(h, QUERY_STATUS, &st) == ZUZU_OK && (Err)st != ERR_DEAD;
 }
 
 /** @} */
@@ -391,7 +390,7 @@ static inline bool HandleIsAlive(Handle h)
  */
 
 /**
- * @brief Creates a task in a space. The task does not run until TaskStart().
+ * @brief Creates a task in a space. The task does not run until StartTask().
  *
  * Its priority and maximum priority start at the caller's, capped by the
  * space's maximum.
@@ -432,7 +431,7 @@ static inline Handle CreateTask(Handle space_handle)
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL.
  * @retval ERR_BUSY      The task has already been started.
  */
-static inline Err TaskStart(Handle h, void *entry, void *sp, Register r0, Register r1)
+static inline Err StartTask(Handle h, void *entry, void *sp, Register r0, Register r1)
 {
     KickstartArgs args = {
         .entry = entry,
@@ -460,7 +459,7 @@ static inline Err TaskStart(Handle h, void *entry, void *sp, Register r0, Regist
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL.
  * @retval ERR_BADARG    @p h is the caller itself or -1; use Quit() to end yourself.
  */
-static inline Err TaskKill(Handle h)
+static inline Err KillTask(Handle h)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_KILL, 0, 0);
 }
@@ -483,7 +482,7 @@ static inline Err TaskKill(Handle h)
  * @retval ERR_BADHANDLE @p h is not a live handle.
  * @retval ERR_BADTYPE   @p h is not a task.
  */
-static inline Err TaskSetPriority(Handle h, uint32_t val)
+static inline Err SetTaskPriority(Handle h, uint32_t val)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SET_PRIORITY, (Register)val, 0);
 }
@@ -502,7 +501,7 @@ static inline Err TaskSetPriority(Handle h, uint32_t val)
  * @retval ERR_BADHANDLE @p h is not a live handle.
  * @retval ERR_BADTYPE   @p h is not a task.
  */
-static inline Err TaskSetMaxPriority(Handle h, uint32_t val)
+static inline Err SetTaskMaxPriority(Handle h, uint32_t val)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SET_MAX_PRIO, (Register)val, 0);
 }
@@ -522,7 +521,7 @@ static inline Err TaskSetMaxPriority(Handle h, uint32_t val)
  * @retval ERR_BADTYPE   @p h is not a task.
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL, or @p slice_us is above the task's maximum timeslice.
  */
-static inline Err TaskSetTimeSlice(Handle h, uint32_t slice_us)
+static inline Err SetTaskTimeSlice(Handle h, uint32_t slice_us)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SET_TIMESLICE, (Register)slice_us, 0);
 }
@@ -530,7 +529,7 @@ static inline Err TaskSetTimeSlice(Handle h, uint32_t slice_us)
 /**
  * @brief Sets the longest timeslice a task may give itself; shortens its current slice if needed.
  *
- * New tasks inherit their creator's maximum. Like TaskSetMaxPriority(), a task can
+ * New tasks inherit their creator's maximum. Like SetTaskMaxPriority(), a task can
  * only hand out a maximum up to its own.
  *
  * @syscall_num SVC_MANAGETASK / MNGTASK_SET_MAX_TIMESLICE
@@ -545,13 +544,13 @@ static inline Err TaskSetTimeSlice(Handle h, uint32_t slice_us)
  * @retval ERR_BADHANDLE @p h is not a live handle.
  * @retval ERR_BADTYPE   @p h is not a task.
  */
-static inline Err TaskSetMaxTimeSlice(Handle h, uint32_t max_us)
+static inline Err SetTaskMaxTimeSlice(Handle h, uint32_t max_us)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SET_MAX_TIMESLICE, (Register)max_us, 0);
 }
 
 /**
- * @brief Stops a task until TaskResume().
+ * @brief Stops a task until ResumeTask().
  *
  * A task blocked in a syscall stays blocked; if it is woken while suspended,
  * its result is delivered but it does not run until resumed. A task may
@@ -569,7 +568,7 @@ static inline Err TaskSetMaxTimeSlice(Handle h, uint32_t max_us)
  * @retval ERR_DEAD      The task has exited.
  * @retval ERR_BADARG    The task was never started or has faulted, or @p h is -1.
  */
-static inline Err TaskSuspend(Handle h)
+static inline Err SuspendTask(Handle h)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SUSPEND, 0, 0);
 }
@@ -578,7 +577,7 @@ static inline Err TaskSuspend(Handle h)
  * @brief Lets a suspended task run again, or continues a faulted task.
  *
  * Continuing a faulted task also unfreezes its space; fix its registers with
- * TaskSetRegs() first, or it faults again.
+ * SetTaskRegs() first, or it faults again.
  *
  * @syscall_num SVC_MANAGETASK / MNGTASK_RESUME
  * @syscall_group task
@@ -591,7 +590,7 @@ static inline Err TaskSuspend(Handle h)
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL.
  * @retval ERR_BADARG    The task is neither suspended nor faulted, or @p h is -1.
  */
-static inline Err TaskResume(Handle h)
+static inline Err ResumeTask(Handle h)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_RESUME, 0, 0);
 }
@@ -613,7 +612,7 @@ static inline Err TaskResume(Handle h)
  * @retval ERR_BADTYPE   @p h is not a task.
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL.
  */
-static inline Err TaskGetRegs(Handle h, TaskRegs *out)
+static inline Err GetTaskRegs(Handle h, TaskRegs *out)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_GET_REGS, (Register)(VirtAddr)out, 0);
 }
@@ -639,7 +638,7 @@ static inline Err TaskGetRegs(Handle h, TaskRegs *out)
  * @retval ERR_BADTYPE   @p h is not a task.
  * @retval ERR_NOPERM    @p h lacks PERM_CNTL.
  */
-static inline Err TaskSetRegs(Handle h, const TaskRegs *in)
+static inline Err SetTaskRegs(Handle h, const TaskRegs *in)
 {
     return ArchInvokeSvc(SVC_MANAGETASK, h, MNGTASK_SET_REGS, (Register)(VirtAddr)in, 0);
 }
@@ -683,7 +682,7 @@ static inline TaskWaitResult WaitOnTask(Handle task, Duration timeout)
 /**
  * @brief Creates an empty space.
  *
- * Fill it with MemInjectObj() / MemInjectBytes(), then add tasks with
+ * Fill it with InjectMemObj() / InjectMemBytes(), then add tasks with
  * CreateTask(). Its maximum priority is the caller's.
  *
  * @syscall_num SVC_CREATE / OBJECT_SPACE
@@ -771,7 +770,7 @@ static inline Handle CreateMem(size_t page_count, CreateMemoryFlags flags)
  *                       PERM_EXEC to map executable.
  * @param[in] hint_va    Page-aligned address to map at, or 0 to let the kernel choose.
  * @param[in] prot       PROT_READ / PROT_WRITE / PROT_EXEC, but never writable and executable.
- * @return The mapped address, or an error encoded as a pointer; check with PtrIsErr().
+ * @return The mapped address, or an error encoded as a pointer; check with IsErrPtr().
  * @retval ERR_BADHANDLE @p mem_handle is not a live handle.
  * @retval ERR_BADTYPE   @p mem_handle is not a memory object.
  * @retval ERR_NOPERM    @p mem_handle lacks PERM_MAP, or the PERM_WRITE / PERM_EXEC @p prot asks
@@ -780,7 +779,7 @@ static inline Handle CreateMem(size_t page_count, CreateMemoryFlags flags)
  * @retval ERR_BADARG    @p hint_va is unusable, or @p prot is both writable and executable.
  * @retval ERR_NOMEM     No address space or page tables left.
  */
-static inline void *MemMap(Handle mem_handle, VirtAddr hint_va, MemProt prot)
+static inline void *MapMem(Handle mem_handle, VirtAddr hint_va, MemProt prot)
 {
     uint32_t packed = (hint_va & ~0xFFFU) | ((uint32_t)prot & 0x7U);
     return (void *)ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_MAP, mem_handle, 0, (Register)packed);
@@ -798,12 +797,12 @@ static inline void *MemMap(Handle mem_handle, VirtAddr hint_va, MemProt prot)
  * @param[in] size    Size in bytes.
  * @param[in] hint_va Page-aligned address to map at, or 0 to let the kernel choose.
  * @param[in] prot    PROT_READ / PROT_WRITE / PROT_EXEC.
- * @return The mapped address, or an error encoded as a pointer; check with PtrIsErr().
+ * @return The mapped address, or an error encoded as a pointer; check with IsErrPtr().
  * @retval ERR_BADARG   @p size or @p hint_va is unusable.
  * @retval ERR_OVERFLOW @p size is too large.
  * @retval ERR_NOMEM    No address space left.
  */
-static inline void *MemMapAnon(size_t size, VirtAddr hint_va, MemProt prot)
+static inline void *MapAnonMem(size_t size, VirtAddr hint_va, MemProt prot)
 {
     uint32_t packed = (hint_va & ~0xFFFU) | ((uint32_t)prot & 0x7U);
     return (void *)ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_MAP, HANDLE_ANON, (Register)size,
@@ -811,7 +810,7 @@ static inline void *MemMapAnon(size_t size, VirtAddr hint_va, MemProt prot)
 }
 
 /**
- * @brief Removes a mapping made by MemMap() or MemMapAnon().
+ * @brief Removes a mapping made by MapMem() or MapAnonMem().
  *
  * @syscall_num SVC_MANAGEMEMORY / MNGMEM_UNMAP
  * @syscall_group memory
@@ -823,7 +822,7 @@ static inline void *MemMapAnon(size_t size, VirtAddr hint_va, MemProt prot)
  * @retval ERR_BADARG @p va is not the start of its mapping.
  * @retval ERR_NOPERM The mapping is pinned (for example the syspage).
  */
-static inline Err MemUnmap(void *va)
+static inline Err UnmapMem(void *va)
 {
     return ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_UNMAP, (Register)va, 0, 0);
 }
@@ -843,7 +842,7 @@ static inline Err MemUnmap(void *va)
  *                    PERM_WRITE / PERM_EXEC of the handle it came from, or what the injector chose.
  * @retval ERR_BADARG The range is not mapped, not aligned, or the protection is not allowed.
  */
-static inline Err MemProtect(VirtAddr va, size_t size, MemProt new_prot)
+static inline Err ProtectMem(VirtAddr va, size_t size, MemProt new_prot)
 {
     return ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_PROTECT, (Register)va, (Register)size, new_prot);
 }
@@ -864,7 +863,7 @@ static inline Err MemProtect(VirtAddr va, size_t size, MemProt new_prot)
  * @param[in] offset              Byte offset into the object; ignored for HANDLE_ANON.
  * @param[in] size                Bytes to map.
  * @param[in] prot                Protection of the target mapping, never writable and
- *                                executable. It also becomes the ceiling MemProtect() cannot
+ *                                executable. It also becomes the ceiling ProtectMem() cannot
  *                                raise in the target space.
  * @return ZUZU_OK, or an error code.
  * @retval ERR_BADHANDLE A handle is not live.
@@ -876,7 +875,7 @@ static inline Err MemProtect(VirtAddr va, size_t size, MemProt new_prot)
  * @retval ERR_BUSY      The target range is already mapped.
  * @retval ERR_NOMEM     Out of memory or page tables.
  */
-static inline Err MemInjectObj(Handle kitten_space_handle, Handle mem_handle, VirtAddr dest_vaddr,
+static inline Err InjectMemObj(Handle kitten_space_handle, Handle mem_handle, VirtAddr dest_vaddr,
                                size_t offset, size_t size, MemProt prot)
 {
     InjectObjArgs args = {
@@ -894,16 +893,16 @@ static inline Err MemInjectObj(Handle kitten_space_handle, Handle mem_handle, Vi
  * @brief Copies bytes into another space at a fixed address.
  *
  * Creates a temporary memory object of whole pages, copies @p len bytes in,
- * zero-fills the rest and injects it with MemInjectObj().
+ * zero-fills the rest and injects it with InjectMemObj().
  *
  * @param[in] kitten_space_handle Target space with PERM_CNTL.
  * @param[in] va                  Page-aligned address in the target space.
  * @param[in] src                 Bytes to copy.
  * @param[in] len                 Number of bytes.
  * @param[in] prot                Protection of the target mapping.
- * @return ZUZU_OK, or an error from CreateMem(), MemMap() or MemInjectObj().
+ * @return ZUZU_OK, or an error from CreateMem(), MapMem() or InjectMemObj().
  */
-static inline Err MemInjectBytes(Handle kitten_space_handle, VirtAddr va, const void *src,
+static inline Err InjectMemBytes(Handle kitten_space_handle, VirtAddr va, const void *src,
                                  size_t len, MemProt prot)
 {
     size_t pages = (len + 0xFFFU) >> 12;
@@ -911,17 +910,17 @@ static inline Err MemInjectBytes(Handle kitten_space_handle, VirtAddr va, const 
     if (obj < 0)
         return (Err)obj;
 
-    uint8_t *w = (uint8_t *)MemMap(obj, 0, PROT_RW);
-    if (PtrIsErr(w)) {
-        HandleClose(obj);
+    uint8_t *w = (uint8_t *)MapMem(obj, 0, PROT_RW);
+    if (IsErrPtr(w)) {
+        SysCloseHandle(obj);
         return (Err)(intptr_t)w;
     }
     __builtin_memcpy(w, src, len);
     __builtin_memset(w + len, 0, (pages << 12) - len);
-    MemUnmap(w);
+    UnmapMem(w);
 
-    Err rc = MemInjectObj(kitten_space_handle, obj, va, 0, pages << 12, prot);
-    HandleClose(obj);
+    Err rc = InjectMemObj(kitten_space_handle, obj, va, 0, pages << 12, prot);
+    SysCloseHandle(obj);
     return rc;
 }
 
@@ -943,9 +942,9 @@ static inline DmaMapResult FormatToDmaMap(SvcResult r)
 /**
  * @brief Lets a device reach part of a memory object by DMA.
  *
- * No cache maintenance is done here: for cached memory, call DmaSync() before
+ * No cache maintenance is done here: for cached memory, call SyncDma() before
  * and after every transfer. The mapping belongs to the device, not the caller, so it
- * survives the driver exiting; DmaAdopt() lets a restarted driver take it over.
+ * survives the driver exiting; AdoptDma() lets a restarted driver take it over.
  *
  * @syscall_num SVC_MANAGEMEMORY / MNGMEM_DMAMAP
  * @syscall_group memory
@@ -962,11 +961,12 @@ static inline DmaMapResult FormatToDmaMap(SvcResult r)
  * @retval ERR_BADTYPE   @p dev is not a device, or @p mem is not MEM_CONTIG memory.
  * @retval ERR_NOPERM    A handle lacks PERM_MAP, @p dev lacks PERM_CNTL, or the device would write
  *                       to @p mem without PERM_WRITE.
- * @retval ERR_BADARG    Bad direction, misaligned or out-of-range window, or beyond the device's DMA reach.
+ * @retval ERR_BADARG    Bad direction, misaligned or out-of-range window, or beyond the device's
+ * DMA reach.
  * @retval ERR_NOMEM     The device has no mapping slots left.
  * @retval ERR_BADPTR    The argument block is unreadable.
  */
-static inline DmaMapResult DmaMap(Handle dev, Handle mem, size_t offset, size_t len, DmaDir dir)
+static inline DmaMapResult MapDma(Handle dev, Handle mem, size_t offset, size_t len, DmaDir dir)
 {
     DmaMapArgs args = {.dev = dev, .mem = mem, .offset = offset, .len = len, .dir = dir};
     return FormatToDmaMap(
@@ -983,14 +983,14 @@ static inline DmaMapResult DmaMap(Handle dev, Handle mem, size_t offset, size_t 
  * @syscall_blocking no
  * @syscall_sig (dev, id) -> r0 status
  * @param[in] dev Device handle with PERM_MAP.
- * @param[in] id  Mapping id from DmaMap().
+ * @param[in] id  Mapping id from MapDma().
  * @return ZUZU_OK, or an error code.
  * @retval ERR_NOENT     No mapping with that id.
  * @retval ERR_BADHANDLE @p dev is not a live handle.
  * @retval ERR_BADTYPE   @p dev is not a device.
  * @retval ERR_NOPERM    @p dev lacks PERM_MAP.
  */
-static inline Err DmaUnmap(Handle dev, uint32_t id)
+static inline Err UnmapDma(Handle dev, uint32_t id)
 {
     return ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_DMAUNMAP, dev, (Register)id, 0);
 }
@@ -1007,7 +1007,7 @@ static inline Err DmaUnmap(Handle dev, uint32_t id)
  * @syscall_blocking no
  * @syscall_sig (dev, id) -> r0 status, r1 memory handle
  * @param[in] dev Device handle with PERM_MAP and PERM_CNTL.
- * @param[in] id  Mapping id, e.g. from HandleQueryAt() with QUERY_DMA_ID.
+ * @param[in] id  Mapping id, e.g. from QueryHandleAt() with QUERY_DMA_ID.
  * @return The new memory handle, or a negative error code.
  * @retval ERR_NOENT     No mapping with that id.
  * @retval ERR_BADHANDLE @p dev is not a live handle.
@@ -1015,7 +1015,7 @@ static inline Err DmaUnmap(Handle dev, uint32_t id)
  * @retval ERR_NOPERM    @p dev lacks PERM_MAP or PERM_CNTL.
  * @retval ERR_NOMEM     The caller's handle table is full.
  */
-static inline Handle DmaAdopt(Handle dev, uint32_t id)
+static inline Handle AdoptDma(Handle dev, uint32_t id)
 {
     SvcResult r = ArchInvokeSvc4(SVC_MANAGEMEMORY, MNGMEM_DMAADOPT, dev, (Register)id, 0);
     return (r.r0 == 0) ? (Handle)r.r1 : (Handle)r.r0;
@@ -1043,7 +1043,7 @@ static inline Handle DmaAdopt(Handle dev, uint32_t id)
  * @retval ERR_BADTYPE   @p dev is not a device.
  * @retval ERR_NOPERM    @p dev lacks PERM_MAP.
  */
-static inline Err DmaSync(Handle dev, uintptr_t bus_addr, size_t len, DmaSyncOp op)
+static inline Err SyncDma(Handle dev, uintptr_t bus_addr, size_t len, DmaSyncOp op)
 {
     return ArchInvokeSvc(SVC_MANAGEMEMORY, MNGMEM_DMASYNC, dev, (Register)(bus_addr | op),
                          (Register)len);
@@ -1066,7 +1066,7 @@ static inline Err DmaSync(Handle dev, uintptr_t bus_addr, size_t len, DmaSyncOp 
  * @return A port handle with all permissions, or a negative error code.
  * @retval ERR_NOMEM Out of kernel memory, or the caller's handle table is full.
  */
-static inline Handle CreatePort(void) { return ArchInvokeSvc(SVC_CREATE, OBJECT_PORT, 0, 0, 0); }
+static inline Handle SysCreatePort(void) { return ArchInvokeSvc(SVC_CREATE, OBJECT_PORT, 0, 0, 0); }
 
 /**
  * @brief Sends a message to a port and blocks until the server replies, or until a timeout.
@@ -1331,7 +1331,10 @@ static inline Err ReplyTo(Ticket t, uint32_t xlen, Handle grant)
  * @return An event handle with all permissions, or a negative error code.
  * @retval ERR_NOMEM Out of kernel memory, or the caller's handle table is full.
  */
-static inline Handle CreateEvent(void) { return ArchInvokeSvc(SVC_CREATE, OBJECT_EVENT, 0, 0, 0); }
+static inline Handle SysCreateEvent(void)
+{
+    return ArchInvokeSvc(SVC_CREATE, OBJECT_EVENT, 0, 0, 0);
+}
 
 /**
  * @brief Sets bits on an event and wakes waiters.
@@ -1398,7 +1401,7 @@ static inline Err Bind(EventType type, Handle ev_handle, Handle target, uint32_t
 /**
  * @brief Delivers a device's interrupt as an event bit.
  *
- * The kernel masks the interrupt line each time it fires; call IrqRearm()
+ * The kernel masks the interrupt line each time it fires; call RearmIrq()
  * once the device's interrupt source has been cleared.
  *
  * @syscall_num SVC_BIND / EVENT_IRQ
@@ -1458,7 +1461,7 @@ static inline Err BindMemMgmt(Handle ev_handle)
  * @retval ERR_BADARG    The device has no interrupt.
  * @retval ERR_NOPERM    @p dev_handle lacks PERM_MAP, or this space did not bind the interrupt.
  */
-static inline Err IrqRearm(Handle dev_handle)
+static inline Err RearmIrq(Handle dev_handle)
 {
     return ArchInvokeSvc(SVC_MANAGEHANDLE, dev_handle, MNGHNDL_IRQ_REARM, 0, 0);
 }

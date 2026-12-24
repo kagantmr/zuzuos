@@ -35,7 +35,7 @@ typedef struct {
  * @brief Handles one op.
  *
  * If it returns without replying or deferring, the caller gets the returned value as the status.
- * A handle sent along is closed afterwards unless RequestTakeHandle() took it.
+ * A handle sent along is closed afterwards unless TakeRequestHandle() took it.
  *
  * @param[in] r   The call.
  * @param[in] msg A copy of the request, at least as long as the op table says.
@@ -92,7 +92,7 @@ struct Server {
  * @param[in]  spec   What to serve; copied.
  * @return ZUZU_OK, ERR_DUPLICATE if the name is taken, or another error code.
  */
-Err ServerStart(Server *server, Loop *loop, const ServerSpec *spec);
+Err StartServer(Server *server, Loop *loop, const ServerSpec *spec);
 
 /**
  * @brief Takes ownership of the handle sent with a call.
@@ -101,7 +101,7 @@ Err ServerStart(Server *server, Loop *loop, const ServerSpec *spec);
  * @param[out] out Receives the handle.
  * @return ZUZU_OK, or ERR_BADARG if there is none.
  */
-Err RequestTakeHandle(Request *r, Handle *out);
+Err TakeRequestHandle(Request *r, Handle *out);
 
 /**
  * @brief Replies with a message.
@@ -111,7 +111,7 @@ Err RequestTakeHandle(Request *r, Handle *out);
  * @param[in] len Its length in bytes.
  * @return ZUZU_OK, or an error code.
  */
-Err ReplyMsg(Request *r, const void *rep, uint32_t len);
+Err ReplyMessage(Request *r, const void *rep, uint32_t len);
 
 /**
  * @brief Replies with a message and a copy of a handle.
@@ -123,7 +123,7 @@ Err ReplyMsg(Request *r, const void *rep, uint32_t len);
  * @param[in] perms PERM_* bits for the copy.
  * @return ZUZU_OK, or an error code.
  */
-Err ReplyHandle(Request *r, const void *rep, uint32_t len, Handle h, uint32_t perms);
+Err ReplyWithHandle(Request *r, const void *rep, uint32_t len, Handle h, uint32_t perms);
 
 /** @brief A call to answer later. */
 typedef struct {
@@ -135,10 +135,10 @@ typedef struct {
  * @brief Puts off answering a call, so the server can take others.
  *
  * @param[in]  r   The call.
- * @param[out] out Receives the call, to answer with DeferredReply().
+ * @param[out] out Receives the call, to answer with ReplyDeferred().
  * @return ZUZU_OK, ERR_NOMEM if too many calls are waiting, or another error code.
  */
-Err RequestDefer(Request *r, Deferred *out);
+Err DeferRequest(Request *r, Deferred *out);
 
 /**
  * @brief Answers a deferred call.
@@ -148,7 +148,7 @@ Err RequestDefer(Request *r, Deferred *out);
  * @param[in]     len Its length in bytes.
  * @return ZUZU_OK, ERR_DEAD if the caller is gone, or another error code.
  */
-Err DeferredReply(Deferred *d, const void *rep, uint32_t len);
+Err ReplyDeferred(Deferred *d, const void *rep, uint32_t len);
 
 #ifdef __cplusplus
 }

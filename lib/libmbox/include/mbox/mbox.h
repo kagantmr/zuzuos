@@ -26,17 +26,17 @@ extern "C" {
  * @retval ERR_BADARG @p buf_len or @p req_len is too large.
  * @retval ERR_IO     The firmware rejected the tag.
  */
-Err MboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint32_t req_len,
-                 uint32_t *resp_len);
+Err SendMboxProperty(Handle port, uint32_t tag, void *value, uint32_t buf_len, uint32_t req_len,
+                     uint32_t *resp_len);
 
 /**
  * @brief Asks the firmware for the board MAC address.
  *
  * @param[in]  port Port of MBOX_SERVICE.
  * @param[out] mac  Receives 6 bytes, first byte first on the wire.
- * @return ZUZU_OK, or an error from MboxProperty().
+ * @return ZUZU_OK, or an error from SendMboxProperty().
  */
-Err MboxGetMac(Handle port, uint8_t mac[6]);
+Err GetMboxMac(Handle port, uint8_t mac[6]);
 
 #ifdef __cplusplus
 }

@@ -47,8 +47,8 @@ typedef struct {
     uint32_t bound;                       /**< Bits ever bound to an object. */
     LoopSource after;                     /**< Called at the end of every pass. */
     LoopTimer *timers;                    /**< Armed timers, soonest first. */
-    bool stopped;                         /**< LoopStop() was called. */
-    Err result;                           /**< What LoopRun() returns. */
+    bool stopped;                         /**< StopLoop() was called. */
+    Err result;                           /**< What RunLoop() returns. */
 } Loop;
 
 /**
@@ -57,7 +57,7 @@ typedef struct {
  * @param[out] loop Loop to set up.
  * @return ZUZU_OK, or an error code.
  */
-Err LoopInit(Loop *loop);
+Err InitLoop(Loop *loop);
 
 /**
  * @brief Calls a function whenever an object raises its event.
@@ -71,10 +71,10 @@ Err LoopInit(Loop *loop);
  * @param[out] bit  Receives the source's event bit; may be NULL.
  * @return ZUZU_OK, ERR_BUSY if the loop is full, or another error code.
  */
-Err LoopAdd(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32_t *bit);
+Err AddLoopSource(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32_t *bit);
 
 /**
- * @brief Takes a free bit for binding to objects outside LoopAdd().
+ * @brief Takes a free bit for binding to objects outside AddLoopSource().
  *
  * @param[in]  loop Loop.
  * @param[in]  fn   Function to call when it is raised.
@@ -82,7 +82,7 @@ Err LoopAdd(Loop *loop, EventType type, Handle obj, LoopFn fn, void *ctx, uint32
  * @param[out] bit  Receives the bit.
  * @return ZUZU_OK, or ERR_BUSY if no bit is free.
  */
-Err LoopReserve(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
+Err ReserveLoopBit(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
 
 /**
  * @brief Reserves a bit for another task or program to signal.
@@ -93,7 +93,7 @@ Err LoopReserve(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
  * @param[out] bit  Receives the event bit to signal on @c loop->event.
  * @return ZUZU_OK, or ERR_BUSY if the loop is full.
  */
-Err LoopAddBell(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
+Err AddLoopBell(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
 
 /**
  * @brief Stops calling a source's function and frees its bit.
@@ -101,9 +101,9 @@ Err LoopAddBell(Loop *loop, LoopFn fn, void *ctx, uint32_t *bit);
  * If the watched object lives on, the bit's next user may get extra calls from it.
  *
  * @param[in] loop Loop.
- * @param[in] bit  Bit from LoopAdd() or LoopAddBell().
+ * @param[in] bit  Bit from AddLoopSource() or AddLoopBell().
  */
-void LoopRemove(Loop *loop, uint32_t bit);
+void RemoveLoopSource(Loop *loop, uint32_t bit);
 
 /**
  * @brief Calls a function at the end of every pass, once all sources and timers have run.
@@ -112,7 +112,7 @@ void LoopRemove(Loop *loop, uint32_t bit);
  * @param[in] fn   Function to call, or NULL for none.
  * @param[in] ctx  Its argument.
  */
-void LoopAfterPass(Loop *loop, LoopFn fn, void *ctx);
+void SetLoopPassHandler(Loop *loop, LoopFn fn, void *ctx);
 
 /**
  * @brief Arms a timer, or moves it if it is already armed.
@@ -123,7 +123,7 @@ void LoopAfterPass(Loop *loop, LoopFn fn, void *ctx);
  * @param[in] fn    Function to call once; it may arm the timer again.
  * @param[in] ctx   Its argument.
  */
-void LoopTimerSet(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void *ctx);
+void SetLoopTimer(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void *ctx);
 
 /**
  * @brief Disarms a timer. Safe on one that is not armed.
@@ -131,15 +131,15 @@ void LoopTimerSet(Loop *loop, LoopTimer *timer, Duration after, LoopFn fn, void 
  * @param[in] loop  Loop.
  * @param[in] timer Timer.
  */
-void LoopTimerCancel(Loop *loop, LoopTimer *timer);
+void CancelLoopTimer(Loop *loop, LoopTimer *timer);
 
 /**
- * @brief Runs the loop until LoopStop().
+ * @brief Runs the loop until StopLoop().
  *
  * @param[in] loop Loop.
- * @return The value given to LoopStop(), or an error code if waiting failed.
+ * @return The value given to StopLoop(), or an error code if waiting failed.
  */
-Err LoopRun(Loop *loop);
+Err RunLoop(Loop *loop);
 
 /**
  * @brief Runs one pass, for programs with a main loop of their own.
@@ -148,15 +148,15 @@ Err LoopRun(Loop *loop);
  * @param[in] timeout Longest wait in milliseconds; an armed timer can end it sooner.
  * @return ZUZU_OK, ERR_TIMEOUT if nothing happened, or another error code.
  */
-Err LoopStep(Loop *loop, Duration timeout);
+Err StepLoop(Loop *loop, Duration timeout);
 
 /**
- * @brief Makes LoopRun() return after the current pass.
+ * @brief Makes RunLoop() return after the current pass.
  *
  * @param[in] loop   Loop.
- * @param[in] result What LoopRun() returns.
+ * @param[in] result What RunLoop() returns.
  */
-void LoopStop(Loop *loop, Err result);
+void StopLoop(Loop *loop, Err result);
 
 #ifdef __cplusplus
 }
