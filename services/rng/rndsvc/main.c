@@ -4,9 +4,11 @@
  */
 
 #include <cpu/cycles.h>
-#include <dev/protocols/rnd.h>
 #include <monocypher.h>
-#include <zuzu/service.h>
+#include <msg/server.h>
+#include <proto/rnd.h>
+#include <stddef.h>
+#include <string.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
@@ -17,6 +19,8 @@
 #define MAX_PARKED 16
 /** @brief Hardware credit that makes a reseed, in bits. */
 #define SEED_BITS 256u
+/** @brief How long a hardware source has to seed first, in milliseconds. */
+#define WEAK_SEED_MS 1000u
 
 /** @brief Timings mixed at once. */
 #define JITTER_BATCH 64u
@@ -29,7 +33,7 @@
 
 /** @brief An RND_GET call held until the first seed. */
 typedef struct {
-    Ticket ticket; /**< Call to answer with ReplyTo(). */
+    Deferred call; /**< The call. */
     uint32_t len;  /**< Bytes the caller asked for. */
 } Parked;
 
@@ -39,8 +43,9 @@ static uint32_t g_hw_bits;          /* hardware credit since last reseed */
 static RndLevel g_level;            /* NONE, WEAK, STRONG */
 static Parked g_parked[MAX_PARKED]; /* held RND_GETs */
 static size_t g_parked_count;
-static RndStatus g_stats;           /* counters; level and hw_bits are filled in on request */
-static Handle g_port = -1;
+static RndStatusReply g_stats; /* counters; level and hw_bits are filled in on request */
+static Loop g_loop;
+static LoopTimer g_weak_timer;
 
 static void Mix(uint32_t source, const uint8_t *data, uint32_t len)
 {
@@ -94,16 +99,14 @@ static void Generate(uint8_t *out, uint32_t len)
     crypto_wipe(block, sizeof(block));
 }
 
-/** @brief Reply with just a status word. */
-static void ReplyStatus(Err status)
+/**
+ * @brief Fill in an RND_GET reply.
+ * @param[out] rep Receives @p len random bytes.
+ * @param[in]  len Bytes wanted, at most RND_DATA_MAX.
+ * @return Length of the reply in bytes.
+ */
+static uint32_t FillRandom(RndGetReply *rep, uint32_t len)
 {
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Reply(sizeof(status), -1);
-}
-
-static uint32_t FillRandom(uint32_t len)
-{
-    RndGetReply *rep = (RndGetReply *)GetMessageBox();
     rep->status = ZUZU_OK;
     rep->len = len;
     Generate(rep->data, len);
@@ -112,84 +115,63 @@ static uint32_t FillRandom(uint32_t len)
     return (uint32_t)offsetof(RndGetReply, data) + len;
 }
 
-static void HandleGet(uint32_t xlen)
+static Err OnGet(Request *r, const void *msg)
 {
-    RndGetRequest req;
-    if (xlen < sizeof(req)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&req, GetMessageBox(), sizeof(req));
-    if (req.len > RND_DATA_MAX) {
-        ReplyStatus(ERR_OVERFLOW);
-        return;
-    }
+    const RndGetRequest *req = msg;
+    if (req->len > RND_DATA_MAX)
+        return ERR_OVERFLOW;
 
     if (g_level == RND_LEVEL_NONE) {
-        if (g_parked_count == MAX_PARKED) {
-            ReplyStatus(ERR_BUSY);
-            return;
-        }
-        Ticket t = 0;
-        Err rc = Hold(&t);
-        if (rc != ZUZU_OK) {
-            ReplyStatus(rc);
-            return;
-        }
-        g_parked[g_parked_count++] = (Parked){.ticket = t, .len = req.len};
-        return;
+        if (g_parked_count == MAX_PARKED)
+            return ERR_BUSY;
+        Parked *p = &g_parked[g_parked_count];
+        TRY(RequestDefer(r, &p->call));
+        p->len = req->len;
+        g_parked_count++;
+        return ZUZU_OK;
     }
 
-    Reply(FillRandom(req.len), -1);
+    RndGetReply rep;
+    Err rc = ReplyMsg(r, &rep, FillRandom(&rep, req->len));
+    crypto_wipe(&rep, sizeof(rep));
+    return rc;
 }
 
 /** @brief Give every parked call its own random bytes. */
 static void AnswerParked(void)
 {
+    RndGetReply rep;
     for (uint32_t i = 0; i < g_parked_count; i++)
-        ReplyTo(g_parked[i].ticket, FillRandom(g_parked[i].len), -1);
+        DeferredReply(&g_parked[i].call, &rep, FillRandom(&rep, g_parked[i].len));
+    crypto_wipe(&rep, sizeof(rep));
     g_parked_count = 0;
 }
 
-/**
- * @brief Mix a client's entropy, and reseed once hardware has given enough of it.
- * @param[in] xlen Request length in bytes.
- */
-static void HandleAdd(uint32_t xlen)
+/** @brief Mix a client's entropy, and reseed once hardware has given enough of it. */
+static Err OnAdd(Request *r, const void *msg)
 {
-    RndAddRequest req;
-    uint32_t hdr = (uint32_t)offsetof(RndAddRequest, data);
-    if (xlen < hdr || xlen > sizeof(req)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&req, GetMessageBox(), xlen);
-    if (req.len > RND_DATA_MAX) {
-        ReplyStatus(ERR_OVERFLOW);
-        return;
-    }
-    if (xlen < hdr + req.len || req.credit > req.len * 8u) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
+    const RndAddRequest *req = msg;
+    if (req->len > RND_DATA_MAX)
+        return ERR_OVERFLOW;
+    if (r->len < offsetof(RndAddRequest, data) + req->len || req->credit > req->len * 8u)
+        return ERR_BADARG;
 
-    Mix(req.source, req.data, req.len);
-    crypto_wipe(&req.data, sizeof(req.data));
-    ReplyStatus(ZUZU_OK);
-
-    if (req.source != RND_SRC_HW)
-        return;
-    g_hw_bits += req.credit;
+    Mix(req->source, req->data, req->len);
+    if (req->source != RND_SRC_HW)
+        return ZUZU_OK;
+    g_hw_bits += req->credit;
     if (g_hw_bits < SEED_BITS)
-        return;
+        return ZUZU_OK;
 
     Reseed();
     g_hw_bits = 0;
     if (g_level != RND_LEVEL_STRONG) {
         g_level = RND_LEVEL_STRONG;
+        LoopTimerCancel(&g_loop, &g_weak_timer);
         LOG_INFO(LOG_TAG, "seeded from hardware");
     }
     AnswerParked();
+    return ZUZU_OK;
 }
 
 /**
@@ -220,9 +202,13 @@ static uint32_t Jitter(void)
     return changed;
 }
 
-/** @brief Seed from software sources, when no hardware source came in time. */
-static void SeedWeak(void)
+/**
+ * @brief Seed from software sources, when no hardware source came in time.
+ * @param[in] ctx Unused.
+ */
+static void SeedWeak(void *ctx)
 {
+    (void)ctx;
     uint64_t now = UptimeUs();
     Mix(RND_SRC_BOOT, (const uint8_t *)&now, sizeof(now));
     uint32_t changed = Jitter();
@@ -234,73 +220,32 @@ static void SeedWeak(void)
 }
 
 /** @brief Reply with the seed level and counters. */
-static void HandleStatus(void)
+static Err OnStatus(Request *r, const void *msg)
 {
-    RndStatus st = g_stats;
-    st.status = ZUZU_OK;
-    st.level = g_level;
-    st.hw_bits = g_hw_bits;
-    memcpy(GetMessageBox(), &st, sizeof(st));
-    Reply(sizeof(st), -1);
+    (void)msg;
+    RndStatusReply rep = g_stats;
+    rep.level = g_level;
+    rep.hw_bits = g_hw_bits;
+    return ReplyMsg(r, &rep, sizeof(rep));
 }
 
-static void HandleRequest(const PortWaitResult *r)
-{
-    if (r->granted >= 0)
-        HandleClose(r->granted);
-
-    uint32_t cmd = 0;
-    if (r->xlen >= sizeof(cmd))
-        memcpy(&cmd, GetMessageBox(), sizeof(cmd));
-
-    switch (cmd) {
-    case RND_ADD:
-        HandleAdd(r->xlen);
-        break;
-    case RND_GET:
-        HandleGet(r->xlen);
-        break;
-    case RND_STATUS:
-        HandleStatus();
-        break;
-    default:
-        ReplyStatus(ERR_NOSYS);
-        break;
-    }
-}
+static const Op kOps[] = {
+    {RND_ADD, offsetof(RndAddRequest, data), 0, OnAdd},
+    {RND_GET, sizeof(RndGetRequest), 0, OnGet},
+    {RND_STATUS, sizeof(ProtoRequest), 0, OnStatus},
+};
 
 int main(void)
 {
-
-    g_port = CreatePort();
-
-    if (g_port < 0) {
-        LOG_ERROR(LOG_TAG, "Couldn't create port");
-        return g_port;
-    }
-
-    Err rc = RegisterService(RND_SERVICE, g_port);
+    static Server server;
+    TRY(LoopInit(&g_loop));
+    Err rc =
+        ServerStart(&server, &g_loop,
+                    &(ServerSpec){.name = RND_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)});
     if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "Couldn't register with name server: %s", StrToError(rc));
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-
-    uint64_t deadline = UptimeMs() + 1000;
-
-    for (;;) {
-        Duration timeout = TIMEOUT_INFINITE;
-        if (g_level == RND_LEVEL_NONE) {
-            uint64_t now = UptimeMs();
-            timeout = now < deadline ? (Duration)(deadline - now) : TIMEOUT_POLL;
-        }
-
-        PortWaitResult r = WaitOnPort(g_port, timeout);
-        if (r.status == ZUZU_OK)
-            HandleRequest(&r);
-
-        if (g_level == RND_LEVEL_NONE && UptimeMs() >= deadline)
-            SeedWeak();
-    }
-
-    return ZUZU_OK;
+    LoopTimerSet(&g_loop, &g_weak_timer, WEAK_SEED_MS, SeedWeak, NULL);
+    return LoopRun(&g_loop);
 }

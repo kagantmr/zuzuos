@@ -4,11 +4,11 @@
  */
 
 #include <convert.h>
-#include <dev/protocols/rnd.h>
 #include <ztask/ztask.h>
 #include <dev/protocols/time.h>
 #include <net/nettypes.h>
 #include <net/socket.h>
+#include <rnd/rnd.h>
 #include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
@@ -103,7 +103,7 @@ static int64_t NtpToUnixUs(const uint32_t ts[2])
 static Err SyncOnce(int sock, Handle rnd)
 {
     NtpPacket req = {.li_vn_mode = NTP_CLIENT};
-    Err rc = RndGet(rnd, (uint8_t *)req.tx, sizeof(req.tx));
+    Err rc = RndGet(rnd, req.tx, sizeof(req.tx));
     if (rc != ZUZU_OK)
         return rc;
 

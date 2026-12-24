@@ -1,4 +1,4 @@
 zuzu_add_program(rndstat
   LIBC newlib
-  LIBS zuzu::dev zuzu::util
+  LIBS zuzu::rnd zuzu::util
   SOURCES main.c)

@@ -1,5 +1,5 @@
 zuzu_add_program(netd
-  LIBS zuzu::dev zuzu::fs zuzu::net zuzu::util zuzu::ztask zuzu::monocypher
+  LIBS zuzu::dev zuzu::fs zuzu::net zuzu::rnd zuzu::util zuzu::ztask zuzu::monocypher
   SOURCES
     api/session.c
     api/socket.c

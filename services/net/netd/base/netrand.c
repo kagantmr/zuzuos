@@ -1,6 +1,6 @@
 #include "base/netrand.h"
-#include <dev/protocols/rnd.h>
 #include <monocypher.h>
+#include <rnd/rnd.h>
 #include <string.h>
 #include <zuzu/service.h>
 

@@ -12,6 +12,7 @@ lib/libdriver
 lib/libloop
 lib/libmsg
 lib/libproto
+lib/librnd
 lib/libztask
 lib/libnet
 lib/libfs

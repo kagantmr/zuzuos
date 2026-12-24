@@ -3,7 +3,7 @@
  * @brief rndstat: show how rndsvc is seeded and what has fed it.
  */
 
-#include <dev/protocols/rnd.h>
+#include <rnd/rnd.h>
 #include <stdio.h>
 #include <zuzu/service.h>
 #include <zuzu/uptime.h>
@@ -25,7 +25,7 @@ int main(void)
         return 1;
     }
 
-    RndStatus st;
+    RndStatusReply st;
     Err rc = RndGetStatus(port, &st);
     if (rc != ZUZU_OK) {
         printf("rndstat: %s\n", StrToError(rc));

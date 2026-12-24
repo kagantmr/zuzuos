@@ -32,6 +32,9 @@ zuzu_add_library(loop SOURCES ${_loop_src} INCLUDE libloop/include)
 file(GLOB _msg_src CONFIGURE_DEPENDS libmsg/src/*.c)
 zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include DEPS loop)
 
+file(GLOB _rnd_src CONFIGURE_DEPENDS librnd/src/*.c)
+zuzu_add_library(rnd SOURCES ${_rnd_src} INCLUDE librnd/include DEPS msg)
+
 file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
 zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS loop dev)
 
