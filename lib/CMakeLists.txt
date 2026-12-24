@@ -35,6 +35,15 @@ zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include
 file(GLOB _rnd_src CONFIGURE_DEPENDS librnd/src/*.c)
 zuzu_add_library(rnd SOURCES ${_rnd_src} INCLUDE librnd/include DEPS msg)
 
+file(GLOB _time_src CONFIGURE_DEPENDS libtime/src/*.c)
+zuzu_add_library(time SOURCES ${_time_src} INCLUDE libtime/include DEPS msg)
+
+file(GLOB _mbox_src CONFIGURE_DEPENDS libmbox/src/*.c)
+zuzu_add_library(mbox SOURCES ${_mbox_src} INCLUDE libmbox/include DEPS msg)
+
+file(GLOB _block_src CONFIGURE_DEPENDS libblock/src/*.c)
+zuzu_add_library(block SOURCES ${_block_src} INCLUDE libblock/include DEPS msg)
+
 file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
 zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS loop dev)
 
@@ -55,7 +64,7 @@ file(GLOB _zgfx_src CONFIGURE_DEPENDS libzgfx/src/*.c)
 zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
 
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
-zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs util)
+zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs time util)
 
 zuzu_add_library(monocypher NOINSTALL
   SOURCES ${CMAKE_SOURCE_DIR}/vendor/monocypher/monocypher.c

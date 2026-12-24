@@ -1,7 +1,7 @@
 #include "dev/devm.h"
 #include "genet.h"
 #include "netd.h"
-#include <dev/protocols/mbox.h>
+#include <mbox/mbox.h>
 #include <util/log.h>
 #include <zuzu/service.h>
 

@@ -102,6 +102,52 @@ Err DmaBufCreate(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cached)
 }
 
 /**
+ * @brief Adopts one mapping if it fits.
+ *
+ * @param[in,out] buf  Buffer; receives the memory. Its @c dev is set.
+ * @param[in]     id   The mapping.
+ * @param[in]     size Least size in bytes.
+ * @param[in]     dir  Direction it must have.
+ * @return true if @p buf now holds it.
+ */
+static bool AdoptOne(DmaBuf *buf, uint32_t id, size_t size, DmaDir dir)
+{
+    Handle dev = buf->dev->handle;
+    SvcResult len = HandleQueryAt(dev, QUERY_DMA_LEN, id);
+    SvcResult way = HandleQueryAt(dev, QUERY_DMA_DIR, id);
+    SvcResult bus = HandleQueryAt(dev, QUERY_DMA_BUS, id);
+    if (len.r0 != ZUZU_OK || way.r0 != ZUZU_OK || bus.r0 != ZUZU_OK || (size_t)len.r1 < size ||
+        (DmaDir)way.r1 != dir)
+        return false;
+    Handle mem = DmaAdopt(dev, id);
+    if (mem < 0)
+        return false;
+    if (ShmMap(&buf->shm, mem, PROT_READ | PROT_WRITE) != ZUZU_OK) {
+        HandleClose(mem);
+        return false;
+    }
+    buf->bus = (uintptr_t)bus.r1;
+    buf->id = id;
+    return true;
+}
+
+Err DmaBufAdopt(DmaBuf *buf, Device *dev, size_t size, DmaDir dir)
+{
+    *buf = (DmaBuf){.shm.mem = HANDLE_NONE, .dev = dev};
+    uint32_t index = 0;
+    for (;;) {
+        SvcResult id = HandleQueryAt(dev->handle, QUERY_DMA_ID, index);
+        if (id.r0 != ZUZU_OK)
+            break;
+        /* Unmapping shifts the list, so the same index then names the next mapping. */
+        if ((!buf->shm.ptr && AdoptOne(buf, (uint32_t)id.r1, size, dir)) ||
+            DmaUnmap(dev->handle, (uint32_t)id.r1) != ZUZU_OK)
+            index++;
+    }
+    return buf->shm.ptr ? ZUZU_OK : ERR_NOENT;
+}
+
+/**
  * @brief Syncs part of a buffer.
  *
  * @param[in] buf    Buffer.

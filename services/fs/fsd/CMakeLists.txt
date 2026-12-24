@@ -1,5 +1,5 @@
 zuzu_add_program(fsd
-  LIBS zuzu::dev zuzu::fs zuzu::util
+  LIBS zuzu::block zuzu::dev zuzu::fs zuzu::time zuzu::util
   SOURCES
     backend/fat.c
     fatfs/diskio.c

@@ -1,11 +1,8 @@
-#include "dev/devm.h"
-#include "dev/protocols/mmcdrv.h"
 #include "emmc2drv.h"
+#include <block/server.h>
+#include <driver/device.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <util/udbg.h>
 #include <zuzu/zuzu.h>
 
@@ -14,11 +11,9 @@
 #define LOG_WARN(tag, fmt, ...) UserspaceDebugLog(tag ": " fmt, ##__VA_ARGS__)
 #define LOG_ERROR(tag, fmt, ...) UserspaceDebugLog(tag ": " fmt, ##__VA_ARGS__)
 
-#define BIT_IRQ 0
-#define BIT_PORT 1
-#define MASK(bit) (1U << (bit))
 #define POLL_MS 10 /* bits are hints: int_status is re-checked at least this often */
 #define XFER_TIMEOUT_POLLS 500
+#define BUF_SIZE 65536u
 
 #define OP_READ 1
 #define OP_WRITE 2
@@ -26,12 +21,8 @@
 static Emmc2MMIO *emmc2;
 static bool is_sdhc;
 
-static Handle port = -1;
-static Handle block_dev_handle = -1;
-static Handle g_event = -1;
-static Handle g_buf_mem = -1;
-static uint32_t *shmem_buf = NULL;
-static uint32_t g_dma_bus;
+static Device g_dev;
+static DmaBuf g_buf;
 static bool g_sdma;
 static int current_op = 0;
 
@@ -222,12 +213,12 @@ static int Emmc2WaitTransfer(uint32_t *pio)
             emmc2->clk_ctrl_reset |= SDHCI_RESET_CMD | SDHCI_RESET_DATA;
             while (emmc2->clk_ctrl_reset & (SDHCI_RESET_CMD | SDHCI_RESET_DATA))
                 ;
-            IrqRearm(block_dev_handle);
-            return SD_ERR_IO;
+            DeviceRearm(&g_dev);
+            return ERR_IO;
         }
         if (status & SDHCI_INT_XFER_COMPLETE) {
             emmc2->int_status = SDHCI_INT_XFER_COMPLETE | SDHCI_INT_DMA;
-            IrqRearm(block_dev_handle);
+            DeviceRearm(&g_dev);
             return ZUZU_OK;
         }
         if (pio && current_op == OP_READ && (status & SDHCI_INT_BUF_RD_READY)) {
@@ -253,17 +244,16 @@ static int Emmc2WaitTransfer(uint32_t *pio)
         if (status)
             emmc2->int_status = status;
         if (irq) {
-            IrqRearm(block_dev_handle);
+            DeviceRearm(&g_dev);
             irq = false;
         }
 
-        EventWaitResult ev = FormatToEventWait(WaitOn(g_event, POLL_MS));
-        irq = ev.status == ZUZU_OK && (ev.bits & MASK(BIT_IRQ));
+        irq = DeviceWaitIrq(&g_dev, POLL_MS) == ZUZU_OK;
         polls++;
     }
 
     LOG_ERROR(LOG_TAG, "transfer timed out");
-    return SD_ERR_IO;
+    return ERR_IO;
 }
 
 static int Emmc2Transfer(int op, uint32_t block_num, uint32_t count)
@@ -273,11 +263,11 @@ static int Emmc2Transfer(int op, uint32_t block_num, uint32_t count)
 
     current_op = op;
     if (g_sdma)
-        DmaSync(block_dev_handle, g_dma_bus, len, DMA_SYNC_FOR_DEVICE);
+        DmaBufToDevice(&g_buf, 0, len);
 
     emmc2->int_status = 0xFFFFFFFF;
     if (g_sdma)
-        emmc2->sdma_addr = g_dma_bus;
+        emmc2->sdma_addr = (uint32_t)g_buf.bus;
     emmc2->block_size_count = (count << 16) | SDHCI_BLKSZ_BOUNDARY_512K | MCI_BLOCK_SIZE;
 
     uint32_t flags = SDHCI_CMD_RESP_48 | SDHCI_CMD_CRC_CHECK | SDHCI_CMD_IDX_CHECK |
@@ -296,199 +286,51 @@ static int Emmc2Transfer(int op, uint32_t block_num, uint32_t count)
     }
 
     int rc = Emmc2SendCmd(cmd, addr, flags);
-    rc = (rc < 0) ? SD_ERR_IO : Emmc2WaitTransfer(g_sdma ? NULL : shmem_buf);
+    rc = (rc < 0) ? ERR_IO : Emmc2WaitTransfer(g_sdma ? NULL : g_buf.shm.ptr);
     if (g_sdma && rc == ZUZU_OK && op == OP_READ)
-        DmaSync(block_dev_handle, g_dma_bus, len, DMA_SYNC_FOR_CPU);
+        DmaBufToCpu(&g_buf, 0, len);
     current_op = 0;
     return rc;
 }
 
-static void ReplyStatus(Err status)
+static Err Transfer(void *ctx, bool write, uint32_t lba, uint32_t count)
 {
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Reply(sizeof(status), -1);
+    (void)ctx;
+    return Emmc2Transfer(write ? OP_WRITE : OP_READ, lba, count);
 }
 
-static void ServeGetBuf(void)
+static Err Start(BlockServer *server, Loop *loop)
 {
-    /* Grants copy perms verbatim and need PERM_TXFR: send a dup. */
-    SvcResult dup = HandleDuplicate(g_buf_mem, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
-    if (dup.r0 != ZUZU_OK) {
-        ReplyStatus((Err)dup.r0);
-        return;
-    }
-
-    /* The card's capacity is not queried, so block_count is reported unknown. */
-    SdReply rep = {
-        .status = ZUZU_OK, .buf_size = SD_BUF_SIZE, .block_size = SD_BLOCK_SIZE, .block_count = 0};
-    memcpy(GetMessageBox(), &rep, sizeof(rep));
-    Reply(sizeof(rep), (Handle)dup.r1);
-    HandleClose((Handle)dup.r1);
-}
-
-static void ServeTransfer(const SdRequest *req)
-{
-    if (req->count == 0 || req->count > SD_BUF_SIZE / SD_BLOCK_SIZE) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-
-    int op = (req->cmd == SD_CMD_READ) ? OP_READ : OP_WRITE;
-    int rc = Emmc2Transfer(op, req->lba, req->count);
-    ReplyStatus((Err)rc);
-}
-
-static void HandleRequest(const PortWaitResult *r)
-{
-    if (r->granted >= 0)
-        HandleClose(r->granted);
-
-    uint32_t cmd = 0;
-    if (r->xlen < sizeof(cmd)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&cmd, GetMessageBox(), sizeof(cmd));
-
-    switch (cmd) {
-    case SD_CMD_GET_BUF:
-        ServeGetBuf();
-        break;
-    case SD_CMD_READ:
-    case SD_CMD_WRITE: {
-        SdRequest req;
-        if (r->xlen < sizeof(req)) {
-            ReplyStatus(ERR_BADARG);
-            break;
-        }
-        memcpy(&req, GetMessageBox(), sizeof(req));
-        ServeTransfer(&req);
-        break;
-    }
-    default:
-        ReplyStatus(ERR_NOSYS);
-        break;
-    }
-}
-
-static Handle WaitForDevsvc(void)
-{
-    for (;;) {
-        Handle h = LookupService("/svc/devsvc");
-        if (h >= 0)
-            return h;
-        Sleep(10);
-    }
-}
-
-/* A restarted driver finds the mappings its previous instance left on the
- * device. Adopt the first one that fits and unmap every other one, so none of
- * them stays pinned. */
-static Err Emmc2DmaBufInit(void)
-{
-    bool adopted = false;
-    size_t index = 0;
-    for (;;) {
-        SvcResult idr = HandleQueryAt(block_dev_handle, QUERY_DMA_ID, index);
-        if (idr.r0 != ZUZU_OK)
-            break;
-        uint32_t id = (uint32_t)idr.r1;
-
-        if (!adopted) {
-            SvcResult len = HandleQueryAt(block_dev_handle, QUERY_DMA_LEN, id);
-            SvcResult dir = HandleQueryAt(block_dev_handle, QUERY_DMA_DIR, id);
-            SvcResult bus = HandleQueryAt(block_dev_handle, QUERY_DMA_BUS, id);
-            if (len.r0 == ZUZU_OK && dir.r0 == ZUZU_OK && bus.r0 == ZUZU_OK &&
-                (uint32_t)len.r1 >= SD_BUF_SIZE && (DmaDir)dir.r1 == DMA_BIDIRECTIONAL) {
-                Handle h = DmaAdopt(block_dev_handle, id);
-                if (h >= 0) {
-                    g_buf_mem = h;
-                    g_dma_bus = (uint32_t)bus.r1;
-                    adopted = true;
-                    LOG_INFO(LOG_TAG, "adopted DMA buffer, bus 0x%08x", g_dma_bus);
-                    index++; /* keep this one; look at the next */
-                    continue;
-                }
-                LOG_WARN(LOG_TAG, "DmaAdopt failed: %s", StrToError(h));
-            }
-        }
-
-        /* Unmapping shifts the list, so the same index names the next mapping. */
-        if (DmaUnmap(block_dev_handle, id) != ZUZU_OK)
-            index++;
-    }
-    if (adopted)
-        return ZUZU_OK;
-
-    g_buf_mem = CreateMem(SD_BUF_SIZE / 4096, MEM_CONTIG);
-    if (g_buf_mem < 0)
-        return g_buf_mem;
-
-    DmaMapResult m = DmaMap(block_dev_handle, g_buf_mem, 0, SD_BUF_SIZE, DMA_BIDIRECTIONAL);
-    if (m.status != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "DmaMap failed: %s", StrToError(m.status));
-        HandleClose(g_buf_mem);
-        return m.status;
-    }
-    g_dma_bus = (uint32_t)m.bus_addr;
-    return ZUZU_OK;
-}
-
-static int Emmc2ServiceInit(void)
-{
-    Handle devsvc_port = WaitForDevsvc();
-
-    static const char *const block_compat[] = {"brcm,bcm2711-emmc2"};
-    block_dev_handle = RequestDevice(devsvc_port, block_compat, 1, NULL);
-    if (block_dev_handle < 0)
-        return block_dev_handle;
-
-    g_event = CreateEvent();
-    if (g_event < 0 || BindIrq(g_event, block_dev_handle, BIT_IRQ) != ZUZU_OK)
-        return -1;
-
-    void *mmio = MemMap(block_dev_handle, 0, PROT_RW);
-    if (PtrIsErr(mmio))
-        return -1;
-    emmc2 = (Emmc2MMIO *)mmio;
+    static const char *const kCompat[] = {"brcm,bcm2711-emmc2"};
+    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    emmc2 = (Emmc2MMIO *)g_dev.regs;
 
     if (Emmc2HwInit() < 0)
-        return -1;
+        return ERR_IO;
     g_sdma = (emmc2->capabilites[0] & SDHCI_CAN_DO_SDMA) != 0;
     if (!g_sdma)
         LOG_INFO(LOG_TAG, "controller has no SDMA, using PIO");
 
-    if (Emmc2DmaBufInit() != ZUZU_OK)
-        return -1;
-    void *shm_addr = MemMap(g_buf_mem, 0, PROT_RW);
-    if (PtrIsErr(shm_addr))
-        return -1;
-    shmem_buf = (uint32_t *)shm_addr;
+    if (DmaBufAdopt(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL) == ZUZU_OK)
+        LOG_INFO(LOG_TAG, "took over the DMA buffer of an earlier run");
+    else
+        TRY(DmaBufCreate(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL, true));
 
-    port = CreatePort();
-    if (port < 0 || Bind(EVENT_PORT, g_event, port, BIT_PORT) != ZUZU_OK)
-        return -1;
-    return RegisterService("/dev/mmc0", port);
+    TRY(LoopInit(loop));
+    /* The card's capacity is not queried, so block_count stays unknown. */
+    return BlockServerStart(
+        server, loop,
+        &(BlockSpec){.name = BLOCK_SD_CARD, .buf = g_buf.shm, .transfer = Transfer});
 }
 
 int main(void)
 {
-    if (Emmc2ServiceInit() < 0)
-        return 1;
-
-    for (;;) {
-        EventWaitResult ev = FormatToEventWait(WaitOn(g_event, POLL_MS));
-        /* A stray IRQ between transfers: clear the source, then re-arm the line. */
-        if (ev.status == ZUZU_OK && (ev.bits & MASK(BIT_IRQ))) {
-            emmc2->int_status = emmc2->int_status;
-            IrqRearm(block_dev_handle);
-        }
-
-        for (;;) {
-            PortWaitResult r = FormatToPortWait(WaitOn(port, TIMEOUT_POLL));
-            if (r.status != ZUZU_OK)
-                break;
-            HandleRequest(&r);
-        }
+    static Loop loop;
+    static BlockServer server;
+    Err rc = Start(&server, &loop);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
+        return rc;
     }
+    return LoopRun(&loop);
 }

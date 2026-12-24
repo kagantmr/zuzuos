@@ -1,11 +1,8 @@
-#include "dev/devm.h"
-#include "dev/protocols/mmcdrv.h"
 #include "pl181drv.h"
+#include <block/server.h>
+#include <driver/device.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <util/udbg.h>
 #include <zuzu/zuzu.h>
 
@@ -14,20 +11,15 @@
 #define LOG_WARN(tag, fmt, ...) UserspaceDebugLog(tag ": " fmt, ##__VA_ARGS__)
 #define LOG_ERROR(tag, fmt, ...) UserspaceDebugLog(tag ": " fmt, ##__VA_ARGS__)
 
-#define BIT_IRQ 0
-#define BIT_PORT 1
-#define MASK(bit) (1U << (bit))
 #define POLL_MS 10 /* bits are hints: STATUS is re-checked at least this often */
 #define XFER_TIMEOUT_POLLS 500
+#define BUF_SIZE 65536u
 
 static Pl181Mmio *pl181;
 static bool is_sdhc;
 
-static Handle port = -1;
-static Handle block_dev_handle = -1;
-static Handle g_event = -1;
-static Handle g_buf_mem = -1;
-static uint32_t *shmem_buf = NULL;
+static Device g_dev;
+static Shm g_buf;
 
 static void Pl181BusySpin(uint32_t n)
 {
@@ -144,7 +136,7 @@ static int WaitForIrq(uint32_t done_mask)
     for (uint32_t polls = 0; polls < XFER_TIMEOUT_POLLS; polls++) {
         if (pl181->STATUS & done_mask)
             return 0;
-        WaitOn(g_event, POLL_MS);
+        DeviceWaitIrq(&g_dev, POLL_MS);
     }
     return -1;
 }
@@ -162,7 +154,7 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
     /* CMD17 - single block read (response required) */
     if (Pl181IssueCmd(17, addr, MCI_CMD_RESPONSE) < 0) {
         pl181->MASK[0] = 0;
-        return SD_ERR_IO;
+        return ERR_IO;
     }
 
     /* enable data path, card starts sending immediately */
@@ -173,9 +165,9 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
         LOG_ERROR(LOG_TAG, "read timed out waiting for the controller");
         pl181->CLEAR = 0xFFFFFFFF;
         pl181->MASK[0] = 0;
-        IrqRearm(block_dev_handle);
+        DeviceRearm(&g_dev);
         pl181->DATACTRL = 0;
-        return SD_ERR_IO;
+        return ERR_IO;
     }
 
     uint32_t status = pl181->STATUS;
@@ -185,8 +177,8 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
         LOG_ERROR(LOG_TAG, "read error STATUS=0x%08x", status);
         pl181->CLEAR = 0xFFFFFFFF;
         pl181->MASK[0] = 0;
-        IrqRearm(block_dev_handle);
-        return SD_ERR_IO;
+        DeviceRearm(&g_dev);
+        return ERR_IO;
     }
 
     /* drain all 128 words - FIFO holds everything by the time we wake */
@@ -198,7 +190,7 @@ static int Pl181ReadBlk(uint32_t block_num, uint32_t *buf)
 
     pl181->CLEAR = 0xFFFFFFFF;
     pl181->MASK[0] = 0;
-    IrqRearm(block_dev_handle);
+    DeviceRearm(&g_dev);
     pl181->DATACTRL = 0; /* disable data path before next transfer */
     return ZUZU_OK;
 }
@@ -216,7 +208,7 @@ static int Pl181WriteBlk(uint32_t block_num, const uint32_t *buf)
     /* CMD24 - single block write */
     if (Pl181IssueCmd(24, addr, MCI_CMD_RESPONSE) < 0) {
         pl181->MASK[0] = 0;
-        return SD_ERR_IO;
+        return ERR_IO;
     }
 
     /* push 128 words into FIFO, pacing on TXFIFOEMPTY */
@@ -233,185 +225,58 @@ static int Pl181WriteBlk(uint32_t block_num, const uint32_t *buf)
 
     pl181->CLEAR = 0xFFFFFFFF;
     pl181->MASK[0] = 0;
-    IrqRearm(block_dev_handle);
+    DeviceRearm(&g_dev);
 
     if (waited < 0 || (status & (MCI_DATACRCFAIL | MCI_DATATIMEOUT | MCI_TXUNDERRUN))) {
         LOG_ERROR(LOG_TAG, "write error STATUS=0x%08x", status);
-        return SD_ERR_IO;
+        return ERR_IO;
     }
 
     return ZUZU_OK;
 }
 
-static void ReplyStatus(Err status)
+static Err Transfer(void *ctx, bool write, uint32_t lba, uint32_t count)
 {
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Reply(sizeof(status), -1);
+    (void)ctx;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t *buf = (uint32_t *)g_buf.ptr + (i * MCI_BLOCK_WORDS);
+        TRY(write ? Pl181WriteBlk(lba + i, buf) : Pl181ReadBlk(lba + i, buf));
+    }
+    return ZUZU_OK;
 }
 
-static void ServeGetBuf(void)
+static Err Start(BlockServer *server, Loop *loop)
 {
-    /* Grants copy perms verbatim and need PERM_TXFR: send a dup. */
-    SvcResult dup = HandleDuplicate(g_buf_mem, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
-    if (dup.r0 != ZUZU_OK) {
-        ReplyStatus((Err)dup.r0);
-        return;
-    }
-
-    /* The card's capacity is not queried, so block_count is reported unknown. */
-    SdReply rep = {
-        .status = ZUZU_OK, .buf_size = SD_BUF_SIZE, .block_size = SD_BLOCK_SIZE, .block_count = 0};
-    memcpy(GetMessageBox(), &rep, sizeof(rep));
-    Reply(sizeof(rep), (Handle)dup.r1);
-    HandleClose((Handle)dup.r1);
-}
-
-static void ServeTransfer(const SdRequest *req)
-{
-    if (req->count == 0 || req->count > SD_BUF_SIZE / SD_BLOCK_SIZE) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-
-    int rc = ZUZU_OK;
-    for (uint32_t i = 0; i < req->count && rc == ZUZU_OK; i++) {
-        uint32_t *buf = shmem_buf + (i * MCI_BLOCK_WORDS);
-        rc = (req->cmd == SD_CMD_READ) ? Pl181ReadBlk(req->lba + i, buf)
-                                       : Pl181WriteBlk(req->lba + i, buf);
-    }
-    ReplyStatus((Err)rc);
-}
-
-static void HandleRequest(const PortWaitResult *r)
-{
-    if (r->granted >= 0)
-        HandleClose(r->granted);
-
-    uint32_t cmd = 0;
-    if (r->xlen < sizeof(cmd)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&cmd, GetMessageBox(), sizeof(cmd));
-
-    switch (cmd) {
-    case SD_CMD_GET_BUF:
-        ServeGetBuf();
-        break;
-    case SD_CMD_READ:
-    case SD_CMD_WRITE: {
-        SdRequest req;
-        if (r->xlen < sizeof(req)) {
-            ReplyStatus(ERR_BADARG);
-            break;
-        }
-        memcpy(&req, GetMessageBox(), sizeof(req));
-        ServeTransfer(&req);
-        break;
-    }
-    default:
-        ReplyStatus(ERR_NOSYS);
-        break;
-    }
-}
-
-static Handle WaitForDevsvc(void)
-{
-    for (;;) {
-        Handle h = LookupService("/svc/devsvc");
-        if (h >= 0)
-            return h;
-        Sleep(10);
-    }
-}
-
-static int Pl181DrvSetup(void)
-{
-    Handle devsvc_port = WaitForDevsvc();
-
-    /* request the block device capability */
-    static const char *const block_compat[] = {"arm,pl180"}; /* note: pl180, the PL18x primecell */
-    block_dev_handle = RequestDevice(devsvc_port, block_compat, 1, NULL);
-    if (block_dev_handle < 0) {
-        LOG_ERROR(LOG_TAG, "block device not present");
-        return block_dev_handle;
-    }
-
-    g_event = CreateEvent();
-    if (g_event < 0) {
-        LOG_ERROR(LOG_TAG, "event create failed");
-        return -1;
-    }
-
-    if (BindIrq(g_event, block_dev_handle, BIT_IRQ) < 0) {
-        LOG_ERROR(LOG_TAG, "irq_bind failed");
-        return -1;
-    }
-
-    void *mmio = MemMap(block_dev_handle, 0, PROT_RW);
-    if (PtrIsErr(mmio)) {
-        LOG_ERROR(LOG_TAG, "memmap failed");
-        return -1;
-    }
-    pl181 = (Pl181Mmio *)mmio;
+    static const char *const kCompat[] = {"arm,pl180"}; /* the PL18x primecell */
+    TRY(DeviceOpen(&g_dev, kCompat, 1));
+    pl181 = (Pl181Mmio *)g_dev.regs;
 
     uint32_t pid0 = pl181->PERIPHID[0] & 0xFF;
     uint32_t pid1 = pl181->PERIPHID[1] & 0xFF;
     if (!((pid0 == 0x80 || pid0 == 0x81) && pid1 == 0x11)) {
         LOG_ERROR(LOG_TAG, "unexpected peripheral ID %02x %02x", pid0, pid1);
-        return -1;
+        return ERR_BADTYPE;
     }
     LOG_INFO(LOG_TAG, "detected PL18%u", pid0 == 0x80 ? 0 : 1);
 
     if (Pl181Setup() < 0)
-        return -1;
-
-    g_buf_mem = CreateMem(SD_BUF_SIZE / 4096, 0);
-    if (g_buf_mem < 0) {
-        LOG_ERROR(LOG_TAG, "shmem failed");
-        return -1;
-    }
-    void *shm_addr = MemMap(g_buf_mem, 0, PROT_RW);
-    if (PtrIsErr(shm_addr)) {
-        LOG_ERROR(LOG_TAG, "shmem attach failed");
-        return -1;
-    }
-    shmem_buf = (uint32_t *)shm_addr;
-
-    port = CreatePort();
-    if (port < 0 || Bind(EVENT_PORT, g_event, port, BIT_PORT) != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "port setup failed");
-        return -1;
-    }
-
-    /* register after hardware is ready so clients don't find the port early */
-    Err rc = RegisterService("/dev/mmc0", port);
-    if (rc < 0) {
-        LOG_ERROR(LOG_TAG, "service registration failed");
-        return rc;
-    }
-
-    LOG_INFO(LOG_TAG, "serving /dev/mmc0");
-    return 0;
+        return ERR_IO;
+    TRY(ShmCreate(&g_buf, BUF_SIZE));
+    TRY(LoopInit(loop));
+    /* The card's capacity is not queried, so block_count stays unknown. */
+    return BlockServerStart(
+        server, loop, &(BlockSpec){.name = BLOCK_SD_CARD, .buf = g_buf, .transfer = Transfer});
 }
 
 int main(void)
 {
-    if (Pl181DrvSetup() < 0)
-        return 1;
-
-    for (;;) {
-        EventWaitResult ev = FormatToEventWait(WaitOn(g_event, POLL_MS));
-        /* A stray IRQ between transfers: the source is masked (MASK[0] == 0),
-         * so just unmask the line again. */
-        if (ev.status == ZUZU_OK && (ev.bits & MASK(BIT_IRQ)))
-            IrqRearm(block_dev_handle);
-
-        for (;;) {
-            PortWaitResult r = FormatToPortWait(WaitOn(port, TIMEOUT_POLL));
-            if (r.status != ZUZU_OK)
-                break;
-            HandleRequest(&r);
-        }
+    static Loop loop;
+    static BlockServer server;
+    Err rc = Start(&server, &loop);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
+        return rc;
     }
+    LOG_INFO(LOG_TAG, "serving " BLOCK_SD_CARD);
+    return LoopRun(&loop);
 }

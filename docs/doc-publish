@@ -15,6 +15,9 @@ lib/libmsg/include/msg/*.h
 lib/libdriver/include/driver/*.h
 lib/libproto/include/proto/*.h
 lib/librnd/include/rnd/*.h
+lib/libtime/include/time/*.h
+lib/libmbox/include/mbox/*.h
+lib/libblock/include/block/*.h
 lib/libdev/include/dev/*.h
 lib/libdev/include/dev/protocols/*.h
 lib/libc/include/*.h

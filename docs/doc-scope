@@ -13,6 +13,9 @@ lib/libloop
 lib/libmsg
 lib/libproto
 lib/librnd
+lib/libtime
+lib/libmbox
+lib/libblock
 lib/libztask
 lib/libnet
 lib/libfs

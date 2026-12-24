@@ -108,6 +108,20 @@ typedef struct {
 Err DmaBufCreate(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cached);
 
 /**
+ * @brief Takes over a DMA buffer that a previous run of this driver left mapped.
+ *
+ * DMA mappings belong to the device and outlive a driver that crashes. This keeps the first one
+ * that fits and unmaps all others. Call it before the first DmaBufCreate().
+ *
+ * @param[out] buf  Receives the buffer.
+ * @param[in]  dev  The device.
+ * @param[in]  size Least size in bytes.
+ * @param[in]  dir  Direction it must have been mapped with.
+ * @return ZUZU_OK, ERR_NOENT if none fits, or another error code.
+ */
+Err DmaBufAdopt(DmaBuf *buf, Device *dev, size_t size, DmaDir dir);
+
+/**
  * @brief Hands part of a cached buffer to the device, after the CPU wrote it.
  *
  * @param[in] buf    Buffer.

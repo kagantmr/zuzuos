@@ -5,10 +5,12 @@
 
 #include <convert.h>
 #include <ztask/ztask.h>
-#include <dev/protocols/time.h>
+#include <msg/server.h>
 #include <net/nettypes.h>
 #include <net/socket.h>
+#include <proto/time.h>
 #include <rnd/rnd.h>
+#include <string.h>
 #include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
@@ -47,30 +49,9 @@ typedef struct {
 _Static_assert(sizeof(NtpPacket) == 48, "NtpPacket size");
 
 static Ipv4Addr g_server; /* network byte order */
-static Handle g_time_page = -1;
-static Handle g_port = -1;
+static Shm g_shm; /* holds the TimePage */
 static TimePage *g_page;
 
-/** @brief Create and map the page clients read. */
-static Err InitPage(void)
-{
-    g_time_page = CreateMem(1, 0);
-    if (g_time_page < 0)
-        return g_time_page;
-    void *va = MemMap(g_time_page, 0, PROT_RW);
-    if (PtrIsErr(va))
-        return (Err)(VirtAddr)va;
-    memset(va, 0, sizeof(TimePage));
-    g_page = (TimePage *)va;
-    return ZUZU_OK;
-}
-
-/** @brief Reply with just a status word. */
-static void ReplyStatus(Err status)
-{
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Reply(sizeof(status), -1);
-}
 /** @brief Publish a new offset between Unix time and uptime. */
 static void SetOffset(int64_t offset_us)
 {
@@ -178,71 +159,42 @@ static void SyncMain(void *arg)
 }
 
 /** @brief Reply with a read-only handle to the page. */
-static void HandleGetPage(void)
+static Err OnGetPage(Request *r, const void *msg)
 {
-    Handle ro = -1;
-    Err rc = HandleDup(g_time_page, PERM_MAP | PERM_TXFR, MARKER_NONE, &ro);
-    if (rc != ZUZU_OK) {
-        ReplyStatus(rc);
-        return;
-    }
-    memcpy(GetMessageBox(), &rc, sizeof(rc));
-    Reply(sizeof(rc), ro);
-    HandleClose(ro);
+    (void)msg;
+    return ReplyHandle(r, NULL, 0, g_shm.mem, PERM_MAP);
+}
+
+static const Op kOps[] = {
+    {TIME_GET_PAGE, sizeof(ProtoRequest), 0, OnGetPage},
+};
+
+/** @brief Create the page, then serve it and start syncing. */
+static Err Start(Server *server, Loop *loop)
+{
+    TRY(ShmCreate(&g_shm, sizeof(TimePage)));
+    g_page = g_shm.ptr;
+    TRY(LoopInit(loop));
+    TRY(ServerStart(
+        server, loop,
+        &(ServerSpec){.name = TIME_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)}));
+    return ZTaskSpawnDetached(SyncMain, NULL, 0);
 }
 
 int main(int argc, char **argv)
 {
-    const char *server = argc > 1 ? argv[1] : "162.159.200.1";
-    if (!Ipv4ToBytes(server, &g_server)) {
-        LOG_ERROR(LOG_TAG, "bad server address %s", server);
+    const char *address = argc > 1 ? argv[1] : "162.159.200.1";
+    if (!Ipv4ToBytes(address, &g_server)) {
+        LOG_ERROR(LOG_TAG, "bad server address %s", address);
         return ERR_BADARG;
     }
-    
-    Err rc;
 
-    rc = InitPage();
+    Loop loop;
+    Server server;
+    Err rc = Start(&server, &loop);
     if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "Couldn't init time page: %s", StrToError(rc));
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
     }
-
-    g_port = CreatePort();
-
-    if (g_port < 0) {
-        LOG_ERROR(LOG_TAG, "Couldn't create port");
-        return g_port;
-    }
-
-    rc = RegisterService(TIME_SERVICE, g_port);
-    if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "Couldn't register with name server: %s", StrToError(rc));
-        return rc;
-    }
-
-    rc = ZTaskSpawnDetached(SyncMain, NULL, 0);
-    if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "Couldn't start the sync task: %s", StrToError(rc));
-        return rc;
-    }
-
-    for (;;) {
-        Duration timeout = TIMEOUT_INFINITE;
-        PortWaitResult r = WaitOnPort(g_port, timeout);
-
-        if (r.status == ZUZU_OK) {
-            if (r.granted >= 0)
-                HandleClose(r.granted);
-
-            uint32_t cmd = 0;
-            if (r.xlen >= sizeof(cmd))
-                memcpy(&cmd, GetMessageBox(), sizeof(cmd));
-            if (cmd == TIME_GET_PAGE)
-                HandleGetPage();
-            else
-                ReplyStatus(ERR_NOSYS);
-        }
-    }
-
-    return ZUZU_OK;
+    return LoopRun(&loop);
 }
