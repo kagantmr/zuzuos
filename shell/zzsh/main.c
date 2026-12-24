@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <zuzu/env.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 #include <util/path.h>
 
 /** @brief The startup file, relative to $HOME, run before the first prompt. */

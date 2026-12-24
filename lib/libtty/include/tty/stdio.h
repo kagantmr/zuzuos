@@ -1,5 +1,5 @@
 /**
- * @file stdio_core.h
+ * @file
  *
  * @brief Standard input, output and error as pipes.
  *
@@ -9,12 +9,12 @@
  * Nothing else in libc knows the difference.
  */
 
-#ifndef UTIL_STDIO_CORE_H
-#define UTIL_STDIO_CORE_H
+#ifndef TTY_STDIO_H
+#define TTY_STDIO_H
 
-#include <zuzu/tty.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <tty/client.h>
 #include <zuzu/pipe.h>
 #include <zuzu/stdio_redir.h>
 
@@ -124,13 +124,6 @@ uint32_t StdioMode(void);
 TtyConn *StdioTtyConn(void);
 
 /**
- * @brief Handle to ttysvc.
- *
- * @return The handle, or -1 if there is no terminal session.
- */
-Handle StdioTtyPort(void);
-
-/**
  * @brief Sets what ^C does.
  *
  * @param[in] handler Runs in the program's thread; NULL ends the program.
@@ -144,4 +137,4 @@ void StdioFini(void);
 }
 #endif
 
-#endif /* UTIL_STDIO_CORE_H */
+#endif /* TTY_STDIO_H */

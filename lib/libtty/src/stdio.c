@@ -1,16 +1,15 @@
 /**
- * @file stdio_core.c
+ * @file
  *
  * @brief Standard input, output and error as pipes.
  */
 
-#include <zuzu/stdio_core.h>
-#include <zuzu/err.h>
-#include <zuzu/service.h>
+#include <tty/stdio.h>
+#include <zuzu/env.h>
 #include <zuzu/zuzu.h>
 
-/** @brief Bit ttysvc rings on our event. */
-#define STDIO_BIT_KICK 0
+/** @brief Bit ttysvc signals on our event. */
+#define STDIO_BELL 1u
 /** @brief Longest wait per step when flushing at exit */
 #define STDIO_DRAIN_MS 20
 /** @brief Attach attempts (10 ms apart) before giving up on the endpoint. */
@@ -24,13 +23,12 @@ typedef enum {
 } StdioState;
 
 static StdioState g_state = STDIO_IDLE; /**< Where the terminal session stands. */
-static Handle g_port = -1;              /**< Handle to ttysvc. */
 static Handle g_event = -1;             /**< Our event, rung by ttysvc. */
 static TtyConn g_conn;                  /**< The terminal session. */
 static PipeEnd g_tty[3];                /**< The session's rings as stdin, stdout, stderr. */
 static char g_alias[TTY_NAME_MAX];      /**< Endpoint to attach to; empty for the default. */
-static uint32_t g_mode = TTY_MODE_COOKED | TTY_MODE_ECHO; /**< Mode to set on connecting. */
-static bool g_focused;               /**< Whether we have taken the foreground. */
+static uint32_t g_mode = TTY_MODE_COOKED | TTY_ECHO; /**< Mode to set on connecting. */
+static bool g_focused;                               /**< Whether we have taken the foreground. */
 static void (*g_intr_handler)(void); /**< What to run on ^C, or NULL to end the program. */
 
 /** @brief Flushes output, leaves the session and forgets the pipe ends. */
@@ -41,10 +39,10 @@ static void Disconnect(void)
         for (int i = 0; i < STDIO_ATTACH_RETRIES &&
                         (ShmRingAvail(&shm->up_hdr) > 0 || ShmRingAvail(&shm->err_hdr) > 0);
              i++) {
-            Signal(g_conn.doorbell, 1U << g_conn.bit, false);
+            TtyRing(&g_conn);
             WaitOn(g_event, STDIO_DRAIN_MS);
         }
-        TtyClientClose(g_port, &g_conn);
+        TtyClose(&g_conn);
         for (int i = 0; i < 3; i++)
             PipeDetach(&g_tty[i]);
     }
@@ -59,24 +57,21 @@ int StdioOpenTty(void)
     if (g_state == STDIO_FAILED)
         return -1;
 
-    if (g_port < 0) {
-        g_port = LookupService("/svc/tty");
-        if (g_port < 0) {
-            g_port = -1;
-            return -1;
-        }
-    }
-    if (g_event < 0) {
-        g_event = CreateEvent();
-        if (g_event < 0) {
-            g_event = -1;
-            return -1;
-        }
-    }
+    /* No ttysvc: try again on the next call. No endpoint: wait, its driver is starting. */
+    Handle port;
+    if (ServiceFind(TTY_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK)
+        return -1;
+    HandleDrop(&port);
+    if (g_event < 0 && EventNew(&g_event) != ZUZU_OK)
+        return -1;
 
+    if (g_alias[0] == '\0')
+        StdioSetTtyAlias(EnvGet("TTY"));
+    TtySpec spec = {
+        .kind = TTY_KIND_CONSUMER, .name = g_alias, .event = g_event, .event_bits = STDIO_BELL};
     Err rc = ERR_NOENT;
     for (int i = 0; i < STDIO_ATTACH_RETRIES && rc == ERR_NOENT; i++) {
-        rc = TtyClientConnect(g_port, TTY_ATTACH, g_alias, g_event, STDIO_BIT_KICK, &g_conn);
+        rc = TtyOpen(&g_conn, &spec);
         if (rc == ERR_NOENT)
             Sleep(10);
     }
@@ -86,14 +81,14 @@ int StdioOpenTty(void)
         return -1;
     }
 
-    rc = TtyClientSetMode(g_port, &g_conn, g_mode);
+    rc = TtySetMode(&g_conn, g_mode);
     if (rc != ZUZU_OK) {
-        TtyClientClose(g_port, &g_conn);
+        TtyClose(&g_conn);
         return -1;
     }
-    TtyConnPipes(&g_conn, &g_tty[0], &g_tty[1], &g_tty[2]);
+    TtyPipes(&g_conn, &g_tty[0], &g_tty[1], &g_tty[2]);
     if (!g_alias[0])
-        __builtin_strcpy(g_alias, g_conn.alias);
+        __builtin_strcpy(g_alias, g_conn.name);
     g_state = STDIO_READY;
     return 0;
 }
@@ -122,10 +117,10 @@ int StdioRouteTty(const char *alias)
 
 PipeEnd *StdioStream(int fd)
 {
-    PipeEnd *redirected = (fd == 0)  ? StdioRedirIn()
+    PipeEnd *redirected = (fd == 0)   ? StdioRedirIn()
                           : (fd == 1) ? StdioRedirOut()
                           : (fd == 2) ? StdioRedirErr()
-                                    : NULL;
+                                      : NULL;
     if (redirected)
         return redirected;
     if (fd < 0 || fd > 2 || StdioOpenTty() != 0)
@@ -168,7 +163,7 @@ int StdioRead(void *buf, size_t cap)
         return ERR_NOTCONN;
 
     if (g_state == STDIO_READY && in == &g_tty[0] && !g_focused) {
-        if (TtyClientFocus(g_port, &g_conn) != ZUZU_OK)
+        if (TtyFocus(&g_conn) != ZUZU_OK)
             return ERR_IO;
         g_focused = true;
     }
@@ -211,19 +206,17 @@ int StdioSetMode(uint32_t flags)
     g_mode = flags;
     if (g_state != STDIO_READY)
         return 0;
-    return TtyClientSetMode(g_port, &g_conn, g_mode) == ZUZU_OK ? 0 : -1;
+    return TtySetMode(&g_conn, g_mode) == ZUZU_OK ? 0 : -1;
 }
 
 int StdioSetRaw(int enable)
 {
-    return StdioSetMode(enable ? TTY_MODE_RAW : (TTY_MODE_COOKED | TTY_MODE_ECHO));
+    return StdioSetMode(enable ? TTY_MODE_RAW : (TTY_MODE_COOKED | TTY_ECHO));
 }
 
 uint32_t StdioMode(void) { return g_mode; }
 
 TtyConn *StdioTtyConn(void) { return g_state == STDIO_READY ? &g_conn : NULL; }
-
-Handle StdioTtyPort(void) { return g_state == STDIO_READY ? g_port : -1; }
 
 void StdioFini(void)
 {

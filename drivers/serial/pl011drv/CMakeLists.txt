@@ -1,3 +1,3 @@
 zuzu_add_program(pl011drv
-  LIBS zuzu::dev zuzu::util
+  LIBS zuzu::driver zuzu::tty zuzu::util
   SOURCES main.c)

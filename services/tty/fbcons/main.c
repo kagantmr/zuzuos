@@ -1,7 +1,7 @@
 #include "fbcons.h"
 #include <dev/protocols/fb.h>
 #include <dev/keymap.h>
-#include <zuzu/tty.h>
+#include <tty/client.h>
 #include <util/vterm.h>
 #include <zuzu/service.h>
 #include <zuzu/shm_ring.h>
@@ -18,7 +18,6 @@
 
 static Handle g_event = -1;
 static TtyConn g_tty;
-static Handle g_tty_port = -1;
 static KeymapState g_keymap;
 static VTerm g_term;
 
@@ -90,13 +89,11 @@ static bool ForwardKeys(void)
 
 static Err SetupTty(void)
 {
-    while (g_tty_port < 0) {
-        g_tty_port = LookupService("/svc/tty");
-        if (g_tty_port < 0)
-            Sleep(10);
-    }
-    return TtyClientConnectDir(g_tty_port, TTY_PROVIDE, ALIAS, TTY_DIR_BOTH, g_event, BIT_KICK,
-                               &g_tty);
+    return TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+                                      .name = ALIAS,
+                                      .timeout = TIMEOUT_INFINITE,
+                                      .event = g_event,
+                                      .event_bits = MASK(BIT_KICK)});
 }
 
 int main(void)
@@ -121,7 +118,7 @@ int main(void)
         return 1;
     }
 
-    rc = TtyClientSetWinsz(g_tty_port, &g_tty, DisplayCols(), DisplayRows());
+    rc = TtySetWinsz(&g_tty, DisplayCols(), DisplayRows());
     if (rc != ZUZU_OK)
         LOG_ERROR(LOG_TAG, "window size rc=%d", rc);
 
@@ -148,6 +145,6 @@ int main(void)
         if (Drain())
             kick = true;
         if (kick)
-            Signal(g_tty.doorbell, MASK(g_tty.bit), false);
+            TtyRing(&g_tty);
     }
 }

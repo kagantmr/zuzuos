@@ -1,9 +1,8 @@
 #include <ctype.h>
-#include <zuzu/tty.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 #include <zuzu/msg.h>
 #include <zuzu/err.h>
 #include <zuzu/service.h>

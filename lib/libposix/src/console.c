@@ -1,5 +1,4 @@
-#include <zuzu/tty.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <string.h>
@@ -94,7 +93,7 @@ int tcgetattr(int fd, struct termios *t)
         return -1;
 
     uint32_t m = StdioMode();
-    if (TtyClientGetMode(StdioTtyPort(), StdioTtyConn(), &m) != ZUZU_OK)
+    if (TtyGetMode(StdioTtyConn(), &m) != ZUZU_OK)
         m = StdioMode();
     ConsoleTermiosInit();
     ConsoleApplyFlags(&console_termios, m);
@@ -159,7 +158,7 @@ int ioctl(int fd, unsigned long request, ...)
 
     uint32_t cols = 0;
     uint32_t rows = 0;
-    if (TtyClientGetWinsz(StdioTtyPort(), StdioTtyConn(), &cols, &rows) != ZUZU_OK || !arg) {
+    if (TtyGetWinsz(StdioTtyConn(), &cols, &rows) != ZUZU_OK || !arg) {
         errno = ENOTTY;
         return -1;
     }

@@ -1,5 +1,5 @@
 #include <dev/keymap.h>
-#include <zuzu/tty.h>
+#include <tty/client.h>
 #include <fs/fsd_client.h>
 #include <proto/fs.h>
 #include <stdio.h>
@@ -30,7 +30,6 @@ static WinConn g_conn;
 static Win g_win;
 static Handle g_event = -1;
 static VTerm g_vt;
-static Handle g_tty_port = -1;
 static TtyConn g_tty;
 static KeymapState g_keymap;
 static char g_alias[TTY_NAME_MAX];
@@ -133,7 +132,7 @@ static void DrainTty(void)
     }
     VTermShowCursor(&g_vt, true);
     if (any)
-        Signal(g_tty.doorbell, 1U << g_tty.bit, false);
+        TtyRing(&g_tty);
 }
 
 static void DrainKeys(void)
@@ -155,13 +154,13 @@ static void DrainKeys(void)
         }
     }
     if (sent)
-        Signal(g_tty.doorbell, 1U << g_tty.bit, false);
+        TtyRing(&g_tty);
 }
 
 static Err StartChild(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : DEFAULT_PROGRAM;
-    FsdConn fsd;
+    FsdConn fsd = {0};
     Err rc = FsdConnect(&fsd, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK)
         return rc;
@@ -237,14 +236,14 @@ static Err Setup(void)
     VTermInit(&g_vt, &k_ops, NULL, COLS, ROWS, TERM_FG, TERM_BG);
     KeymapInit(&g_keymap);
 
-    g_tty_port = LookupService("/svc/tty");
-    if (g_tty_port < 0)
-        return ERR_NOENT;
-    rc = TtyClientConnectDir(g_tty_port, TTY_PROVIDE, g_alias, TTY_DIR_BOTH | TTY_EP_EXPLICIT,
-                             g_event, BIT_TTY, &g_tty);
+    rc = TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+                                    .name = g_alias,
+                                    .flags = TTY_DIR_BOTH | TTY_EP_EXPLICIT,
+                                    .event = g_event,
+                                    .event_bits = 1U << BIT_TTY});
     if (rc != ZUZU_OK)
         return rc;
-    return TtyClientSetWinsz(g_tty_port, &g_tty, COLS, ROWS);
+    return TtySetWinsz(&g_tty, COLS, ROWS);
 }
 
 int main(int argc, char **argv)

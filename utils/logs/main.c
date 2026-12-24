@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 
 /** @brief Set by ^C. */
 static volatile int g_stop;

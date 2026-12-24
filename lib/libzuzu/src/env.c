@@ -3,10 +3,8 @@
  * @brief The environment a zcrt program was started with.
  */
 
+#include <stddef.h>
 #include <zuzu/env.h>
-#include <zuzu/stdio_core.h>
-
-#pragma weak StdioSetTtyAlias
 
 /** @brief The environment array that follows argv. */
 static char **g_envp;
@@ -15,9 +13,6 @@ void __zcrt_env_init(int argc, char **argv)
 {
     if (argc > 0 && argv)
         g_envp = argv + argc + 1;
-    const char *tty = EnvGet("TTY");
-    if (tty && tty[0] && StdioSetTtyAlias)
-        StdioSetTtyAlias(tty);
 }
 
 const char *EnvGet(const char *name)

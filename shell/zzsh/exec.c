@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zuzu/tty.h>
+#include <tty/client.h>
 #include <util/imgcache.h>
 #include <util/path.h>
 #include <zuzu/pipe.h>
@@ -56,33 +56,29 @@ static Capture *g_capture; /**< Where ShPrintf() puts output while a pipeline st
 
 /** @brief A terminal session that never reads, so ^C reaches the shell while a pipeline runs. */
 typedef struct {
-    Handle port;    /**< ttysvc, or -1 when not watching. */
-    TtyConn conn;   /**< The session. */
+    TtyConn conn;   /**< The session; closed when not watching. */
     uint32_t seen;  /**< Last ^C count acted on. */
 } IntrWatch;
 
 /**
  * @brief Attaches a non-reading ISIG session to the shell's terminal.
  *
- * @param[out] w  The watch; its port stays -1 if it could not be set up.
+ * @param[out] w  The watch; it stays closed if it could not be set up.
  * @param[in]  ev Event to ring on ^C, at INTR_BIT.
  */
 static void IntrWatchOpen(IntrWatch *w, Handle ev)
 {
-    w->port = -1;
+    *w = (IntrWatch){0};
     if (!g_interactive || ev < 0)
         return;
-    Handle port = LookupService("/svc/tty");
-    if (port < 0)
+    TtySpec spec = {.kind = TTY_KIND_CONSUMER,
+                    .name = VarGet("TTY"),
+                    .event = ev,
+                    .event_bits = 1u << INTR_BIT};
+    if (TtyOpen(&w->conn, &spec) != ZUZU_OK)
         return;
-    const char *alias = VarGet("TTY");
-    if (TtyClientConnect(port, TTY_ATTACH, alias ? alias : "", ev, INTR_BIT, &w->conn) != ZUZU_OK) {
-        HandleClose(port);
-        return;
-    }
-    TtyClientSetMode(port, &w->conn, TTY_ISIG);
+    TtySetMode(&w->conn, TTY_ISIG);
     w->seen = w->conn.shm->down_ctl.intr_seq;
-    w->port = port;
 }
 
 /**
@@ -93,7 +89,7 @@ static void IntrWatchOpen(IntrWatch *w, Handle ev)
  */
 static bool IntrWatchFired(IntrWatch *w)
 {
-    if (w->port < 0)
+    if (!w->conn.shm)
         return false;
     uint32_t seq = w->conn.shm->down_ctl.intr_seq;
     if (seq == w->seen)
@@ -109,11 +105,7 @@ static bool IntrWatchFired(IntrWatch *w)
  */
 static void IntrWatchClose(IntrWatch *w)
 {
-    if (w->port < 0)
-        return;
-    TtyClientClose(w->port, &w->conn);
-    HandleClose(w->port);
-    w->port = -1;
+    TtyClose(&w->conn);
 }
 /** @brief Longest environment handed to a child. */
 #define ENV_MAX 4096

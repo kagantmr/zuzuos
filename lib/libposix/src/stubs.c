@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include <util/path.h>
 #include <util/log.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 #include <zuzu/err.h>
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>

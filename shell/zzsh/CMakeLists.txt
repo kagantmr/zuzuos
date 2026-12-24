@@ -1,5 +1,5 @@
 zuzu_add_program(zzsh
-  LIBS zuzu::fs zuzu::net zuzu::util
+  LIBS zuzu::tty zuzu::fs zuzu::net zuzu::util
   SOURCES
     edit.c
     exec.c

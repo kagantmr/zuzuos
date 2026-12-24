@@ -20,9 +20,6 @@ foreach(_libc zlibc newlib)
   endif()
 endforeach()
 
-file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
-zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include)
-
 file(GLOB_RECURSE _dev_src CONFIGURE_DEPENDS libdev/src/*.c)
 zuzu_add_library(dev SOURCES ${_dev_src} INCLUDE libdev/include)
 
@@ -31,6 +28,12 @@ zuzu_add_library(loop SOURCES ${_loop_src} INCLUDE libloop/include)
 
 file(GLOB _msg_src CONFIGURE_DEPENDS libmsg/src/*.c)
 zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include DEPS loop)
+
+file(GLOB _tty_src CONFIGURE_DEPENDS libtty/src/*.c)
+zuzu_add_library(tty SOURCES ${_tty_src} INCLUDE libtty/include DEPS msg)
+
+file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
+zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include DEPS tty)
 
 file(GLOB _log_src CONFIGURE_DEPENDS liblog/src/*.c)
 zuzu_add_library(log SOURCES ${_log_src} INCLUDE liblog/include DEPS msg)
@@ -67,7 +70,7 @@ file(GLOB _zgfx_src CONFIGURE_DEPENDS libzgfx/src/*.c)
 zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
 
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
-zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs time util)
+zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs time tty util)
 
 zuzu_add_library(monocypher NOINSTALL
   SOURCES ${CMAKE_SOURCE_DIR}/vendor/monocypher/monocypher.c
