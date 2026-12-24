@@ -5,6 +5,13 @@
 
 #include <block/server.h>
 
+/**
+ * @brief Handles BLOCK_OPEN.
+ *
+ * @param[in] r   The call.
+ * @param[in] msg The request.
+ * @return As an OpFn.
+ */
 static Err OnOpen(Request *r, const void *msg)
 {
     (void)msg;
@@ -15,6 +22,13 @@ static Err OnOpen(Request *r, const void *msg)
     return ReplyHandle(r, &rep, sizeof(rep), spec->buf.mem, PERM_MAP | PERM_WRITE);
 }
 
+/**
+ * @brief Handles BLOCK_READ and BLOCK_WRITE.
+ *
+ * @param[in] r   The call.
+ * @param[in] msg The request.
+ * @return As an OpFn.
+ */
 static Err OnTransfer(Request *r, const void *msg)
 {
     const BlockSpec *spec = r->server->spec.ctx;
@@ -24,6 +38,7 @@ static Err OnTransfer(Request *r, const void *msg)
     return spec->transfer(spec->ctx, r->op == BLOCK_WRITE, req->lba, req->count);
 }
 
+/** @brief The ops every block driver serves. */
 static const Op kOps[] = {
     {BLOCK_OPEN, sizeof(ProtoRequest), 0, OnOpen},
     {BLOCK_READ, sizeof(BlockRequest), 0, OnTransfer},

@@ -12,6 +12,7 @@ lib/libdriver
 lib/libloop
 lib/libmsg
 lib/libproto
+lib/liblog
 lib/librnd
 lib/libtime
 lib/libmbox

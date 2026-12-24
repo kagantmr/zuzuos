@@ -1,11 +1,10 @@
 #include <zgfx/lv_win.h>
 #include <zgfx/zz_theme.h>
 
-#include <dev/log.h>
+#include <log/client.h>
 #include <util/log.h>
 #include <stdio.h>
 #include <string.h>
-#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
 #define MAX_ROWS 300
@@ -29,7 +28,6 @@ static uint32_t g_shown;
 static bool g_wrapped;
 static LogReader g_reader;
 static bool g_open;
-static Handle g_port = -1;
 static lv_obj_t *g_table;
 static lv_obj_t *g_status;
 static uint8_t g_min_level = LOG_LEVEL_INFO;
@@ -45,13 +43,12 @@ static void Reopen(void)
     g_count = 0;
     g_shown = 0;
     lv_table_set_row_count(g_table, 0);
-    if (g_port < 0)
-        g_port = LookupService("/svc/log");
-    if (g_port < 0) {
+    Err rc = LogReaderOpen(
+        &g_reader, &(LogReaderSpec){.min_level = g_min_level, .flags = LOG_READ_FOLLOW});
+    if (rc == ERR_NOENT) {
         lv_label_set_text(g_status, "logsvc is not running");
         return;
     }
-    Err rc = LogReaderOpen(g_port, 0, g_min_level, NULL, LOG_READ_FOLLOW, &g_reader);
     g_open = rc == ZUZU_OK;
     if (!g_open)
         lv_label_set_text_fmt(g_status, "cannot read the log: %s", StrToError(rc));

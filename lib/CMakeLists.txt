@@ -32,6 +32,9 @@ zuzu_add_library(loop SOURCES ${_loop_src} INCLUDE libloop/include)
 file(GLOB _msg_src CONFIGURE_DEPENDS libmsg/src/*.c)
 zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include DEPS loop)
 
+file(GLOB _log_src CONFIGURE_DEPENDS liblog/src/*.c)
+zuzu_add_library(log SOURCES ${_log_src} INCLUDE liblog/include DEPS msg)
+
 file(GLOB _rnd_src CONFIGURE_DEPENDS librnd/src/*.c)
 zuzu_add_library(rnd SOURCES ${_rnd_src} INCLUDE librnd/include DEPS msg)
 
@@ -48,7 +51,7 @@ file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
 zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS loop dev)
 
 file(GLOB_RECURSE _util_src CONFIGURE_DEPENDS libutil/src/*.c)
-zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev
+zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev log
   NEWLIB_EXCLUDE libutil/src/spawn.c)
 
 file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)

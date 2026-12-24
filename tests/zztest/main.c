@@ -21,7 +21,7 @@
 #include <zuzu/arch/svc.h>
 #include <bitmap.h>
 #include <dev/devm.h>
-#include <dev/log.h>
+#include <log/client.h>
 #include <util/log.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -4717,14 +4717,6 @@ static void TestPipes(void)
 /* logsvc: other services log through it too, so every check looks only at records tagged "zzlog". */
 #define ZZ_TAG "zzlog"
 
-static Err LogStats(Handle port, LogStatsReply *rep)
-{
-    LogIndexRequest req = {.cmd = LOG_STATS};
-    Err rc = LogCall(port, &req, sizeof(req), -1, NULL);
-    memcpy(rep, GetMessageBox(), sizeof(*rep));
-    return rc;
-}
-
 /* What a reader of one source saw. */
 typedef struct {
     int count;       /**< Records read. */
@@ -4737,12 +4729,13 @@ typedef struct {
     uint8_t min_seen;/**< Lowest level seen. */
 } LogSeen;
 
-static LogSeen LogReadAll(Handle port, uint32_t from, uint8_t min_level, const char *src)
+static LogSeen LogReadAll(uint32_t from, uint8_t min_level, const char *src)
 {
     LogSeen seen = {.ordered = true, .intact = true, .first_n = -1, .last_n = -1,
                     .counted_up = true, .min_seen = 0xFF};
     LogReader rd;
-    if (LogReaderOpen(port, from, min_level, src, 0, &rd) != ZUZU_OK) {
+    LogReaderSpec spec = {.from_seq = from, .min_level = min_level, .source = src};
+    if (LogReaderOpen(&rd, &spec) != ZUZU_OK) {
         seen.intact = false;
         seen.count = -1;
         return seen;
@@ -4790,87 +4783,76 @@ static void TestLogsvc(void)
         return;
 
     LogStatsReply st0;
-    CheckEq(LogStats(port, &st0), ZUZU_OK, "LOG_STATS answers");
+    CheckEq(LogGetStats(&st0), ZUZU_OK, "LOG_STATS answers");
 
-    CheckEq(LogCall(port, &(uint32_t){99}, sizeof(uint32_t), -1, NULL), ERR_NOSYS,
+    CheckEq(CallMsg(port, &(uint32_t){99}, sizeof(uint32_t), NULL, 0), ERR_NOSYS,
             "an unknown command -> NOSYS");
-    CheckEq(LogCall(port, &(uint32_t){LOG_ATTACH}, 2, -1, NULL), ERR_BADARG,
+    CheckEq(CallMsg(port, &(uint32_t){LOG_STATS}, 2, NULL, 0), ERR_BADARG,
             "a short request -> BADARG");
-    LogAttachRequest noshare = {.cmd = LOG_ATTACH, .kind = LOG_KIND_WRITER};
-    CheckEq(LogCall(port, &noshare, sizeof(noshare), -1, NULL), ERR_BADARG,
-            "LOG_ATTACH without a page -> BADARG");
+    CheckEq(CallMsg(port, &(uint32_t){SESSION_OPEN}, sizeof(uint32_t), NULL, 0), ERR_BADARG,
+            "SESSION_OPEN without a port -> BADARG");
 
-    /* The public handle may only attach, claim and read stats. */
-    LogIndexRequest bogus = {.cmd = LOG_CLOSE, .index = 0};
-    CheckEq(LogCall(port, &bogus, sizeof(bogus), -1, NULL), ERR_NOPERM,
-            "LOG_CLOSE on the public handle -> NOPERM");
-    LogCrashRequest cr = {.cmd = LOG_CRASH, .level = LOG_LEVEL_ERROR, .length = 0};
-    CheckEq(LogCall(port, &cr, sizeof(cr), -1, NULL), ERR_NOPERM, "LOG_CRASH on the public handle -> NOPERM");
-    LogLevelRequest anysrc = {.cmd = LOG_SETLEVEL, .level = LOG_LEVEL_FATAL + 1};
-    CheckEq(LogCall(port, &anysrc, sizeof(anysrc), -1, NULL), ERR_NOPERM,
-            "an empty-source level on the public handle -> NOPERM");
+    /* The public port may only open sessions, claim and read stats. */
+    CheckEq(CallMsg(port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0), ERR_NOTCONN,
+            "SESSION_CLOSE on the public port -> NOTCONN");
+    LogCrashRequest cr = {.op = LOG_CRASH, .level = LOG_LEVEL_ERROR};
+    CheckEq(CallMsg(port, &cr, sizeof(cr), NULL, 0), ERR_NOSYS, "LOG_CRASH on the public port -> NOSYS");
+    LogLevelRequest anysrc = {.op = LOG_SETLEVEL, .level = LOG_LEVEL_FATAL};
+    CheckEq(CallMsg(port, &anysrc, sizeof(anysrc), NULL, 0), ERR_NOTCONN,
+            "LOG_SETLEVEL on the public port -> NOTCONN");
     Handle admin = -1;
-    CheckEq(LogAdminClaim(port, &admin), ERR_BUSY, "the admin handle is already claimed (by rootsvc)");
+    CheckEq(LogAdminClaim(&admin), ERR_BUSY, "the admin port is already claimed (by rootsvc)");
 
-    LogConn c;
-    CheckEq(LogClientConnect(port, ZZ_TAG, &c), ZUZU_OK, "open a writer session");
-    CheckEq(LogCall(c.port, &cr, sizeof(cr), -1, NULL), ERR_NOPERM, "LOG_CRASH on a session handle -> NOPERM");
-    CheckEq(LogCall(c.port, &anysrc, sizeof(anysrc), -1, NULL), ERR_NOPERM,
-            "an empty-source level on a session handle -> NOPERM");
-    CheckEq(LogCall(c.port, &(LogAttachRequest){.cmd = LOG_ATTACH, .kind = LOG_KIND_WRITER},
-                    sizeof(LogAttachRequest), -1, NULL),
-            ERR_NOPERM, "LOG_ATTACH on a session handle -> NOPERM");
+    LogWriter c;
+    CheckEq(LogWriterOpen(&c, ZZ_TAG), ZUZU_OK, "open a writer session");
+    CheckEq(CallMsg(c.conn.port, &cr, sizeof(cr), NULL, 0), ERR_NOSYS, "LOG_CRASH on a session -> NOSYS");
+    CheckEq(CallMsg(c.conn.port, &anysrc, sizeof(anysrc), NULL, 0), ERR_NOPERM,
+            "an empty-source level on a session -> NOPERM");
+    CheckEq(CallMsg(c.conn.port, &(uint32_t){SESSION_OPEN}, sizeof(uint32_t), NULL, 0), ERR_DUPLICATE,
+            "SESSION_OPEN on a session -> DUPLICATE");
 
-    /* Sessions are told apart by handle, not by the index in the request. */
-    LogConn a, b;
-    CheckEq(LogClientConnect(port, "zza", &a), ZUZU_OK, "open session A");
-    CheckEq(LogClientConnect(port, "zzb", &b), ZUZU_OK, "open session B");
-    Handle a_handle = a.port;
-    LogIndexRequest forge = {.cmd = LOG_CLOSE, .index = b.index};
-    CheckEq(LogCall(a.port, &forge, sizeof(forge), -1, NULL), ZUZU_OK,
-            "A names B's index in LOG_CLOSE: A's own session ends");
-    CheckEq(LogCall(a.port, &forge, sizeof(forge), -1, NULL), ERR_NOPERM,
+    /* Sessions are told apart by handle. */
+    LogWriter a, b;
+    CheckEq(LogWriterOpen(&a, "zza"), ZUZU_OK, "open session A");
+    CheckEq(LogWriterOpen(&b, "zzb"), ZUZU_OK, "open session B");
+    CheckEq(CallMsg(a.conn.port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0), ZUZU_OK,
+            "end session A");
+    CheckEq(CallMsg(a.conn.port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0), ERR_NOTCONN,
             "A's handle no longer works");
-    CheckEq(LogClientWrite(&b, LOG_LEVEL_INFO, NULL, "rec b", 5), ZUZU_OK, "B is untouched");
+    CheckEq(LogWriterPut(&b, LOG_LEVEL_INFO, NULL, "rec b", 5), ZUZU_OK, "B is untouched");
     Sleep(50);
-    LogSeen bseen = LogReadAll(port, 0, 0, "zzb");
+    LogSeen bseen = LogReadAll(0, 0, "zzb");
     CheckEq(bseen.count, 1, "and B's record was stored");
-    LogConn a2;
-    CheckEq(LogClientConnect(port, "zza2", &a2), ZUZU_OK, "open another session in A's freed slot");
-    CheckEq(LogCall(a_handle, &forge, sizeof(forge), -1, NULL), ERR_NOPERM,
-            "A's old handle does not reach the session that reused its slot");
-    CheckEq(LogClientWrite(&a2, LOG_LEVEL_INFO, NULL, "rec a2", 6), ZUZU_OK, "which still works");
-    ClosePipe(&a.w);
-    LogClientClose(&a2);
-    LogClientClose(&b);
+    LogWriterClose(&a);
+    LogWriterClose(&b);
 
     /* Garbage in the pipe is thrown away and counted; later records still arrive. */
     uint8_t bad_level[16] = {9, 0, 3, 0};
     uint8_t bad_len[16] = {2, 0, 0xFF, 0xEA};
     uint8_t short_body[16] = {2, 0, 100, 0};
-    CheckEq(PipeTryWriteAll(&c.w, bad_level, sizeof(bad_level)), ZUZU_OK, "write a record with a bad level");
+    CheckEq(PipeTryWriteAll(&c.pipe, bad_level, sizeof(bad_level)), ZUZU_OK, "write a record with a bad level");
     Sleep(40);
-    CheckEq(PipeTryWriteAll(&c.w, bad_len, sizeof(bad_len)), ZUZU_OK, "write a record with a huge length");
+    CheckEq(PipeTryWriteAll(&c.pipe, bad_len, sizeof(bad_len)), ZUZU_OK, "write a record with a huge length");
     Sleep(40);
-    CheckEq(PipeTryWriteAll(&c.w, short_body, sizeof(short_body)), ZUZU_OK, "write a record cut short");
+    CheckEq(PipeTryWriteAll(&c.pipe, short_body, sizeof(short_body)), ZUZU_OK, "write a record cut short");
     Sleep(40);
     LogStatsReply st1;
-    CheckEq(LogStats(port, &st1), ZUZU_OK, "stats after garbage");
+    CheckEq(LogGetStats(&st1), ZUZU_OK, "stats after garbage");
     CheckEq((int32_t)(st1.malformed - st0.malformed), 3, "three malformed records counted");
-    CheckEq(LogClientWrite(&c, LOG_LEVEL_INFO, NULL, "rec 0000", 8), ZUZU_OK,
+    CheckEq(LogWriterPut(&c, LOG_LEVEL_INFO, NULL, "rec 0000", 8), ZUZU_OK,
             "a good record after garbage is accepted");
 
     /* A burst bigger than the pipe: whatever does not fit is dropped and counted, never blocks. */
     int burst_lost = 0;
     for (int i = 0; i < 6000; i++) {
-        if (LogClientWrite(&c, LOG_LEVEL_TRACE, "zzburst", "burst", 5) != ZUZU_OK)
+        if (LogWriterPut(&c, LOG_LEVEL_TRACE, "zzburst", "burst", 5) != ZUZU_OK)
             burst_lost++;
     }
     Sleep(300);
     Check(burst_lost > 0, "a burst larger than the pipe loses some records");
-    CheckEq((int32_t)PipeDropped(&c.w), burst_lost, "the pipe counted every drop");
+    CheckEq((int32_t)PipeDropped(&c.pipe), burst_lost, "the pipe counted every drop");
     LogStatsReply st2;
-    CheckEq(LogStats(port, &st2), ZUZU_OK, "stats after the burst");
+    CheckEq(LogGetStats(&st2), ZUZU_OK, "stats after the burst");
     Check(st2.dropped >= (uint32_t)burst_lost, "logsvc reports the drops");
 
     /* Paced flood: no drops, and it wraps the 64 KiB history. */
@@ -4878,7 +4860,7 @@ static void TestLogsvc(void)
     for (int i = 1; i <= 8000; i++) {
         char m[32];
         int n = snprintf(m, sizeof(m), "rec %04d %s", i, (i % 3) ? "aa" : "bbbbbbbbb");
-        if (LogClientWrite(&c, (i % 2000 == 0) ? LOG_LEVEL_ERROR : LOG_LEVEL_DEBUG, NULL, m,
+        if (LogWriterPut(&c, (i % 2000 == 0) ? LOG_LEVEL_ERROR : LOG_LEVEL_DEBUG, NULL, m,
                            (uint16_t)n) != ZUZU_OK)
             lost++;
         if (i % 400 == 0)
@@ -4887,75 +4869,69 @@ static void TestLogsvc(void)
     Sleep(300);
     CheckEq(lost, 0, "a paced flood loses nothing");
 
-    LogSeen all = LogReadAll(port, 0, 0, ZZ_TAG);
+    LogSeen all = LogReadAll(0, 0, ZZ_TAG);
     Check(all.intact && all.ordered, "the history comes back whole and in order");
     Check(all.counted_up, "no record is missing from the middle");
     CheckEq(all.last_n, 8000, "the newest record is the last one written");
     Check(all.first_n > 1, "the oldest records were evicted");
     Check(all.count > 500 && all.count < 8000, "the history holds a bounded number of records");
 
-    LogSeen errs = LogReadAll(port, 0, LOG_LEVEL_ERROR, ZZ_TAG);
+    LogSeen errs = LogReadAll(0, LOG_LEVEL_ERROR, ZZ_TAG);
     Check(errs.count > 0 && errs.min_seen >= LOG_LEVEL_ERROR && errs.intact,
           "a reader can ask for one level and up");
 
     LogStatsReply st3;
-    CheckEq(LogStats(port, &st3), ZUZU_OK, "stats before reading past the end");
-    LogSeen none = LogReadAll(port, st3.next_seq + 1000, 0, ZZ_TAG);
+    CheckEq(LogGetStats(&st3), ZUZU_OK, "stats before reading past the end");
+    LogSeen none = LogReadAll(st3.next_seq + 1000, 0, ZZ_TAG);
     CheckEq(none.count, 0, "reading from a sequence number past the end gives nothing");
 
     /* Follow mode delivers new records as they arrive. */
     LogReader rd;
-    CheckEq(LogReaderOpen(port, 0, 0, "zzfollow", LOG_READ_FOLLOW, &rd), ZUZU_OK, "open a following reader");
+    CheckEq(LogReaderOpen(&rd, &(LogReaderSpec){.source = "zzfollow", .flags = LOG_READ_FOLLOW}), ZUZU_OK, "open a following reader");
     LogEntryHdr h;
     char msg[LOG_MSG_MAX];
     CheckEq(LogReaderNext(&rd, &h, msg, 100), ERR_TIMEOUT, "a following reader waits when caught up");
-    CheckEq(LogClientWrite(&c, LOG_LEVEL_WARN, "zzfollow", "rec live", 8), ZUZU_OK, "write a new record");
+    CheckEq(LogWriterPut(&c, LOG_LEVEL_WARN, "zzfollow", "rec live", 8), ZUZU_OK, "write a new record");
     CheckEq(LogReaderNext(&rd, &h, msg, 1000), 1, "the following reader gets it");
     CheckEq(h.length, 8, "whole");
     Check(h.client != 255 && memcmp(h.source, "zzfollow", 8) == 0, "and the source tag is kept");
     LogReaderClose(&rd);
 
     /* Per-source level: a session may set its own source's, not another's. */
-    LogConn lv;
-    CheckEq(LogClientConnect(port, "zzlvl", &lv), ZUZU_OK, "open a session for the level test");
-    LogLevelRequest lvl = {.cmd = LOG_SETLEVEL, .level = LOG_LEVEL_ERROR};
+    LogWriter lv;
+    CheckEq(LogWriterOpen(&lv, "zzlvl"), ZUZU_OK, "open a session for the level test");
+    LogLevelRequest lvl = {.op = LOG_SETLEVEL, .level = LOG_LEVEL_ERROR};
     memcpy(lvl.source, "zzlog", 6);
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ERR_NOPERM,
+    CheckEq(CallMsg(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ERR_NOPERM,
             "a session cannot set another source's level");
     memcpy(lvl.source, "zzlvl", 6);
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ZUZU_OK, "it can set its own");
-    LogClientWrite(&lv, LOG_LEVEL_INFO, NULL, "rec 1", 5);
-    LogClientWrite(&lv, LOG_LEVEL_ERROR, NULL, "rec 2", 5);
+    CheckEq(CallMsg(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ZUZU_OK, "it can set its own");
+    LogWriterPut(&lv, LOG_LEVEL_INFO, NULL, "rec 1", 5);
+    LogWriterPut(&lv, LOG_LEVEL_ERROR, NULL, "rec 2", 5);
     Sleep(50);
-    LogSeen lvs = LogReadAll(port, 0, 0, "zzlvl");
+    LogSeen lvs = LogReadAll(0, 0, "zzlvl");
     CheckEq(lvs.count, 1, "records below a source's minimum are dropped");
     lvl.level = 0;
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ZUZU_OK, "clear it again");
+    CheckEq(CallMsg(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ZUZU_OK, "clear it again");
     lvl.level = 99;
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ERR_BADARG, "a level out of range -> BADARG");
-    LogClientClose(&lv);
+    CheckEq(CallMsg(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ERR_BADARG, "a level out of range -> BADARG");
+    LogWriterClose(&lv);
 
-    /* Session table: a full table makes room by evicting the longest-idle session. */
-    LogConn old;
-    CheckEq(LogClientConnect(port, "zzold", &old), ZUZU_OK, "open a session to leave idle");
-    LogConn extra[LOG_MAX_SESSIONS + 1];
-    int made = 0;
-    for (int i = 0; i < LOG_MAX_SESSIONS + 1; i++) {
-        if (LogClientConnect(port, "zzext", &extra[i]) == ZUZU_OK)
-            made++;
-        Sleep(3);
-    }
-    CheckEq(made, LOG_MAX_SESSIONS + 1, "more connects than slots succeed by evicting idle ones");
-    CheckEq(LogClientWrite(&old, LOG_LEVEL_INFO, NULL, "rec x", 5), ERR_DEAD,
-            "the evicted session sees ERR_DEAD on its next write");
-    ClosePipe(&old.w);
-    HandleClose(old.port);
-    CheckEq(LogClientWrite(&extra[LOG_MAX_SESSIONS], LOG_LEVEL_INFO, NULL, "rec y", 5), ZUZU_OK,
-            "the newest session still works");
-    for (int i = 0; i < LOG_MAX_SESSIONS + 1; i++)
-        LogClientClose(&extra[i]);
+    /* Idle sessions are kept. */
+    enum { EXTRA = 20 };
+    LogWriter extra[EXTRA];
+    int made = 0, wrote = 0;
+    for (int i = 0; i < EXTRA; i++)
+        made += LogWriterOpen(&extra[i], "zzext") == ZUZU_OK;
+    CheckEq(made, EXTRA, "open 20 more sessions");
+    for (int i = 0; i < EXTRA; i++)
+        wrote += LogWriterPut(&extra[i], LOG_LEVEL_INFO, NULL, "rec y", 5) == ZUZU_OK;
+    CheckEq(wrote, EXTRA, "every one of them still works");
+    for (int i = 0; i < EXTRA; i++)
+        LogWriterClose(&extra[i]);
+    CheckEq(LogReadAll(0, 0, "zzext").count, EXTRA, "records written just before closing are kept");
 
-    LogClientClose(&c);
+    LogWriterClose(&c);
     HandleClose(port);
 }
 

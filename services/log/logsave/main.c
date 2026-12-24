@@ -1,10 +1,9 @@
-#include <dev/log.h>
-#include <util/log.h>
 #include <fs/fsd_client.h>
+#include <log/client.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zuzu/service.h>
+#include <util/log.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
@@ -86,10 +85,9 @@ static void AppendRecord(const LogEntryHdr *h, const char *msg)
     memcpy(src, h->source, LOG_SOURCE_MAX);
     src[LOG_SOURCE_MAX] = '\0';
     char line[LINE_MAX];
-    int n = snprintf(line, sizeof(line), "[%7u %-5s] (%s) %.*s\n",
-                     (unsigned)(h->timestamp_us / 1000U),
-                     h->level <= LOG_LEVEL_FATAL ? kLevels[h->level] : "?", src, (int)h->length,
-                     msg);
+    int n =
+        snprintf(line, sizeof(line), "[%7u %-5s] (%s) %.*s\n", (unsigned)(h->timestamp_us / 1000U),
+                 h->level <= LOG_LEVEL_FATAL ? kLevels[h->level] : "?", src, (int)h->length, msg);
     if (n <= 0)
         return;
     Append(line, (uint32_t)n < sizeof(line) ? (uint32_t)n : (uint32_t)sizeof(line) - 1);
@@ -97,14 +95,11 @@ static void AppendRecord(const LogEntryHdr *h, const char *msg)
 
 static Err OpenReader(uint8_t min_level, LogReader *rd)
 {
+    LogReaderSpec spec = {.min_level = min_level, .flags = LOG_READ_FOLLOW};
     for (;;) {
-        Handle port = LookupService("/svc/log");
-        if (port >= 0) {
-            Err rc = LogReaderOpen(port, g_next_seq, min_level, NULL, LOG_READ_FOLLOW, rd);
-            HandleClose(port);
-            if (rc == ZUZU_OK)
-                return ZUZU_OK;
-        }
+        spec.from_seq = g_next_seq;
+        if (LogReaderOpen(rd, &spec) == ZUZU_OK)
+            return ZUZU_OK;
         Sleep(RETRY_MS);
     }
 }

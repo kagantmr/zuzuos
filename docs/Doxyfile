@@ -42,7 +42,7 @@ MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES
 SEARCH_INCLUDES        = YES
 INCLUDE_PATH           = zuzu/abi/include zuzu/common/include zuzu/arch/include zuzu/arch/arm/include
-PREDEFINED             = "PROTO_REQUEST(x)=" "PROTO_REPLY(x)=" \
+PREDEFINED             = "PROTO_REQUEST(x)=" "PROTO_REPLY(x)=" "PROTO_ASSERT(x,y)=" \
                          __zuzu__ \
                          __DOXYGEN__ \
                          __ZUZU__ \

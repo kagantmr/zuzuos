@@ -13,6 +13,7 @@ lib/libloop/include/loop/*.h
 lib/libmsg/include/msg/*.h
 lib/libdriver/include/driver/*.h
 lib/libproto/include/proto/*.h
+lib/liblog/include/log/*.h
 lib/librnd/include/rnd/*.h
 lib/libtime/include/time/*.h
 lib/libmbox/include/mbox/*.h
