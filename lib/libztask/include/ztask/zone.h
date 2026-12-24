@@ -10,12 +10,16 @@
 #include <stdatomic.h>
 #include <zuzu/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Struct describing a zone.
  */
 typedef struct {
     Tid owner; /**< Current owner. -1 means no owner. */
-    _Atomic int locked; /**< Atomic integer showing the zone is entered. */
+    _Atomic(int) locked; /**< Atomic integer showing the zone is entered. */
     Handle event; /**< On contention, the event to use. */
 } Zone;
 
@@ -76,5 +80,9 @@ static inline void _ZoneCleanup(Zone **zp)
     for (Zone * _zone_guard __attribute__((cleanup(_ZoneCleanup))) = (EnterZone(zptr), (zptr)),    \
                             *_zone_once = _zone_guard;                                             \
          _zone_once; _zone_once = NULL)
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZUZU_SYNC_ZONE_H */

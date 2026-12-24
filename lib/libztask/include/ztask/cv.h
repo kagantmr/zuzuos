@@ -13,12 +13,16 @@
 #include <ztask/zone.h>
 #include <zuzu/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Struct representing a condition variable.
  */
 typedef struct {
-    _Atomic uint32_t seq; /**< Wakeup generation. Bumped by every signal and broadcast. */
-    _Atomic int waiters;  /**< The number of threads currently inside WaitCondVar(). */
+    _Atomic(uint32_t) seq; /**< Wakeup generation. Bumped by every signal and broadcast. */
+    _Atomic(int) waiters;  /**< The number of threads currently inside WaitCondVar(). */
     Semaphore sem;        /**< The semaphore waiting threads block on. */
 } CondVariable;
 
@@ -70,5 +74,9 @@ Err BroadcastCondVar(CondVariable *cv);
  * @return ZUZU_OK.
  */
 Err WaitCondVar(CondVariable *cv, Zone *z);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZUZU_SYNC_CV */

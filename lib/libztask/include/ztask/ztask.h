@@ -14,6 +14,10 @@
 #include <stdint.h>
 #include <zuzu/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Stack size used when 0 is passed to SpawnZTask() or SpawnDetachedZTask(). */
 #define ZTASK_DEFAULT_STACK (16 * 1024)
 
@@ -66,5 +70,9 @@ Err SpawnDetachedZTask(void (*entry)(void *), void *arg, size_t stack_size);
  * @retval ERR_TIMEOUT The task had not ended within @p timeout.
  */
 Err JoinZTask(ZTask *t, Duration timeout, int32_t *exit_status);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZUZU_ZTASK_ZTASK_H */

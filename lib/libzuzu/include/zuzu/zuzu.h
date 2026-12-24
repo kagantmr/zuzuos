@@ -906,11 +906,11 @@ static inline Err InjectMemBytes(Handle kitten_space_handle, VirtAddr va, const 
                                  size_t len, MemProt prot)
 {
     size_t pages = (len + 0xFFFU) >> 12;
-    Handle obj = CreateMem(pages, 0);
+    Handle obj = CreateMem(pages, (CreateMemoryFlags)0);
     if (obj < 0)
         return (Err)obj;
 
-    uint8_t *w = (uint8_t *)MapMem(obj, 0, PROT_RW);
+    uint8_t *w = (uint8_t *)MapMem(obj, 0, (MemProt)PROT_RW);
     if (IsErrPtr(w)) {
         SysCloseHandle(obj);
         return (Err)(intptr_t)w;

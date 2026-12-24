@@ -8,6 +8,10 @@
 
 #include <zuzu/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief The heap's reservation and current break. */
 typedef struct arena {
     VirtAddr base;   /**< Start of the reservation. */
@@ -26,5 +30,9 @@ typedef struct arena {
  *         leave it.
  */
 void *sbrk(intptr_t incr);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

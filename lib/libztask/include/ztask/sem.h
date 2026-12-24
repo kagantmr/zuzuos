@@ -10,11 +10,15 @@
 #include <stdatomic.h>
 #include <zuzu/types.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Struct representing a semaphore.
  */
 typedef struct sem {
-    _Atomic int count; /**< An atomic integer representing the semaphore's count. */
+    _Atomic(int) count; /**< An atomic integer representing the semaphore's count. */
     Handle event; /**< Event associated with the semaphore. */
 } Semaphore;
 
@@ -54,5 +58,9 @@ Err PostSem(Semaphore *s);
  * @return ZUZU_OK on success.
  */
 Err WaitSem(Semaphore *s);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZUZU_SYNC_SEM_H */
