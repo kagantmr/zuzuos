@@ -19,6 +19,7 @@ bin/fsd|none:prio=3,maxprio=3|/svc/fsd
 bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
 bin/lan9118drv|none:prio=5,maxprio=5
 bin/netd|none:prio=4,maxprio=4|/svc/netd
+bin/timesvc|none:prio=2,maxprio=2|/svc/time
 bin/wm|none:late,prio=1,maxprio=1|/svc/wm
 bin/panel|none:late,prio=1,maxprio=1
 bin/desktop|none:late,prio=1,maxprio=1

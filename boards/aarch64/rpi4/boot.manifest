@@ -17,6 +17,7 @@ bin/rng200drv|none:prio=2,maxprio=2
 bin/mboxdrv|none:prio=1,maxprio=1|/svc/mbox
 bin/genetv5drv|none:prio=4,maxprio=4
 bin/netd|none:prio=5,maxprio=5|/svc/netd
+bin/timesvc|none:prio=2,maxprio=2|/svc/time
 # Test LAN host: a second netd joined to the router by a pseudo wire.
 bin/netd|none:prio=5,maxprio=5|/svc/netd2|/svc/netd2 pwire0=192.168.50.2/24
 bin/pwiredrv|none:prio=4,maxprio=4||/svc/netd /svc/netd2
