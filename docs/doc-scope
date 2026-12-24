@@ -8,6 +8,10 @@
 lib/libzuzu
 lib/libc/include
 lib/libc/src/stdlib.c
+lib/libdriver
+lib/libloop
+lib/libmsg
+lib/libproto
 lib/libztask
 lib/libnet
 lib/libfs

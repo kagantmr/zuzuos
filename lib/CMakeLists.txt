@@ -26,6 +26,15 @@ zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE l
 file(GLOB_RECURSE _dev_src CONFIGURE_DEPENDS libdev/src/*.c)
 zuzu_add_library(dev SOURCES ${_dev_src} INCLUDE libdev/include)
 
+file(GLOB _loop_src CONFIGURE_DEPENDS libloop/src/*.c)
+zuzu_add_library(loop SOURCES ${_loop_src} INCLUDE libloop/include)
+
+file(GLOB _msg_src CONFIGURE_DEPENDS libmsg/src/*.c)
+zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include DEPS loop)
+
+file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
+zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS loop dev)
+
 file(GLOB_RECURSE _util_src CONFIGURE_DEPENDS libutil/src/*.c)
 zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev
   NEWLIB_EXCLUDE libutil/src/spawn.c)

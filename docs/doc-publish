@@ -10,6 +10,10 @@ lib/libnet/include/net/*.h
 lib/libnet/include/net/protocols/*.h
 lib/libfs/include/fs/*.h
 lib/libfs/include/fs/protocols/*.h
+lib/libloop/include/loop/*.h
+lib/libmsg/include/msg/*.h
+lib/libdriver/include/driver/*.h
+lib/libproto/include/proto/*.h
 lib/libdev/include/dev/*.h
 lib/libdev/include/dev/protocols/*.h
 lib/libc/include/*.h

@@ -1,6 +1,7 @@
 # Programs staged onto the SD card image (plain ELF, run from the shell).
 zuzufetch
 zztest
+msgtest
 hello_newlib
 kilo
 nettest
