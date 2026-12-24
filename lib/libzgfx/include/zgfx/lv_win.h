@@ -4,8 +4,8 @@
  *
  * LvWinOpen() connects to wm, opens one window, starts LVGL with a display that renders straight
  * into the window's surface, and adds a pointer and a keypad (the keypad feeds the default group).
- * LvWinRun() runs LVGL until the user closes the window. Event bits 0 to WM_EVT_BITS - 1 belong
- * to the window; a program may wait on bits from LVWIN_FIRST_USER_BIT up with LvWinOnWake().
+ * LvWinRun() runs LVGL until the user closes the window. Event bits below
+ * LVWIN_FIRST_USER_BIT belong to the window; a program may wait on bits from LVWIN_FIRST_USER_BIT up with LvWinOnWake().
  */
 
 #ifndef ZGFX_LV_WIN_H

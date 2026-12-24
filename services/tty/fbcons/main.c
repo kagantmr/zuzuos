@@ -1,8 +1,13 @@
+/**
+ * @file
+ * @brief Framebuffer console: a terminal on the whole screen.
+ */
+
 #include "fbcons.h"
-#include <dev/protocols/fb.h>
 #include <dev/keymap.h>
 #include <tty/client.h>
 #include <util/vterm.h>
+#include <zuzu/handle.h>
 #include <zuzu/service.h>
 #include <zuzu/shm_ring.h>
 #include <zuzu/zuzu.h>
@@ -10,13 +15,9 @@
 #define LOG_TAG "fbcons"
 #include <util/log.h>
 
-#define BIT_KICK 2
-#define FB_EVT_SHIFT 8
-#define FB_BITS (FB_EVT_ALL << FB_EVT_SHIFT)
-#define MASK(bit) (1U << (bit))
 #define ALIAS "fbcons"
 
-static Handle g_event = -1;
+static Loop g_loop;
 static TtyConn g_tty;
 static KeymapState g_keymap;
 static VTerm g_term;
@@ -64,13 +65,10 @@ static bool Drain(void)
 
 static bool ForwardKeys(void)
 {
-    InputRing *ring = DisplayInputRing();
-    if (!ring)
-        return false;
     bool any = false;
     InputEvent ev[KEY_BATCH];
     uint32_t n;
-    while ((n = InputRingRead(ring, ev, KEY_BATCH)) > 0) {
+    while ((n = GfxReadInput(DisplayConn(), ev, KEY_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             if (ev[i].type != INPUT_EV_KEY)
                 continue;
@@ -87,64 +85,55 @@ static bool ForwardKeys(void)
     return any;
 }
 
-static Err SetupTty(void)
+static void OnGfx(void *ctx)
 {
-    return TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
-                                      .name = ALIAS,
-                                      .timeout = TIMEOUT_INFINITE,
-                                      .event = g_event,
-                                      .event_bits = MASK(BIT_KICK)});
+    (void)ctx;
+    uint32_t events = GfxEvents(DisplayConn());
+    if (events & GFX_EVT_DEACTIVATE) {
+        DisplaySetActive(false);
+        KeymapInit(&g_keymap);
+        (void)GfxDeactivated(DisplayConn());
+    }
+    if (events & GFX_EVT_ACTIVATE) {
+        DisplaySetActive(true);
+        DisplayClear(DEFAULT_BG);
+        VTermRepaint(&g_term, true);
+    }
+    if ((events & GFX_EVT_INPUT) && ForwardKeys())
+        TtyRing(&g_tty);
+}
+
+static void OnTty(void *ctx)
+{
+    (void)ctx;
+    if (Drain())
+        TtyRing(&g_tty);
+}
+
+static Err Start(void)
+{
+    TRY(LoopInit(&g_loop));
+    TRY(DisplayInit(&g_loop, OnGfx));
+    KeymapInit(&g_keymap);
+    VTermInit(&g_term, &g_term_ops, NULL, DisplayCols(), DisplayRows(), DEFAULT_FG, DEFAULT_BG);
+    VTermShowCursor(&g_term, true);
+    TRY(TtyOpen(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+                                   .name = ALIAS,
+                                   .timeout = TIMEOUT_INFINITE,
+                                   .loop = &g_loop,
+                                   .on_bell = OnTty}));
+    return TtySetWinsz(&g_tty, DisplayCols(), DisplayRows());
 }
 
 int main(void)
 {
-    g_event = CreateEvent();
-    if (g_event < 0)
-        return 1;
-
-    Err rc = DisplayInit(g_event, FB_EVT_SHIFT);
+    Err rc = Start();
     if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "display unavailable rc=%d", rc);
-        return 1;
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
+        return rc;
     }
-
-    KeymapInit(&g_keymap);
-    VTermInit(&g_term, &g_term_ops, NULL, DisplayCols(), DisplayRows(), DEFAULT_FG, DEFAULT_BG);
-    VTermShowCursor(&g_term, true);
-
-    rc = SetupTty();
-    if (rc != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "tty provide rc=%d", rc);
-        return 1;
-    }
-
-    rc = TtySetWinsz(&g_tty, DisplayCols(), DisplayRows());
-    if (rc != ZUZU_OK)
-        LOG_ERROR(LOG_TAG, "window size rc=%d", rc);
-
-    Handle ready = CreatePort();
-    if (ready >= 0)
+    Handle ready;
+    if (PortNew(&ready) == ZUZU_OK)
         RegisterService("/svc/fbcons", ready);
-
-    for (;;) {
-        EventWaitResult w = WaitOnEvent(g_event, TIMEOUT_INFINITE, 0, false);
-        if (w.status != ZUZU_OK)
-            continue;
-        uint32_t fb = (w.bits & FB_BITS) >> FB_EVT_SHIFT;
-        if (fb & FB_EVT_DEACTIVATE) {
-            DisplaySetActive(false);
-            KeymapInit(&g_keymap);
-            DisplayAckDeactivate();
-        }
-        if (fb & FB_EVT_ACTIVATE) {
-            DisplaySetActive(true);
-            DisplayClear(DEFAULT_BG);
-            VTermRepaint(&g_term, true);
-        }
-        bool kick = (fb & FB_EVT_INPUT) && ForwardKeys();
-        if (Drain())
-            kick = true;
-        if (kick)
-            TtyRing(&g_tty);
-    }
+    return LoopRun(&g_loop);
 }

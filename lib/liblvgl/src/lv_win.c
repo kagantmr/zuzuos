@@ -19,6 +19,7 @@
 #define IDLE_MAX_MS 50
 #define INPUT_BATCH 16
 #define KEY_QUEUE 32
+#define WIN_BIT (1U << 0)
 
 static WinConn g_conn;
 static Win g_win;
@@ -28,6 +29,7 @@ static LvWinWake g_on_windows;
 static LvWinWake g_on_theme;
 static lv_area_t g_damage;
 static bool g_has_damage;
+static bool g_quit;
 
 static lv_point_t g_ptr;
 static bool g_ptr_down;
@@ -158,10 +160,8 @@ static void FlushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     }
     if (lv_display_flush_is_last(disp)) {
         g_has_damage = false;
-        WaitOnEvent(g_event, TIMEOUT_POLL, WM_EVT_FRAME, false);
-        if (WinDamage(&g_win, g_damage.x1, g_damage.y1, (uint32_t)lv_area_get_width(&g_damage),
-                      (uint32_t)lv_area_get_height(&g_damage)) == ZUZU_OK)
-            WaitOnEvent(g_event, FRAME_TIMEOUT_MS, WM_EVT_FRAME, false);
+        (void)WinPresent(&g_win, g_damage.x1, g_damage.y1, (uint32_t)lv_area_get_width(&g_damage),
+                         (uint32_t)lv_area_get_height(&g_damage), FRAME_TIMEOUT_MS);
     }
     lv_display_flush_ready(disp);
 }
@@ -183,7 +183,7 @@ Err LvWinOpen(const WinSpec *spec)
         s.height = g_conn.screen_h;
     if (s.y < 0)
         s.y += (int32_t)g_conn.screen_h;
-    rc = WinCreate(&g_conn, &s, g_event, 0, &g_win);
+    rc = WinCreate(&g_conn, &s, g_event, WIN_BIT, &g_win);
     if (rc != ZUZU_OK)
         return rc;
 
@@ -240,14 +240,15 @@ void LvWinRun(void)
     for (;;) {
         uint32_t next = lv_timer_handler();
         Duration wait = (next == LV_NO_TIMER_READY || next > IDLE_MAX_MS) ? IDLE_MAX_MS : next;
-        EventWaitResult w = WaitOnEvent(g_event, wait, ~(EventWord)WM_EVT_FRAME, false);
+        EventWaitResult w = WaitOnEvent(g_event, wait, 0, false);
         if (w.status != ZUZU_OK)
             continue;
-        if (w.bits & WM_EVT_CLOSE)
+        uint32_t events = (w.bits & WIN_BIT) ? WinEvents(&g_win) : 0;
+        if (g_quit || (events & WM_EVT_CLOSE))
             break;
-        if (w.bits & WM_EVT_THEME)
+        if (events & WM_EVT_THEME)
             ThemeChanged();
-        if ((w.bits & WM_EVT_WINDOWS) && g_on_windows)
+        if ((events & WM_EVT_WINDOWS) && g_on_windows)
             g_on_windows();
         for (uint32_t bit = LVWIN_FIRST_USER_BIT; bit < 32U; bit++) {
             if ((w.bits & (1U << bit)) && g_wake[bit])
@@ -257,7 +258,11 @@ void LvWinRun(void)
     WinClose(&g_win);
 }
 
-void LvWinQuit(void) { Signal(g_event, WM_EVT_CLOSE, false); }
+void LvWinQuit(void)
+{
+    g_quit = true;
+    Signal(g_event, WIN_BIT, false);
+}
 
 Handle LvWinEvent(void) { return g_event; }
 

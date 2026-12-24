@@ -144,7 +144,7 @@ add_custom_target(initrd ALL DEPENDS ${_initrds})
 set(ZUZUOS_SD_IMG ${ZUZUOS_IMAGE_DIR}/sd.img)
 set(ZUZUOS_SD_SIZE_MB 64 CACHE STRING "SD image size in MiB")
 set(_sd_stage ${ZUZUOS_IMAGE_DIR}/sdcard)
-set(_sd_libs zuzu c loop msg driver tty log rnd time mbox block ztask net fs dev util)
+set(_sd_libs zuzu c loop msg driver tty gfx log rnd time mbox block ztask net fs dev util)
 
 set(_sd_inc ${ZUZU_INCLUDE_DIR})
 set(_sd_archives)

@@ -1,5 +1,5 @@
 #include <ansi.h>
-#include <dev/protocols/fb.h>
+#include <gfx/client.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -90,23 +90,6 @@ static void CompilerName(char *dst, size_t cap)
     snprintf(dst, cap, "GCC %.*s", (int)n, v);
 }
 
-static bool QueryDisplay(FbInfo *info)
-{
-    Handle gfx = LookupService("/svc/gfx");
-    if (gfx < 0)
-        return false;
-
-    FbRequest req = {.cmd = FB_CMD_GET_INFO};
-    MsgWrite(&req, sizeof(req));
-    uint32_t got = 0;
-    Err rc = CallPort(gfx, sizeof(req), -1, &got, NULL);
-    HandleClose(gfx);
-    if (rc != ZUZU_OK || got < sizeof(*info))
-        return false;
-    memcpy(info, GetMessageBox(), sizeof(*info));
-    return info->status == ZUZU_OK;
-}
-
 static void EmitTiles(char *dst, size_t cap, int bright)
 {
     size_t off = 0;
@@ -161,13 +144,13 @@ static int BuildInfo(char info[][INFO_LINE_LEN])
     snprintf(tmp, sizeof(tmp), "%u / %u MB used", used_mb, total_mb);
     Kv(info[n++], INFO_LINE_LEN, "", tmp);
 
-    FbInfo fb;
-    if (QueryDisplay(&fb)) {
-        snprintf(tmp, sizeof(tmp), "%ux%u %s", (unsigned)fb.width, (unsigned)fb.height,
-                 fb.format == FB_FMT_RGB565 ? "RGB565" : "unknown");
+    GfxInfo gfx;
+    if (GfxGetInfo(&gfx) == ZUZU_OK) {
+        snprintf(tmp, sizeof(tmp), "%ux%u %s", (unsigned)gfx.mode.width, (unsigned)gfx.mode.height,
+                 gfx.mode.format == GFX_FMT_RGB565 ? "RGB565" : "unknown");
         Kv(info[n++], INFO_LINE_LEN, "Display", tmp);
-        snprintf(tmp, sizeof(tmp), "fbcons %ux%u", (unsigned)(fb.width / FBCONS_CELL_W),
-                 (unsigned)(fb.height / FBCONS_CELL_H));
+        snprintf(tmp, sizeof(tmp), "fbcons %ux%u", (unsigned)(gfx.mode.width / FBCONS_CELL_W),
+                 (unsigned)(gfx.mode.height / FBCONS_CELL_H));
         Kv(info[n++], INFO_LINE_LEN, "Terminal", tmp);
     }
 

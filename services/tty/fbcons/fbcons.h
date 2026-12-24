@@ -4,18 +4,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <zuzu/types.h>
-#include <dev/protocols/input.h>
+#include <gfx/client.h>
 #include <util/vterm.h>
 
 #define MAX_COLS VTERM_MAX_COLS
 #define MAX_ROWS VTERM_MAX_ROWS
+#define DISPLAY_WAIT_MS 5000
 #define DEFAULT_FG 0xC618U
 #define DEFAULT_BG 0x0000U
 
-Err DisplayInit(Handle event, uint32_t shift);
-bool DisplaySetActive(bool active);
-Err DisplayAckDeactivate(void);
-InputRing *DisplayInputRing(void);
+Err DisplayInit(Loop *loop, LoopFn on_bell);
+void DisplaySetActive(bool active);
+const GfxConn *DisplayConn(void);
 void DisplayClear(uint16_t color);
 uint32_t DisplayCols(void);
 uint32_t DisplayRows(void);

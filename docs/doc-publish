@@ -15,6 +15,7 @@ lib/libdriver/include/driver/*.h
 lib/libproto/include/proto/*.h
 lib/liblog/include/log/*.h
 lib/libtty/include/tty/*.h
+lib/libgfx/include/gfx/*.h
 lib/librnd/include/rnd/*.h
 lib/libtime/include/time/*.h
 lib/libmbox/include/mbox/*.h

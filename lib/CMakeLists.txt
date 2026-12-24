@@ -66,8 +66,11 @@ zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
 file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
 zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
 
+file(GLOB _gfx_src CONFIGURE_DEPENDS libgfx/src/*.c)
+zuzu_add_library(gfx SOURCES ${_gfx_src} INCLUDE libgfx/include DEPS msg)
+
 file(GLOB _zgfx_src CONFIGURE_DEPENDS libzgfx/src/*.c)
-zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
+zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs gfx)
 
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
 zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs time tty util)

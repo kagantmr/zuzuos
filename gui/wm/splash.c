@@ -36,7 +36,7 @@ static uint64_t g_fade_out_at;
 static uint64_t g_desktop_at;
 static uint32_t g_fade;
 static int32_t g_sweep;
-static char g_status[WM_TITLE_MAX] = "Starting zuzuOS";
+static char g_status[WM_TEXT_MAX] = "Starting zuzuOS";
 
 static Rect LogoRect(void)
 {
@@ -167,7 +167,7 @@ bool SplashTick(uint64_t now)
         uint64_t gone = now - g_fade_out_at;
         if (gone >= FADE_OUT_MS) {
             SplashEnd();
-            return false;
+            return true;
         }
         uint32_t out = 255U - (uint32_t)(gone * 255U / FADE_OUT_MS);
         fade = out < fade ? out : fade;

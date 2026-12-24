@@ -16,41 +16,9 @@
 extern "C" {
 #endif
 
+#include <proto/wm.h>
 #include <stdint.h>
 #include <zuzu/types.h>
-
-/** @brief Longest theme name, including the NUL. */
-#define THEME_NAME_MAX 16u
-
-/** @brief One theme. */
-typedef struct {
-    char name[THEME_NAME_MAX]; /**< Name, as `theme <name>` takes it. */
-    uint32_t dark;             /**< Nonzero for light text on dark backgrounds. */
-    uint32_t border;           /**< Width of a window's frame, in pixels. */
-    uint32_t title_h;          /**< Height of a window's title bar, in pixels. */
-    uint32_t desktop;          /**< Desktop colour. */
-    uint32_t desktop_text;     /**< Text of desktop icons. */
-    uint32_t face;             /**< Window background, buttons and frames. */
-    uint32_t surface;          /**< Panels and groups inside a window. */
-    uint32_t field;            /**< Text fields, lists and charts. */
-    uint32_t text;             /**< Normal text. */
-    uint32_t text_dim;         /**< Secondary text: captions and labels. */
-    uint32_t text_on_accent;   /**< Text drawn on the accent colour. */
-    uint32_t accent;           /**< Selection, focus and highlights. */
-    uint32_t good;             /**< Success and "up" states. */
-    uint32_t bad;              /**< Errors, "down" states and the close button. */
-    uint32_t title;            /**< Focused title bar, start of its gradient. */
-    uint32_t title_end;        /**< Focused title bar, end of its gradient. */
-    uint32_t title_off;        /**< Unfocused title bar, start of its gradient. */
-    uint32_t title_off_end;    /**< Unfocused title bar, end of its gradient. */
-    uint32_t title_text;       /**< Focused title text. */
-    uint32_t title_text_off;   /**< Unfocused title text. */
-    uint32_t light;            /**< Lit edge of a bevel. */
-    uint32_t shadow;           /**< Shaded edge of a bevel, and flat borders. */
-    uint32_t edge;             /**< Outermost dark edge of a bevel or frame. */
-    uint32_t taskbar;          /**< Panel background. */
-    uint32_t taskbar_text;     /**< Panel text. */
-} Theme;
 
 /** @brief Number of built-in themes. @return The count. */
 uint32_t ThemeCount(void);

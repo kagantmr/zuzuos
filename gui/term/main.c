@@ -17,9 +17,10 @@
 
 #define COLS 84
 #define ROWS 34
+#define BIT_WIN 0
 #define BIT_TTY 8
 #define BIT_CHILD 9
-#define WAKE_BITS (WM_EVT_ALL | (1U << BIT_TTY) | (1U << BIT_CHILD))
+#define WAKE_BITS ((1U << BIT_WIN) | (1U << BIT_TTY) | (1U << BIT_CHILD))
 #define TERM_FG 0xC618U
 #define TERM_BG 0x0000U
 #define DEFAULT_PROGRAM "/bin/zzsh"
@@ -229,7 +230,7 @@ static Err Setup(void)
                     .height = ROWS * FONT_GLYPH_H,
                     .layer = WM_LAYER_NORMAL,
                     .title = "Terminal"};
-    rc = WinCreate(&g_conn, &spec, g_event, 0, &g_win);
+    rc = WinCreate(&g_conn, &spec, g_event, 1U << BIT_WIN, &g_win);
     if (rc != ZUZU_OK)
         return rc;
     snprintf(g_alias, sizeof(g_alias), "term%u", (unsigned)g_win.id);
@@ -269,11 +270,12 @@ int main(int argc, char **argv)
     for (;;) {
         EventWaitResult w = WaitOnEvent(g_event, TIMEOUT_INFINITE, WAKE_BITS, false);
         uint32_t bits = w.status == ZUZU_OK ? w.bits : 0;
-        if (bits & WM_EVT_CLOSE)
+        uint32_t events = (bits & (1U << BIT_WIN)) ? WinEvents(&g_win) : 0;
+        if (events & WM_EVT_CLOSE)
             break;
-        if (bits & WM_EVT_FRAME)
+        if (events & WM_EVT_FRAME)
             g_frame_pending = false;
-        if (bits & WM_EVT_INPUT)
+        if (events & WM_EVT_INPUT)
             DrainKeys();
         if (bits & (1U << BIT_TTY))
             DrainTty();

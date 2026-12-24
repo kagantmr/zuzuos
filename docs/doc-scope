@@ -14,6 +14,7 @@ lib/libmsg
 lib/libproto
 lib/liblog
 lib/libtty
+lib/libgfx
 lib/librnd
 lib/libtime
 lib/libmbox
