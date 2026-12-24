@@ -26,7 +26,7 @@ typedef struct sem {
  * 
  * @return ZUZU_OK on success, negative error code if the event couldn't be created.
  */
-Err SemInit(Semaphore *s, int initial_count);
+Err InitSem(Semaphore *s, int initial_count);
 
 /**
  * @brief Destroy a semaphore.
@@ -35,7 +35,7 @@ Err SemInit(Semaphore *s, int initial_count);
  * 
  * @return ZUZU_OK on success, ERR_BUSY if the event cannot be destroyed.
  */
-Err SemDestroy(Semaphore *s);
+Err DestroySem(Semaphore *s);
 
 /**
  * @brief Increment a semaphore's count, unblocking a waiter if it was negative.
@@ -44,7 +44,7 @@ Err SemDestroy(Semaphore *s);
  * 
  * @return ZUZU_OK on success, ERR_BUSY if the event cannot be destroyed.
  */
-Err SemPost(Semaphore *s);
+Err PostSem(Semaphore *s);
 
 /**
  * @brief Decrement a semaphore's count, and then block until it's incremented.
@@ -53,6 +53,6 @@ Err SemPost(Semaphore *s);
  * 
  * @return ZUZU_OK on success.
  */
-Err SemWait(Semaphore *s);
+Err WaitSem(Semaphore *s);
 
 #endif /* ZUZU_SYNC_SEM_H */

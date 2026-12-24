@@ -1,104 +1,29 @@
 #include "ff.h"
 #include "diskio.h"
 
-#include <zuzu/zuzu.h>
-#include <zuzu/uptime.h>
+#include <block/client.h>
 #include <stdbool.h>
-#include "dev/protocols/mmcdrv.h"
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
-#include <string.h>
 #include <stdint.h>
+#include <string.h>
+#include <time/time.h>
+#include <zuzu/uptime.h>
 
 #define FAT32D_DRIVE 0
 #define FAT32D_SECTOR_SIZE 512u
 #define FAT32D_SECTOR_COUNT 131072u
 
-static int g_init = 0;
-static Handle g_sd_port = -1;
-static BYTE *g_buf = NULL;
-static uint32_t g_buf_size = 0;
-static uint32_t g_block_size = FAT32D_SECTOR_SIZE;
-static uint32_t g_block_count = 0;
+/* The block driver and fsd start in the same boot batch, so the first mount can come before the
+ * driver has registered. */
+#define DISK_WAIT_MS 2000
 
-/* The block driver and fsd start in the same boot batch, so the first mount
- * can race the driver's registration. Retry the lookup instead of failing
- * mount() on a boot-order race. */
-#define MMC_LOOKUP_RETRIES 200
-#define MMC_LOOKUP_RETRY_MS 10
+static bool g_open;
+static BlockDev g_disk;
 
-static Err SdCall(uint32_t cmd, uint32_t lba, uint32_t count, SdReply *rep, Handle *granted)
+static bool DiskOpen(void)
 {
-    SdRequest req = { .cmd = cmd, .lba = lba, .count = count };
-    memcpy(GetMessageBox(), &req, sizeof(req));
-    SvcResult r = Call(g_sd_port, sizeof(req), -1);
-    if (granted)
-        *granted = (Handle)r.r3;
-    if (r.r0 != ZUZU_OK)
-        return (Err)r.r0;
-    if ((uint32_t)r.r1 < sizeof(Err))
-        return ERR_MALFORMED;
-    memset(rep, 0, sizeof(*rep));
-    memcpy(rep, GetMessageBox(), (uint32_t)r.r1 < sizeof(*rep) ? (uint32_t)r.r1 : sizeof(*rep));
-    return rep->status;
-}
-
-static int disk_backend_init(void)
-{
-    if (g_init) {
-        return 0;
-    }
-
-    Handle port = -1;
-    for (int tries = 0; tries < MMC_LOOKUP_RETRIES; tries++) {
-        port = LookupService("/dev/mmc0");
-        if (port >= 0) {
-            break;
-        }
-        Sleep(MMC_LOOKUP_RETRY_MS);
-    }
-    if (port < 0) {
-        return -1;
-    }
-    g_sd_port = port;
-
-    SdReply rep;
-    Handle mem = -1;
-    Err rc = SdCall(SD_CMD_GET_BUF, 0, 0, &rep, &mem);
-    if (rc != ZUZU_OK || mem < 0) {
-        if (mem >= 0) {
-            HandleClose(mem);
-        }
-        HandleClose(g_sd_port);
-        g_sd_port = -1;
-        return -1;
-    }
-
-    void * va = MemMap(mem, 0, PROT_RW);
-    if (PtrIsErr(va)) {
-        HandleClose(mem);
-        HandleClose(g_sd_port);
-        g_sd_port = -1;
-        return -1;
-    }
-
-    g_buf = (BYTE *)va;
-    g_buf_size = rep.buf_size;
-    if (rep.block_size != 0) {
-        g_block_size = rep.block_size;
-    }
-    g_block_count = rep.block_count;
-    if (g_block_size != FAT32D_SECTOR_SIZE || g_buf_size < g_block_size) {
-        MemUnmap(va);
-        HandleClose(mem);
-        HandleClose(g_sd_port);
-        g_sd_port = -1;
-        g_buf = NULL;
-        return -1;
-    }
-
-    g_init = 1;
-    return 0;
+    if (!g_open)
+        g_open = OpenBlockDevice(&g_disk, BLOCK_SD_CARD, DISK_WAIT_MS) == ZUZU_OK;
+    return g_open;
 }
 
 DSTATUS disk_status(BYTE pdrv)
@@ -106,7 +31,7 @@ DSTATUS disk_status(BYTE pdrv)
     if (pdrv != FAT32D_DRIVE) {
         return STA_NOINIT;
     }
-    return g_init ? 0 : STA_NOINIT;
+    return g_open ? 0 : STA_NOINIT;
 }
 
 DSTATUS disk_initialize(BYTE pdrv)
@@ -114,7 +39,7 @@ DSTATUS disk_initialize(BYTE pdrv)
     if (pdrv != FAT32D_DRIVE) {
         return STA_NOINIT;
     }
-    return (disk_backend_init() == 0) ? 0 : STA_NOINIT;
+    return DiskOpen() ? 0 : STA_NOINIT;
 }
 
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
@@ -122,18 +47,17 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     if (pdrv != FAT32D_DRIVE || buff == NULL || count == 0) {
         return RES_PARERR;
     }
-    if (disk_backend_init() != 0) {
+    if (!DiskOpen()) {
         return RES_NOTRDY;
     }
 
-    uint32_t per = g_buf_size / FAT32D_SECTOR_SIZE;
+    uint32_t per = (uint32_t)g_disk.buf.size / FAT32D_SECTOR_SIZE;
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
-        SdReply rep;
-        if (SdCall(SD_CMD_READ, (uint32_t)(sector + done), n, &rep, NULL) != ZUZU_OK) {
+        if (ReadBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
             return RES_ERROR;
         }
-        memcpy(buff + (done * FAT32D_SECTOR_SIZE), g_buf, n * FAT32D_SECTOR_SIZE);
+        memcpy(buff + (done * FAT32D_SECTOR_SIZE), g_disk.buf.ptr, n * FAT32D_SECTOR_SIZE);
         done += n;
     }
 
@@ -146,16 +70,15 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
     if (pdrv != FAT32D_DRIVE || buff == NULL || count == 0) {
         return RES_PARERR;
     }
-    if (disk_backend_init() != 0) {
+    if (!DiskOpen()) {
         return RES_NOTRDY;
     }
 
-    uint32_t per = g_buf_size / FAT32D_SECTOR_SIZE;
+    uint32_t per = (uint32_t)g_disk.buf.size / FAT32D_SECTOR_SIZE;
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
-        SdReply rep;
-        memcpy(g_buf, buff + (done * FAT32D_SECTOR_SIZE), n * FAT32D_SECTOR_SIZE);
-        if (SdCall(SD_CMD_WRITE, (uint32_t)(sector + done), n, &rep, NULL) != ZUZU_OK) {
+        memcpy(g_disk.buf.ptr, buff + (done * FAT32D_SECTOR_SIZE), n * FAT32D_SECTOR_SIZE);
+        if (WriteBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
             return RES_ERROR;
         }
         done += n;
@@ -170,7 +93,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
     if (pdrv != FAT32D_DRIVE) {
         return RES_PARERR;
     }
-    if (disk_backend_init() != 0) {
+    if (!DiskOpen()) {
         return RES_NOTRDY;
     }
 
@@ -182,7 +105,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
         if (buff == NULL) {
             return RES_PARERR;
         }
-        *(LBA_t *)buff = (LBA_t)(g_block_count ? g_block_count : FAT32D_SECTOR_COUNT);
+        *(LBA_t *)buff = (LBA_t)(g_disk.block_count ? g_disk.block_count : FAT32D_SECTOR_COUNT);
         return RES_OK;
 
     default:
@@ -190,15 +113,21 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
     }
 }
 
-/* zuzu keeps no wall clock, so timestamps count up from 2025-01-01 00:00:00 at
- * boot. They only have to change when a file is rewritten: zzsh's image cache
+/** @brief Unix time of 2025-01-01 00:00:00 UTC, in seconds. */
+#define FATTIME_BASE_SECS 1735689600LL
+
+/* UTC. Until timesvc's first sync, timestamps count up from 2025-01-01 00:00:00 at
+ * boot. They have to change when a file is rewritten: zzsh's image cache
  * decides staleness by (size, mtime). FAT resolution is 2 seconds. */
 static bool IsLeap(uint32_t y) { return (y % 4u == 0 && y % 100u != 0) || y % 400u == 0; }
 
 DWORD get_fattime(void)
 {
     static const uint8_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    uint64_t s = UptimeMs() / 1000u;
+    uint64_t s = GetUptimeMs() / 1000u;
+    int64_t unix_us;
+    if (ReadTime(&unix_us) && unix_us / 1000000 >= FATTIME_BASE_SECS)
+        s = (uint64_t)(unix_us / 1000000 - FATTIME_BASE_SECS);
     uint32_t days = (uint32_t)(s / 86400u);
     uint32_t secs = (uint32_t)(s % 86400u);
 

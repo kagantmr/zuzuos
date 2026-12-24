@@ -1,12 +1,15 @@
+/**
+ * @file
+ * @brief VideoCore property mailbox driver.
+ */
+
 #include <cpu/barrier.h>
-#include <dev/devm.h>
-#include <dev/protocols/mbox.h>
+#include <driver/device.h>
+#include <msg/server.h>
+#include <proto/mbox.h>
 #include <stdint.h>
 #include <string.h>
 #include <util/log.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
-#include <zuzu/zuzu.h>
 
 #define LOG_TAG "mboxdrv"
 
@@ -31,12 +34,13 @@
 
 #define MBOX_SPIN_LIMIT 10000000u
 
-static const char *const mbox_compat[] = {"brcm,bcm2835-mbox"};
+static const char *const kCompat[] = {"brcm,bcm2835-mbox"};
 
 static volatile uint8_t *g_regs;
 static volatile uint32_t *g_buf;
 static uint32_t g_buf_bus;
-static Handle g_port = -1;
+static Device g_dev;
+static DmaBuf g_dma;
 
 static inline uint32_t RegRead(uint32_t off) { return *(volatile uint32_t *)(g_regs + off); }
 
@@ -108,73 +112,35 @@ static Err RunTag(uint32_t tag, const uint8_t *in, uint32_t buf_len, uint32_t re
     return ZUZU_OK;
 }
 
-static void HandleRequest(const PortWaitResult *r)
+static Err OnProperty(Request *r, const void *msg)
 {
-    if (r->granted >= 0)
-        HandleClose(r->granted);
+    const MboxRequest *req = msg;
+    if (req->buf_len > MBOX_VALUE_MAX || req->req_len > req->buf_len ||
+        r->len < offsetof(MboxRequest, value) + req->req_len)
+        return ERR_BADARG;
 
-    static MboxRequest req;
-    static MboxReply rep;
-    memset(&rep, 0, sizeof(rep));
-
-    if (r->xlen < offsetof(MboxRequest, value) || r->xlen > sizeof(req)) {
-        rep.status = ERR_BADARG;
-    } else {
-        memset(&req, 0, sizeof(req));
-        memcpy(&req, GetMessageBox(), r->xlen);
-        if (req.cmd != MBOX_CMD_PROPERTY)
-            rep.status = ERR_NOSYS;
-        else if (req.buf_len > MBOX_VALUE_MAX || req.req_len > req.buf_len ||
-                 r->xlen < offsetof(MboxRequest, value) + req.req_len)
-            rep.status = ERR_BADARG;
-        else
-            rep.status = RunTag(req.tag, req.value, req.buf_len, req.req_len, rep.value,
-                                &rep.resp_len);
-    }
-
-    uint32_t n = rep.resp_len < MBOX_VALUE_MAX ? rep.resp_len : MBOX_VALUE_MAX;
-    uint32_t len = (uint32_t)offsetof(MboxReply, value) + (rep.status == ZUZU_OK ? n : 0u);
-    memcpy(GetMessageBox(), &rep, len);
-    Reply(len, -1);
+    MboxReply rep = {0};
+    TRY(RunTag(req->tag, req->value, req->buf_len, req->req_len, rep.value, &rep.resp_len));
+    uint32_t n = rep.resp_len < req->buf_len ? rep.resp_len : req->buf_len;
+    return ReplyMessage(r, &rep, (uint32_t)offsetof(MboxReply, value) + n);
 }
+
+static const Op kOps[] = {
+    {MBOX_PROPERTY, offsetof(MboxRequest, value), 0, OnProperty},
+};
 
 static Err MboxInit(void)
 {
-    Handle dev = RequestDevice(WaitForService("/svc/devsvc"), mbox_compat, 1, NULL);
-    if (dev < 0) {
-        LOG_ERROR(LOG_TAG, "RequestDevice failed: %s", StrToError(dev));
-        return dev;
-    }
+    TRY(OpenDevice(&g_dev, kCompat, 1));
+    g_regs = (volatile uint8_t *)g_dev.regs + MBOX_REG_OFFSET;
 
-    void *mmio = MemMap(dev, 0, PROT_RW);
-    if (PtrIsErr(mmio)) {
-        LOG_ERROR(LOG_TAG, "MemMap of registers failed: %s", StrToError((Err)(VirtAddr)mmio));
-        return (Err)(VirtAddr)mmio;
-    }
-    g_regs = (volatile uint8_t *)mmio + MBOX_REG_OFFSET;
-
-    Handle mem = CreateMem(1, MEM_CONTIG | MEM_UNCACHED);
-    if (mem < 0) {
-        LOG_ERROR(LOG_TAG, "CreateMem failed: %s", StrToError(mem));
-        return mem;
-    }
-    void *buf = MemMap(mem, 0, PROT_RW);
-    if (PtrIsErr(buf)) {
-        LOG_ERROR(LOG_TAG, "MemMap of buffer failed: %s", StrToError((Err)(VirtAddr)buf));
-        return (Err)(VirtAddr)buf;
-    }
-    g_buf = (volatile uint32_t *)buf;
-
-    DmaMapResult m = DmaMap(dev, mem, 0, 4096, DMA_BIDIRECTIONAL);
-    if (m.status != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "DmaMap failed: %s", StrToError(m.status));
-        return m.status;
-    }
-    if (m.bus_addr >= VC_RAM_LIMIT) {
-        LOG_ERROR(LOG_TAG, "buffer at 0x%lx is out of VideoCore reach", (unsigned long)m.bus_addr);
+    TRY(CreateDmaBuffer(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL, false));
+    if (g_dma.bus >= VC_RAM_LIMIT) {
+        LOG_ERROR(LOG_TAG, "buffer at 0x%lx is out of VideoCore reach", (unsigned long)g_dma.bus);
         return ERR_NOMEM;
     }
-    g_buf_bus = (uint32_t)m.bus_addr | VC_BUS_ALIAS;
+    g_buf = g_dma.shm.ptr;
+    g_buf_bus = (uint32_t)g_dma.bus | VC_BUS_ALIAS;
 
     uint8_t mac[8];
     uint32_t len = 0;
@@ -184,25 +150,23 @@ static Err MboxInit(void)
                  mac[3], mac[4], mac[5]);
     else
         LOG_WARN(LOG_TAG, "MAC query failed: %s", StrToError(rc));
-
-    g_port = CreatePort();
-    if (g_port < 0) {
-        LOG_ERROR(LOG_TAG, "CreatePort failed: %s", StrToError(g_port));
-        return g_port;
-    }
-    return RegisterService(MBOX_SERVICE, g_port);
+    return ZUZU_OK;
 }
 
 int main(void)
 {
+    static Loop loop;
+    static Server server;
     Err rc = MboxInit();
-    if (rc != ZUZU_OK)
+    if (rc == ZUZU_OK)
+        rc = InitLoop(&loop);
+    if (rc == ZUZU_OK)
+        rc = StartServer(
+            &server, &loop,
+            &(ServerSpec){.name = MBOX_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)});
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
         return rc;
-
-    for (;;) {
-        PortWaitResult r = FormatToPortWait(WaitOn(g_port, TIMEOUT_INFINITE));
-        if (r.status != ZUZU_OK)
-            continue;
-        HandleRequest(&r);
     }
+    return RunLoop(&loop);
 }

@@ -3,11 +3,11 @@
 
 #include <net/nettypes.h>
 #include <net/packetring.h>
-#include <net/protocols/nic.h>
+#include <proto/nic.h>
 #include <stdbool.h>
-#include <zuzu/types.h>
 #include <zuzu/err.h>
 #include <zuzu/syspage.h>
+#include <zuzu/types.h>
 #include <zuzu/uptime.h>
 
 #define BROADCAST_MAC {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
@@ -21,7 +21,7 @@
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
-static inline uint32_t NetNowMs(void) { return (uint32_t)UptimeMs(); }
+static inline uint32_t NetNowMs(void) { return (uint32_t)GetUptimeMs(); }
 
 typedef struct {
     uint32_t tokens;
@@ -47,8 +47,5 @@ static inline bool RateAllow(RateLimiter *rl, uint32_t rate, uint32_t burst)
     rl->tokens--;
     return true;
 }
-
-extern Handle g_svc_port;
-extern Handle g_event;
 
 #endif

@@ -1,13 +1,13 @@
 #include "api/socket.h"
-#include "udp/port.h"
 #include "api/session.h"
+#include "ipv4/ip.h"
+#include "netif/netif.h"
 #include "tcp/tcp.h"
 #include "tcp/tcp_pcb.h"
+#include "udp/port.h"
 #include "udp/udp.h"
-#include "ipv4/ip.h"
 #include <malloc.h>
 #include <string.h>
-#include "netif/netif.h"
 #include <util/log.h>
 #include <zuzu/zuzu.h>
 
@@ -21,6 +21,13 @@ static Socket *SockOf(int slot) { return TcpGetCtx(slot); }
 
 static void SocketTcpTx(Socket *s);
 
+/** @brief Tells the program that @p s changed, unless it has closed it. */
+static void SocketKick(const Socket *s)
+{
+    if (s->session)
+        NotifySession(s->session);
+}
+
 static void SocketUdpRx(NetInterface *in, Ipv4Addr src_ip, NetPort src_port, NetPort dst_port,
                         const uint8_t *data, uint16_t len)
 {
@@ -32,7 +39,7 @@ static void SocketUdpRx(NetInterface *in, Ipv4Addr src_ip, NetPort src_port, Net
     if (s->shm->state == SOCK_STATE_CLOSED)
         return;
     size_t rec = (sizeof(SockDgramHdr) + len + 3) & ~3U;
-    uint32_t tail = ShmRingLoadTail(&s->shm->rx);
+    uint32_t tail = LoadShmRingTail(&s->shm->rx);
     uint32_t used = s->rx_head - tail;
     if (used > SOCK_RING_SIZE)
         used = SOCK_RING_SIZE; /* corrupted tail: treat as full */
@@ -41,11 +48,11 @@ static void SocketUdpRx(NetInterface *in, Ipv4Addr src_ip, NetPort src_port, Net
         return;
     }
     SockDgramHdr h = {.peer_ip = src_ip, .peer_port = src_port, .len = len};
-    ShmRingWriteAt(SockRxData(s->shm), SOCK_RING_SIZE, s->rx_head, &h, sizeof(h));
-    ShmRingWriteAt(SockRxData(s->shm), SOCK_RING_SIZE, s->rx_head + sizeof(h), data, len);
+    WriteShmRingAt(GetSocketRxData(s->shm), SOCK_RING_SIZE, s->rx_head, &h, sizeof(h));
+    WriteShmRingAt(GetSocketRxData(s->shm), SOCK_RING_SIZE, s->rx_head + sizeof(h), data, len);
     s->rx_head += rec;
-    ShmRingPublishHead(&s->shm->rx, s->rx_head);
-    SessionKick(s->session);
+    PublishShmRingHead(&s->shm->rx, s->rx_head);
+    SocketKick(s);
 }
 
 void SocketInit(void)
@@ -56,55 +63,45 @@ void SocketInit(void)
     }
 }
 
-Err SocketOpen(int session, uint32_t kind, Handle mem, uint32_t *id)
+Err SocketOpen(Session *session, uint32_t kind, Handle mem, Socket **out)
 {
-    Err retval;
     if (kind != SOCK_KIND_UDP && kind != SOCK_KIND_TCP)
         return ERR_NOSYS;
-
-    size_t mem_size;
-    retval = HandleQuerySize(mem, &mem_size);
-    if (retval != ZUZU_OK)
-        return retval;
-    if (mem_size < SOCK_MEM_BYTES)
-        return ERR_BADARG;
-
-    ListHead *sl = SessionSockets(session);
-    if (!sl)
-        return ERR_BADARG;
-
-    if (SessionSocketsFull(session))
+    SessionSockets *owned = SocketsOf(session);
+    if (owned->nsockets >= SESSION_SOCKETS_MAX)
         return ERR_NOMEM;
+    size_t size;
+    TRY(QueryHandleSize(mem, &size));
+    if (size < SOCK_MEM_BYTES)
+        return ERR_BADARG;
 
     Socket *sock = calloc(1, sizeof(Socket));
     if (!sock)
         return ERR_NOMEM;
-    sock->pcb = -1;
-
-    sock->shm = (SockShm *)MemMap(mem, 0, PROT_RW);
-    if (PtrIsErr(sock->shm)) {
-        retval = (Err)sock->shm;
+    Err rc = MapSharedMemory(&sock->mem, mem, PROT_RW);
+    if (rc != ZUZU_OK) {
         free(sock);
-        return retval;
+        return rc;
     }
+    sock->pcb = -1;
+    sock->shm = sock->mem.ptr;
     memset(sock->shm, 0, sizeof(SockShm));
-    ShmRingInit(&sock->shm->tx, SOCK_RING_SIZE);
-    ShmRingInit(&sock->shm->rx, SOCK_RING_SIZE);
+    InitShmRing(&sock->shm->tx, SOCK_RING_SIZE);
+    InitShmRing(&sock->shm->rx, SOCK_RING_SIZE);
     sock->shm->state = SOCK_STATE_OPEN;
     sock->kind = kind;
-    sock->mem = mem;
     sock->session = session;
     sock->id = g_next_id++;
     if (sock->id == 0)
         sock->id = g_next_id++;
     ListAddTail(&sock->id_node, &g_by_id[sock->id % SOCK_HASH].node);
-    ListAddTail(&sock->sess_node, &sl->node);
-    SessionSocketCount(session, +1);
-    *id = sock->id;
+    ListAddTail(&sock->sess_node, &owned->sockets.node);
+    owned->nsockets++;
+    *out = sock;
     return ZUZU_OK;
 }
 
-Socket *SocketFor(uint32_t id, int session)
+Socket *SocketFor(uint32_t id, const Session *session)
 {
     ListNode *pos;
     LIST_FOR_EACH(pos, &g_by_id[id % SOCK_HASH].node)
@@ -174,13 +171,14 @@ Err SocketSetOpt(Socket *s, uint32_t opt, uint32_t value)
     }
 }
 
-static bool SocketTxPending(Socket *s) { return ShmRingLoadHead(&s->shm->tx) != s->tx_tail; }
+static bool SocketTxPending(Socket *s) { return LoadShmRingHead(&s->shm->tx) != s->tx_tail; }
 
 static void SocketDetach(Socket *s)
 {
     ListRemove(&s->id_node);
     ListRemove(&s->sess_node);
-    SessionSocketCount(s->session, -1);
+    SocketsOf(s->session)->nsockets--;
+    s->session = NULL;
 }
 
 static void SocketFree(Socket *s)
@@ -193,9 +191,7 @@ static void SocketFree(Socket *s)
     if (!s->closing)
         SocketDetach(s);
     s->shm->state = SOCK_STATE_CLOSED;
-    MemUnmap(s->shm);
-    HandleClose(s->mem);
-
+    FreeSharedMemory(&s->mem);
     free(s);
 }
 
@@ -230,13 +226,13 @@ void SocketClose(Socket *s)
     SocketFinishClose(s);
 }
 
-void SocketCloseAll(int session)
+void SocketCloseAll(Session *session)
 {
-    ListHead *sl = SessionSockets(session);
-    if (!sl)
-        return;
     ListNode *pos, *n;
-    LIST_FOR_EACH_SAFE(pos, n, &sl->node) { SocketClose(container_of(pos, Socket, sess_node)); }
+    LIST_FOR_EACH_SAFE(pos, n, &SocketsOf(session)->sockets.node)
+    {
+        SocketClose(container_of(pos, Socket, sess_node));
+    }
 }
 
 Socket *SocketByPort(NetPort p)
@@ -255,7 +251,7 @@ static void SocketTcpRx(Socket *s)
 {
     if (s->pcb < 0 || s->listener)
         return;
-    uint32_t used = s->rx_head - ShmRingLoadTail(&s->shm->rx);
+    uint32_t used = s->rx_head - LoadShmRingTail(&s->shm->rx);
     if (used > SOCK_RING_SIZE)
         used = SOCK_RING_SIZE;
     uint32_t room = SOCK_RING_SIZE - used;
@@ -270,32 +266,32 @@ static void SocketTcpRx(Socket *s)
             drained = true;
             break;
         }
-        ShmRingWriteAt(SockRxData(s->shm), SOCK_RING_SIZE, s->rx_head, buf, (uint32_t)n);
+        WriteShmRingAt(GetSocketRxData(s->shm), SOCK_RING_SIZE, s->rx_head, buf, (uint32_t)n);
         s->rx_head += (uint32_t)n;
         room -= (uint32_t)n;
         moved += (uint32_t)n;
     }
 
     if (moved)
-        ShmRingPublishHead(&s->shm->rx, s->rx_head);
+        PublishShmRingHead(&s->shm->rx, s->rx_head);
     bool eof = s->peer_closed && drained && !(s->shm->flags & SOCK_F_EOF);
     if (eof)
         s->shm->flags |= SOCK_F_EOF;
     if (moved || eof)
-        SessionKick(s->session);
+        SocketKick(s);
 }
 
 static void SocketTcpTx(Socket *s)
 {
     if (s->pcb < 0 || s->listener)
         return;
-    uint32_t head = ShmRingLoadHead(&s->shm->tx);
+    uint32_t head = LoadShmRingHead(&s->shm->tx);
     uint32_t avail = head - s->tx_tail;
     if (avail == 0)
         return;
     if (avail > SOCK_RING_SIZE) {
         s->tx_tail = head;
-        ShmRingPublishTail(&s->shm->tx, s->tx_tail);
+        PublishShmRingTail(&s->shm->tx, s->tx_tail);
         return;
     }
     uint32_t sent = 0;
@@ -303,7 +299,7 @@ static void SocketTcpTx(Socket *s)
     uint8_t buf[512];
     while (avail) {
         uint16_t chunk = (uint16_t)MIN(avail, sizeof(buf));
-        ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail, buf, chunk);
+        ReadShmRingAt(GetSocketTxData(s->shm), SOCK_RING_SIZE, s->tx_tail, buf, chunk);
         int n = TcpSend(s->pcb, buf, chunk);
         if (n <= 0)
             break;
@@ -315,9 +311,8 @@ static void SocketTcpTx(Socket *s)
     }
 
     if (sent) {
-        ShmRingPublishTail(&s->shm->tx, s->tx_tail);
-        if (!s->closing)
-            SessionKick(s->session);
+        PublishShmRingTail(&s->shm->tx, s->tx_tail);
+        SocketKick(s);
     }
 }
 
@@ -330,14 +325,14 @@ static void SockOnEstablished(int slot)
         if (s->accept_n < SOCK_ACCEPT_MAX) {
             s->accept_q[s->accept_n++] = slot;
             s->shm->accept_pending = (uint32_t)s->accept_n;
-            SessionKick(s->session);
+            SocketKick(s);
         } else {
             TcpClose(slot);
         }
         return;
     }
     s->shm->state = SOCK_STATE_ESTABLISHED;
-    SessionKick(s->session);
+    SocketKick(s);
 }
 
 static void SockOnData(int slot)
@@ -390,7 +385,7 @@ static void SockOnClosed(int slot, int err)
     }
     s->shm->error = err;
     s->shm->state = SOCK_STATE_CLOSED;
-    SessionKick(s->session);
+    SocketKick(s);
 }
 
 static const TcpCallbacks g_sock_cb = {
@@ -408,27 +403,27 @@ static void SocketPumpOne(Socket *s)
         SocketTcpTx(s);
         return;
     }
-    uint32_t head = ShmRingLoadHead(&s->shm->tx);
+    uint32_t head = LoadShmRingHead(&s->shm->tx);
     uint32_t avail = head - s->tx_tail;
     if (avail == 0)
         return;
     if (avail > SOCK_RING_SIZE) {
         s->tx_tail = head;
-        ShmRingPublishTail(&s->shm->tx, head);
+        PublishShmRingTail(&s->shm->tx, head);
         return;
     }
 
     int budget = 16;
     while (avail >= sizeof(SockDgramHdr) && budget--) {
         SockDgramHdr h;
-        ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail, &h, sizeof(h));
+        ReadShmRingAt(GetSocketTxData(s->shm), SOCK_RING_SIZE, s->tx_tail, &h, sizeof(h));
         uint32_t rec = (sizeof(h) + h.len + 3) & ~3u;
         if (h.len > SOCK_DGRAM_LIMIT || rec > avail) {
             s->tx_tail = head;
             break;
         }
         static uint8_t buf[SOCK_DGRAM_LIMIT];
-        ShmRingReadAt(SockTxData(s->shm), SOCK_RING_SIZE, s->tx_tail + sizeof(h), buf, h.len);
+        ReadShmRingAt(GetSocketTxData(s->shm), SOCK_RING_SIZE, s->tx_tail + sizeof(h), buf, h.len);
         if (s->port) {
             bool bcast = h.peer_ip == BROADCAST_IP || IpIsSubnetBroadcast(h.peer_ip);
             int rc = ZUZU_OK;
@@ -436,8 +431,8 @@ static void SocketPumpOne(Socket *s)
                 if (s->nif && (s->nif_strong || bcast))
                     rc = UdpSendVia(s->nif, h.peer_ip, s->port, h.peer_port, buf, h.len);
                 else
-                    rc = UdpSendFrom(s->nif ? s->nif->ip : 0, h.peer_ip, s->port, h.peer_port,
-                                     buf, h.len);
+                    rc = UdpSendFrom(s->nif ? s->nif->ip : 0, h.peer_ip, s->port, h.peer_port, buf,
+                                     h.len);
             }
             if (rc == ERR_BUFFULL)
                 break;
@@ -445,7 +440,7 @@ static void SocketPumpOne(Socket *s)
         s->tx_tail += rec;
         avail -= rec;
     }
-    ShmRingPublishTail(&s->shm->tx, s->tx_tail);
+    PublishShmRingTail(&s->shm->tx, s->tx_tail);
 }
 
 void SocketPump(void)
@@ -494,17 +489,15 @@ Err SocketListen(Socket *s, NetPort port, int backlog)
     return ZUZU_OK;
 }
 
-Err SocketAccept(int session, Socket *listener, Handle mem, uint32_t *id)
+Err SocketAccept(Socket *listener, Handle mem, Socket **out)
 {
     if (!listener->listener)
         return ERR_BADARG;
     if (listener->accept_n == 0)
         return ERR_BUFEMPTY;
 
-    Err rc = SocketOpen(session, SOCK_KIND_TCP, mem, id);
-    if (rc != ZUZU_OK)
-        return rc;
-    Socket *ns = SocketFor(*id, session);
+    Socket *ns;
+    TRY(SocketOpen(listener->session, SOCK_KIND_TCP, mem, &ns));
 
     int slot = listener->accept_q[0];
     memmove(&listener->accept_q[0], &listener->accept_q[1],
@@ -522,5 +515,6 @@ Err SocketAccept(int session, Socket *listener, Handle mem, uint32_t *id)
     ns->shm->state = SOCK_STATE_ESTABLISHED;
     TcpSetCtx(slot, ns);
     SocketTcpRx(ns);
+    *out = ns;
     return ZUZU_OK;
 }

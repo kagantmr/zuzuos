@@ -57,7 +57,7 @@ const Route *RouteAdd(Ipv4Addr dst, uint8_t prefix_len, Ipv4Addr gateway, NetInt
     if (!nif || prefix_len > 32)
         return NULL;
     Route r = {
-        .dst = dst & Ipv4PrefixMask(prefix_len),
+        .dst = dst & GetIpv4PrefixMask(prefix_len),
         .prefix_len = prefix_len,
         .gateway = gateway,
         .nif = nif,
@@ -81,7 +81,7 @@ size_t RouteDel(Ipv4Addr dst, uint8_t prefix_len, uint8_t origin)
 {
     if (prefix_len > 32)
         return 0;
-    dst &= Ipv4PrefixMask(prefix_len);
+    dst &= GetIpv4PrefixMask(prefix_len);
     size_t removed = 0;
     for (size_t i = 0; i < route_count;) {
         const Route *r = &route_table[i];
@@ -114,7 +114,7 @@ const Route *RouteLookup(Ipv4Addr dst)
 {
     for (size_t i = 0; i < route_count; i++) {
         const Route *r = &route_table[i];
-        if ((dst ^ r->dst) & Ipv4PrefixMask(r->prefix_len))
+        if ((dst ^ r->dst) & GetIpv4PrefixMask(r->prefix_len))
             continue;
         if (r->nif != &netif_lo && (!NetifAttached(r->nif) || !r->nif->link_up))
             continue;

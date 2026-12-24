@@ -2,11 +2,8 @@
 #include <zgfx/zz_theme.h>
 
 #include <fs/fsd_client.h>
-#include <net/nettypes.h>
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
 #define SETUP_DONE_PATH "/settings/setup"
@@ -31,15 +28,15 @@ static void ShowPage(int page);
 static void MarkDone(void)
 {
     FsdConn fsd = {0};
-    if (FsdConnect(&fsd, FSD_SHM_DEFAULT) != ZUZU_OK)
+    if (ConnectFs(&fsd, FSD_SHM_DEFAULT) != ZUZU_OK)
         return;
     uint32_t fd;
-    if (FsdOpen(&fsd, SETUP_DONE_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd) == ZUZU_OK) {
+    if (OpenFile(&fsd, SETUP_DONE_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd) == ZUZU_OK) {
         uint32_t put = 0;
-        FsdWrite(&fsd, fd, "done\n", 5, &put);
-        FsdClose(&fsd, fd);
+        WriteFile(&fsd, fd, "done\n", 5, &put);
+        CloseFile(&fsd, fd);
     }
-    FsdDetach(&fsd);
+    DisconnectFs(&fsd);
 }
 
 static lv_obj_t *Paragraph(const char *text)
@@ -53,10 +50,10 @@ static lv_obj_t *Paragraph(const char *text)
 
 static void MarkTheme(void)
 {
-    for (uint32_t i = 0; i < ThemeCount() && i < MAX_THEMES; i++) {
+    for (uint32_t i = 0; i < GetThemeCount() && i < MAX_THEMES; i++) {
         if (g_theme_rows[i] == NULL)
             continue;
-        if (strcmp(ThemeAt(i)->name, ZzTheme()->name) == 0)
+        if (strcmp(GetThemeAt(i)->name, GetZzTheme()->name) == 0)
             lv_obj_add_state(g_theme_rows[i], LV_STATE_CHECKED);
         else
             lv_obj_remove_state(g_theme_rows[i], LV_STATE_CHECKED);
@@ -65,9 +62,9 @@ static void MarkTheme(void)
 
 static void ThemePicked(lv_event_t *e)
 {
-    const Theme *t = ThemeAt((uint32_t)(uintptr_t)lv_event_get_user_data(e));
-    if (WinSetTheme(LvWinConn(), t->name) == ZUZU_OK)
-        ThemeSave(t->name);
+    const Theme *t = GetThemeAt((uint32_t)(uintptr_t)lv_event_get_user_data(e));
+    if (SetWmTheme(GetLvWinConn(), t->name) == ZUZU_OK)
+        SaveTheme(t->name);
 }
 
 static void Swatch(lv_obj_t *parent, uint32_t rgb)
@@ -76,7 +73,7 @@ static void Swatch(lv_obj_t *parent, uint32_t rgb)
     lv_obj_remove_style_all(s);
     lv_obj_set_size(s, 14, 14);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s, ZzColor(rgb), 0);
+    lv_obj_set_style_bg_color(s, GetZzColor(rgb), 0);
     lv_obj_set_style_border_width(s, 1, 0);
     lv_obj_set_style_border_color(s, lv_color_black(), 0);
     lv_obj_set_clickable(s, false);
@@ -85,8 +82,8 @@ static void Swatch(lv_obj_t *parent, uint32_t rgb)
 static void ThemePage(void)
 {
     Paragraph("Pick the colours you like. You can change them later with Appearance.");
-    for (uint32_t i = 0; i < ThemeCount() && i < MAX_THEMES; i++) {
-        const Theme *t = ThemeAt(i);
+    for (uint32_t i = 0; i < GetThemeCount() && i < MAX_THEMES; i++) {
+        const Theme *t = GetThemeAt(i);
         lv_obj_t *row = lv_button_create(g_body);
         lv_obj_set_size(row, LV_PCT(100), 32);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -110,17 +107,12 @@ static void NetRefresh(lv_timer_t *timer)
     (void)timer;
     if (g_net_labels[0] == NULL)
         return;
-    if (g_netd < 0)
-        g_netd = LookupService("/svc/netd");
-    NetdNetif nif;
-    uint8_t op = NETD_GET_NETIF;
-    uint32_t got = 0;
-    Err rc = ERR_NOENT;
-    if (g_netd >= 0) {
-        MsgWrite(&op, sizeof(op));
-        rc = CallPort(g_netd, sizeof(op), -1, &got, NULL);
-        if (rc == ZUZU_OK && got < sizeof(nif))
-            rc = ERR_MALFORMED;
+    NetIf nif;
+    Err rc = g_netd >= 0 ? ZUZU_OK : FindService(NET_SERVICE, TIMEOUT_POLL, &g_netd);
+    if (rc == ZUZU_OK) {
+        rc = GetNetInterface(g_netd, 0, &nif);
+        if (rc == ERR_DEAD)
+            CloseHandle(&g_netd);
     }
     if (rc != ZUZU_OK) {
         lv_label_set_text(g_net_labels[0], "No network service is running.");
@@ -128,9 +120,8 @@ static void NetRefresh(lv_timer_t *timer)
         lv_label_set_text(g_net_labels[2], "");
         return;
     }
-    memcpy(&nif, GetMessageBox(), sizeof(nif));
     char ip[20];
-    Ipv4ToStr(nif.ip, ip);
+    FormatIpv4(nif.ip, ip);
     lv_label_set_text_fmt(g_net_labels[0], "Adapter: %s", nif.name[0] ? nif.name : "none");
     lv_label_set_text_fmt(g_net_labels[1], "Cable: %s", nif.link_up ? "connected" : "unplugged");
     lv_label_set_text_fmt(g_net_labels[2], "Address: %s", ip);
@@ -139,7 +130,7 @@ static void NetRefresh(lv_timer_t *timer)
 static void NetPage(void)
 {
     Paragraph("zuzuOS sets up the network by itself. This is what it found:");
-    lv_obj_t *box = ZzGroup(g_body, NULL);
+    lv_obj_t *box = CreateZzGroup(g_body, NULL);
     lv_obj_set_width(box, LV_PCT(100));
     for (int i = 0; i < 3; i++)
         g_net_labels[i] = lv_label_create(box);
@@ -196,13 +187,13 @@ static void Next(lv_event_t *e)
         return;
     }
     MarkDone();
-    LvWinQuit();
+    QuitLvWin();
 }
 
 static void Cancel(lv_event_t *e)
 {
     (void)e;
-    LvWinQuit();
+    QuitLvWin();
 }
 
 static lv_obj_t *Button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, lv_obj_t **label)
@@ -220,8 +211,8 @@ static lv_obj_t *Button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, lv
 
 static void Rethemed(void)
 {
-    const Theme *t = ZzTheme();
-    lv_obj_set_style_bg_color(g_banner, ZzColor(t->title), 0);
+    const Theme *t = GetZzTheme();
+    lv_obj_set_style_bg_color(g_banner, GetZzColor(t->title), 0);
     MarkTheme();
 }
 
@@ -269,7 +260,7 @@ static void Build(lv_obj_t *root)
     lv_obj_t *rule = lv_obj_create(root);
     lv_obj_remove_style_all(rule);
     lv_obj_set_size(rule, LV_PCT(100), 2);
-    ZzSunken(rule);
+    AddZzSunken(rule);
 
     lv_obj_t *buttons = lv_obj_create(root);
     lv_obj_remove_style_all(buttons);
@@ -290,10 +281,10 @@ static void Build(lv_obj_t *root)
 int main(void)
 {
     WinSpec spec = {.width = 560, .height = 380, .layer = WM_LAYER_NORMAL, .title = "Welcome"};
-    if (LvWinOpen(&spec) != ZUZU_OK)
+    if (OpenLvWin(&spec) != ZUZU_OK)
         return 1;
-    Build(ZzRoot());
-    LvWinOnTheme(Rethemed);
-    LvWinRun();
+    Build(CreateZzRoot());
+    SetLvWinThemeHandler(Rethemed);
+    RunLvWin();
     return 0;
 }

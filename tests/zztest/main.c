@@ -6,22 +6,23 @@
  * number of failed checks.
  *
  * Same-space worker threads play the IPC/event peers. Anything that needs a
- * second address space (faults, space lifecycle, MemInjectObj) injects a few
+ * second address space (faults, space lifecycle, InjectMemObj) injects a few
  * hand-assembled ARM words into a kitten Space, so the suite needs neither
  * the initrd nor a second binary. A faulting kitten makes the kernel print
  * an "Oops!" register dump: that is expected.
  *
  * Not covered (no way to reach it from an ordinary Space): device MemObjects
- * (MemMap/BindIrq/IrqRearm on a real device), BindMemMgmt delivery, and
+ * (MapMem/BindIrq/RearmIrq on a real device), BindMemMgmt delivery, and
  * marker stamping from a non-owner Space.
  */
 /* zztest reports through UserspaceDebugLog, which is off by default. */
 #define UDBG_ENABLED 1
 
+#include <msg/client.h>
 #include <zuzu/arch/svc.h>
 #include <bitmap.h>
-#include <dev/devm.h>
-#include <dev/log.h>
+#include <driver/device.h>
+#include <log/client.h>
 #include <util/log.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,6 @@
 #include <zuzu/pipe.h>
 #include <zuzu/tls.h>
 #include <zuzu/err.h>
-#include <zuzu/service.h>
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>
 #include <util/udbg.h>
@@ -70,7 +70,7 @@ static bool g_verbose = true;
 static uint32_t PagesFree(void);
 static void SleepAndSettle(void);
 
-/* MemMap/MemMapAnon return a pointer; an Err comes back as a small negative one. */
+/* MapMem/MapAnonMem return a pointer; an Err comes back as a small negative one. */
 #define PtrErr(p) ((Err)(intptr_t)(p))
 static uint32_t g_section_pages;
 
@@ -122,7 +122,7 @@ static uint32_t PagesFree(void) { return ((const Syspage *)SYSPAGE)->mem_free_kb
 
 static size_t PagesMoreThanRam(void) { return (((const Syspage *)SYSPAGE)->mem_total_kb / 4) + 1; }
 
-static uint64_t NowMs(void) { return UptimeMs(); }
+static uint64_t NowMs(void) { return GetUptimeMs(); }
 
 static uint64_t TickMs(void) { return 1; }
 
@@ -163,24 +163,24 @@ static Worker *WorkerStartAt(WorkerFn fn, void *arg, int priority)
     if (!w)
         return NULL;
 
-    uint8_t *stack = MemMapAnon(WORKER_STACK, 0, PROT_RW);
-    if (PtrIsErr(stack))
+    uint8_t *stack = MapAnonMem(WORKER_STACK, 0, PROT_RW);
+    if (IsErrPtr(stack))
         return NULL;
     Handle task = CreateTask(-1);
     if (task < 0) {
-        MemUnmap(stack);
+        UnmapMem(stack);
         return NULL;
     }
-    if (priority >= 0 && TaskSetPriority(task, (uint32_t)priority) != ZUZU_OK) {
-        HandleClose(task);
-        MemUnmap(stack);
+    if (priority >= 0 && SetTaskPriority(task, (uint32_t)priority) != ZUZU_OK) {
+        SysCloseHandle(task);
+        UnmapMem(stack);
         return NULL;
     }
     *w = (Worker){.fn = fn, .arg = arg, .stack = stack, .task = task, .used = true};
-    if (TaskStart(task, (void *)WorkerEntry, stack + WORKER_STACK, (Register)(VirtAddr)w, 0) !=
+    if (StartTask(task, (void *)WorkerEntry, stack + WORKER_STACK, (Register)(VirtAddr)w, 0) !=
         ZUZU_OK) {
-        HandleClose(task);
-        MemUnmap(stack);
+        SysCloseHandle(task);
+        UnmapMem(stack);
         w->used = false;
         return NULL;
     }
@@ -196,9 +196,9 @@ static int32_t WorkerJoin(Worker *w)
     TaskWaitResult tw = FormatToTaskWait(WaitOn(w->task, JOIN_TIMEOUT_MS));
     int32_t result = tw.status == ZUZU_OK ? tw.value : tw.status;
     if (tw.status != ZUZU_OK)
-        TaskKill(w->task);
-    HandleClose(w->task);
-    MemUnmap(w->stack);
+        KillTask(w->task);
+    SysCloseHandle(w->task);
+    UnmapMem(w->stack);
     w->used = false;
     return result;
 }
@@ -311,17 +311,17 @@ static Err KittenCreateEx(Kitten *k, const uint32_t *code, size_t bytes, bool wi
     memcpy(g_code_page, code, bytes);
     Err rc = ZUZU_OK;
     if (with_data)
-        rc = MemInjectObj(k->space, HANDLE_ANON, KITTEN_DATA_VA, 0, 4096, PROT_RW);
+        rc = InjectMemObj(k->space, HANDLE_ANON, KITTEN_DATA_VA, 0, 4096, PROT_RW);
     if (rc == ZUZU_OK)
-        rc = MemInjectBytes(k->space, USER_ELF_BASE, g_code_page, sizeof(g_code_page),
+        rc = InjectMemBytes(k->space, USER_ELF_BASE, g_code_page, sizeof(g_code_page),
                             PROT_READ | PROT_EXEC);
     if (rc != ZUZU_OK) {
-        HandleDestroy(k->space);
+        DestroyHandle(k->space);
         return rc;
     }
     k->task = CreateTask(k->space);
     if (k->task < 0) {
-        HandleDestroy(k->space);
+        DestroyHandle(k->space);
         return (Err)k->task;
     }
     return ZUZU_OK;
@@ -334,15 +334,15 @@ static Err KittenCreate(Kitten *k, const uint32_t *code, size_t bytes)
 
 static Err KittenStart(Kitten *k, Register r0, Register r1)
 {
-    return TaskStart(k->task, (void *)USER_ELF_BASE, (void *)USR_SP, r0, r1);
+    return StartTask(k->task, (void *)USER_ELF_BASE, (void *)USR_SP, r0, r1);
 }
 
 static void KittenFree(Kitten *k)
 {
     if (k->space >= 0)
-        HandleDestroy(k->space); /* tears the Space down, killing its tasks */
+        DestroyHandle(k->space); /* tears the Space down, killing its tasks */
     if (k->task >= 0)
-        HandleClose(k->task);
+        SysCloseHandle(k->task);
     k->space = k->task = -1;
 }
 
@@ -435,17 +435,17 @@ static void TestBasics(void)
     Check(sp->counter_freq > 0, "syspage counter_freq is set");
     Check(sp->mem_total_kb > 0 && sp->mem_free_kb <= sp->mem_total_kb,
           "syspage memory totals are sane");
-    uint64_t u0 = UptimeMs();
+    uint64_t u0 = GetUptimeMs();
     Sleep(20);
-    Check(UptimeMs() >= u0 + 20, "uptime advances across a 20 ms sleep");
-    uint64_t us0 = UptimeUs();
+    Check(GetUptimeMs() >= u0 + 20, "uptime advances across a 20 ms sleep");
+    uint64_t us0 = GetUptimeUs();
     uint32_t spins = 0;
-    while (UptimeUs() == us0 && spins < 1000000u)
+    while (GetUptimeUs() == us0 && spins < 1000000u)
         spins++;
-    Check(UptimeUs() != us0, "uptime is live without a timer interrupt");
-    CheckEq(MemUnmap((void *)USER_BOOTINFO_VA), ERR_NOENT,
+    Check(GetUptimeUs() != us0, "uptime is live without a timer interrupt");
+    CheckEq(UnmapMem((void *)USER_BOOTINFO_VA), ERR_NOENT,
             "BootInfo page is not mapped into ordinary Spaces");
-    CheckEq(MemUnmap((void *)USER_SYSPAGE_VA), ERR_NOPERM, "syspage region is pinned");
+    CheckEq(UnmapMem((void *)USER_SYSPAGE_VA), ERR_NOPERM, "syspage region is pinned");
 }
 
 /* ---------------- 2. handles ---------------- */
@@ -454,99 +454,100 @@ static void TestHandles(void)
 {
     BeginSection("handles");
 
-    CheckEq(HandleClose(-1), ERR_BADHANDLE, "Close(-1) -> BADHANDLE");
-    CheckEq(HandleClose(5000), ERR_BADHANDLE, "Close(out of range) -> BADHANDLE");
-    CheckEq(HandleQuery(-1, QUERY_TYPE).r0, ERR_BADHANDLE, "Query(-1) -> BADHANDLE");
+    CheckEq(SysCloseHandle(-1), ERR_BADHANDLE, "Close(-1) -> BADHANDLE");
+    CheckEq(SysCloseHandle(5000), ERR_BADHANDLE, "Close(out of range) -> BADHANDLE");
+    CheckEq(QueryHandle(-1, QUERY_TYPE).r0, ERR_BADHANDLE, "Query(-1) -> BADHANDLE");
 
-    Handle ev = CreateEvent();
-    Handle port = CreatePort();
+    Handle ev = SysCreateEvent();
+    Handle port = SysCreatePort();
     Handle mem = CreateMem(1, 0);
-    Check(ev >= 0 && port >= 0 && mem >= 0, "CreateEvent/Port/Mem succeed");
+    Check(ev >= 0 && port >= 0 && mem >= 0, "SysCreateEvent/Port/Mem succeed");
     Check(ev != port && port != mem, "distinct handles");
 
-    SvcResult q = HandleQuery(ev, QUERY_TYPE);
+    SvcResult q = QueryHandle(ev, QUERY_TYPE);
     CheckEq(q.r0, ZUZU_OK, "Query(type) OK");
     CheckEq(q.r1, ZH_EVENT, "event handle reports type EVENT");
-    CheckEq(HandleQuery(port, QUERY_TYPE).r1, ZH_PORT, "port handle reports type PORT");
-    CheckEq(HandleQuery(mem, QUERY_TYPE).r1, ZH_MEM, "mem handle reports type MEM");
-    CheckEq(HandleQuery(ev, QUERY_PERMS).r1, PERM_ALL, "fresh handle has PERM_ALL");
-    CheckEq(HandleQuery(ev, QUERY_MARKER).r1, MARKER_NONE, "fresh handle has no marker");
-    CheckEq(HandleQuery(ev, (QueryWhat)INVALID_VERB).r0, ERR_BADARG, "Query(invalid what) -> BADARG");
-    CheckEq(HandleQuery(ev, QUERY_STATUS).r0, ERR_BADTYPE, "Query(status) on an event -> BADTYPE");
+    CheckEq(QueryHandle(port, QUERY_TYPE).r1, ZH_PORT, "port handle reports type PORT");
+    CheckEq(QueryHandle(mem, QUERY_TYPE).r1, ZH_MEM, "mem handle reports type MEM");
+    CheckEq(QueryHandle(ev, QUERY_PERMS).r1, PERM_ALL, "fresh handle has PERM_ALL");
+    CheckEq(QueryHandle(ev, QUERY_MARKER).r1, MARKER_NONE, "fresh handle has no marker");
+    CheckEq(QueryHandle(ev, (QueryWhat)INVALID_VERB).r0, ERR_BADARG,
+            "Query(invalid what) -> BADARG");
+    CheckEq(QueryHandle(ev, QUERY_STATUS).r0, ERR_BADTYPE, "Query(status) on an event -> BADTYPE");
 
     CheckEq(ArchInvokeSvc(SVC_MANAGEHANDLE, ev, INVALID_VERB, 0, 0), ERR_BADARG,
             "invalid ManageHandle verb -> BADARG");
     CheckEq(ArchInvokeSvc(SVC_MANAGEHANDLE, ev, MNGHNDL_IRQ_REARM, 0, 0), ERR_BADTYPE,
-            "IrqRearm on a non-device -> BADTYPE");
+            "RearmIrq on a non-device -> BADTYPE");
 
     /* Duplicate masks permissions; it can only narrow. */
-    SvcResult dup = HandleDuplicate(ev, PERM_SEND | PERM_WAIT, MARKER_NONE);
+    SvcResult dup = SysDuplicateHandle(ev, PERM_SEND | PERM_WAIT, MARKER_NONE);
     CheckEq(dup.r0, ZUZU_OK, "Duplicate OK");
-    CheckEq(HandleQuery((Handle)dup.r1, QUERY_PERMS).r1, PERM_SEND | PERM_WAIT,
+    CheckEq(QueryHandle((Handle)dup.r1, QUERY_PERMS).r1, PERM_SEND | PERM_WAIT,
             "dup carries the requested perms");
-    SvcResult dup2 = HandleDuplicate((Handle)dup.r1, PERM_ALL, MARKER_NONE);
-    CheckEq(HandleQuery((Handle)dup2.r1, QUERY_PERMS).r1, PERM_SEND | PERM_WAIT,
+    SvcResult dup2 = SysDuplicateHandle((Handle)dup.r1, PERM_ALL, MARKER_NONE);
+    CheckEq(QueryHandle((Handle)dup2.r1, QUERY_PERMS).r1, PERM_SEND | PERM_WAIT,
             "dup of a dup cannot widen perms");
-    CheckEq(HandleRestrict((Handle)dup2.r1, PERM_WAIT), ZUZU_OK, "Restrict OK");
-    CheckEq(HandleQuery((Handle)dup2.r1, QUERY_PERMS).r1, PERM_WAIT, "Restrict narrows perms");
+    CheckEq(RestrictHandle((Handle)dup2.r1, PERM_WAIT), ZUZU_OK, "Restrict OK");
+    CheckEq(QueryHandle((Handle)dup2.r1, QUERY_PERMS).r1, PERM_WAIT, "Restrict narrows perms");
 
     /* Markers: the owner of any object may stamp one; everyone else's dups inherit. */
-    SvcResult mk = HandleDuplicate(port, PERM_SEND, 0xBEEF);
-    CheckEq(HandleQuery((Handle)mk.r1, QUERY_MARKER).r1, 0xBEEF,
+    SvcResult mk = SysDuplicateHandle(port, PERM_SEND, 0xBEEF);
+    CheckEq(QueryHandle((Handle)mk.r1, QUERY_MARKER).r1, 0xBEEF,
             "the owner stamps a marker on a port dup");
-    SvcResult mk_ev = HandleDuplicate(ev, PERM_SEND, 0xBEEF);
-    CheckEq(HandleQuery((Handle)mk_ev.r1, QUERY_MARKER).r1, 0xBEEF,
+    SvcResult mk_ev = SysDuplicateHandle(ev, PERM_SEND, 0xBEEF);
+    CheckEq(QueryHandle((Handle)mk_ev.r1, QUERY_MARKER).r1, 0xBEEF,
             "the owner stamps a marker on an event dup");
-    SvcResult mk_mem = HandleDuplicate(mem, PERM_MAP, 0xBEEF);
-    CheckEq(HandleQuery((Handle)mk_mem.r1, QUERY_MARKER).r1, 0xBEEF,
+    SvcResult mk_mem = SysDuplicateHandle(mem, PERM_MAP, 0xBEEF);
+    CheckEq(QueryHandle((Handle)mk_mem.r1, QUERY_MARKER).r1, 0xBEEF,
             "the owner stamps a marker on a memory dup");
 
     /* A task in a kitten Space is owned by that Space, not by us. */
     Kitten mk_k;
     KittenCreate(&mk_k, kCodeQuit42, sizeof(kCodeQuit42));
-    SvcResult mk_t = HandleDuplicate(mk_k.task, PERM_WAIT, 0x99);
-    CheckEq(HandleQuery((Handle)mk_t.r1, QUERY_MARKER).r1, MARKER_NONE,
+    SvcResult mk_t = SysDuplicateHandle(mk_k.task, PERM_WAIT, 0x99);
+    CheckEq(QueryHandle((Handle)mk_t.r1, QUERY_MARKER).r1, MARKER_NONE,
             "a non-owner's dup keeps the source's marker");
-    SvcResult mk_sp = HandleDuplicate(mk_k.space, PERM_WAIT, 0x77);
-    CheckEq(HandleQuery((Handle)mk_sp.r1, QUERY_MARKER).r1, 0x77,
+    SvcResult mk_sp = SysDuplicateHandle(mk_k.space, PERM_WAIT, 0x77);
+    CheckEq(QueryHandle((Handle)mk_sp.r1, QUERY_MARKER).r1, 0x77,
             "the parent stamps a marker on its child Space");
-    HandleClose((Handle)mk_t.r1);
-    HandleClose((Handle)mk_sp.r1);
-    HandleClose((Handle)mk_mem.r1);
+    SysCloseHandle((Handle)mk_t.r1);
+    SysCloseHandle((Handle)mk_sp.r1);
+    SysCloseHandle((Handle)mk_mem.r1);
     KittenFree(&mk_k);
 
     /* Closing invalidates: a stale value is rejected even after the slot is reused. */
     Handle stale = (Handle)dup.r1;
-    CheckEq(HandleClose(stale), ZUZU_OK, "Close OK");
-    CheckEq(HandleClose(stale), ERR_BADHANDLE, "double Close -> BADHANDLE");
-    Handle reuse = CreateEvent();
-    CheckEq(HandleQuery(stale, QUERY_TYPE).r0, ERR_BADHANDLE,
+    CheckEq(SysCloseHandle(stale), ZUZU_OK, "Close OK");
+    CheckEq(SysCloseHandle(stale), ERR_BADHANDLE, "double Close -> BADHANDLE");
+    Handle reuse = SysCreateEvent();
+    CheckEq(QueryHandle(stale, QUERY_TYPE).r0, ERR_BADHANDLE,
             "stale handle stays invalid after slot reuse (generation)");
     Check(reuse >= 0 && reuse != stale, "reused slot gets a new generation");
-    HandleClose(reuse);
+    SysCloseHandle(reuse);
 
-    CheckEq(HandleDestroy(ev), ZUZU_OK, "Destroy(event) OK");
-    CheckEq(HandleQuery(ev, QUERY_TYPE).r0, ERR_BADHANDLE, "destroyed handle is gone");
+    CheckEq(DestroyHandle(ev), ZUZU_OK, "Destroy(event) OK");
+    CheckEq(QueryHandle(ev, QUERY_TYPE).r0, ERR_BADHANDLE, "destroyed handle is gone");
 
-    HandleClose((Handle)dup2.r1);
-    HandleClose((Handle)mk.r1);
-    HandleClose((Handle)mk_ev.r1);
-    HandleClose(port);
-    HandleClose(mem);
+    SysCloseHandle((Handle)dup2.r1);
+    SysCloseHandle((Handle)mk.r1);
+    SysCloseHandle((Handle)mk_ev.r1);
+    SysCloseHandle(port);
+    SysCloseHandle(mem);
 
     /* Exhaust the table: creation must fail cleanly with NOMEM, and recover. */
     static Handle many[1100];
     int made = 0;
     Handle h;
-    while (made < 1100 && (h = CreateEvent()) >= 0)
+    while (made < 1100 && (h = SysCreateEvent()) >= 0)
         many[made++] = h;
     Check(made > 100 && made < 1100, "handle table is bounded");
-    CheckEq(CreateEvent(), ERR_NOMEM, "full handle table -> NOMEM");
+    CheckEq(SysCreateEvent(), ERR_NOMEM, "full handle table -> NOMEM");
     for (int i = 0; i < made; i++)
-        HandleClose(many[i]);
-    Handle again = CreateEvent();
+        SysCloseHandle(many[i]);
+    Handle again = SysCreateEvent();
     Check(again >= 0, "table recovers after the handles are closed");
-    HandleClose(again);
+    SysCloseHandle(again);
 }
 
 /* ---------------- 3. memory ---------------- */
@@ -555,8 +556,8 @@ static void TestMemory(void)
 {
     BeginSection("memory");
 
-    uint8_t *a = MemMapAnon(8192, 0, PROT_RW);
-    Check(!PtrIsErr(a) && ((VirtAddr)a % 4096) == 0, "MemMapAnon returns a page-aligned address");
+    uint8_t *a = MapAnonMem(8192, 0, PROT_RW);
+    Check(!IsErrPtr(a) && ((VirtAddr)a % 4096) == 0, "MapAnonMem returns a page-aligned address");
     volatile uint32_t *p = (volatile uint32_t *)a;
     CheckEq((int32_t)p[0], 0, "fresh anon memory reads as zero (page 0)");
     CheckEq((int32_t)p[1024], 0, "fresh anon memory reads as zero (page 1)");
@@ -565,57 +566,57 @@ static void TestMemory(void)
     CheckEq((int32_t)p[0], (int32_t)0xA5A5A5A5u, "anon memory is writable (page 0)");
     CheckEq((int32_t)p[1024], (int32_t)0x5A5A5A5Au, "anon memory is writable (page 1)");
 
-    CheckEq(PtrErr(MemMapAnon(0, 0, PROT_RW)), ERR_BADARG, "size 0 -> BADARG");
-    CheckEq(PtrErr(MemMapAnon(4097, 0, PROT_RW)), ERR_BADARG, "unaligned size -> BADARG");
-    CheckEq(PtrErr(MemMapAnon(33u * 1024 * 1024, 0, PROT_RW)), ERR_OVERFLOW,
+    CheckEq(PtrErr(MapAnonMem(0, 0, PROT_RW)), ERR_BADARG, "size 0 -> BADARG");
+    CheckEq(PtrErr(MapAnonMem(4097, 0, PROT_RW)), ERR_BADARG, "unaligned size -> BADARG");
+    CheckEq(PtrErr(MapAnonMem(33u * 1024 * 1024, 0, PROT_RW)), ERR_OVERFLOW,
             "over the 32MB cap -> OVERFLOW");
 
-    uint8_t *fixed = MemMapAnon(4096, 0x30000000u, PROT_RW);
+    uint8_t *fixed = MapAnonMem(4096, 0x30000000u, PROT_RW);
     CheckEq((int32_t)(intptr_t)fixed, 0x30000000, "a free page-aligned hint is honored");
-    CheckEq(PtrErr(MemMapAnon(4096, 0x30000000u, PROT_RW)), ERR_NOMEM,
+    CheckEq(PtrErr(MapAnonMem(4096, 0x30000000u, PROT_RW)), ERR_NOMEM,
             "mapping over an existing region -> NOMEM");
-    CheckEq(PtrErr(MemMapAnon(4096, 0x90000000u, PROT_RW)), ERR_BADARG,
+    CheckEq(PtrErr(MapAnonMem(4096, 0x90000000u, PROT_RW)), ERR_BADARG,
             "hint above the user VA top -> BADARG");
 
-    CheckEq(MemUnmap(fixed), ZUZU_OK, "Unmap(region start) OK");
-    CheckEq(MemUnmap(fixed), ERR_NOENT, "Unmap twice -> NOENT");
-    CheckEq(MemUnmap(a + 4096), ERR_BADARG, "Unmap(inside a region) -> BADARG");
-    CheckEq(MemUnmap((void *)0x7000000u), ERR_NOENT, "Unmap(unmapped address) -> NOENT");
+    CheckEq(UnmapMem(fixed), ZUZU_OK, "Unmap(region start) OK");
+    CheckEq(UnmapMem(fixed), ERR_NOENT, "Unmap twice -> NOENT");
+    CheckEq(UnmapMem(a + 4096), ERR_BADARG, "Unmap(inside a region) -> BADARG");
+    CheckEq(UnmapMem((void *)0x7000000u), ERR_NOENT, "Unmap(unmapped address) -> NOENT");
 
-    CheckEq(MemProtect((VirtAddr)a, 8192, PROT_READ), ZUZU_OK, "Protect(read-only) OK");
-    CheckEq(MemProtect((VirtAddr)a, 8192, PROT_RW), ZUZU_OK, "Protect(read-write) OK");
-    CheckEq(MemProtect((VirtAddr)a, 8192, PROT_READ | PROT_EXEC), ZUZU_OK, "Protect(read+exec) OK");
-    CheckEq(MemProtect((VirtAddr)a, 8192, PROT_WRITE | PROT_EXEC), ERR_BADARG, "W+X is refused");
-    CheckEq(MemProtect((VirtAddr)a, 8192, (MemProt)8), ERR_BADARG, "unknown prot bits are refused");
-    CheckEq(MemProtect((VirtAddr)a, 0, PROT_READ), ERR_BADARG, "Protect(size 0) -> BADARG");
-    CheckEq(MemProtect((VirtAddr)a + 1, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(ProtectMem((VirtAddr)a, 8192, PROT_READ), ZUZU_OK, "Protect(read-only) OK");
+    CheckEq(ProtectMem((VirtAddr)a, 8192, PROT_RW), ZUZU_OK, "Protect(read-write) OK");
+    CheckEq(ProtectMem((VirtAddr)a, 8192, PROT_READ | PROT_EXEC), ZUZU_OK, "Protect(read+exec) OK");
+    CheckEq(ProtectMem((VirtAddr)a, 8192, PROT_WRITE | PROT_EXEC), ERR_BADARG, "W+X is refused");
+    CheckEq(ProtectMem((VirtAddr)a, 8192, (MemProt)8), ERR_BADARG, "unknown prot bits are refused");
+    CheckEq(ProtectMem((VirtAddr)a, 0, PROT_READ), ERR_BADARG, "Protect(size 0) -> BADARG");
+    CheckEq(ProtectMem((VirtAddr)a + 1, 4096, PROT_READ), ERR_BADARG,
             "Protect(unaligned va) -> BADARG");
-    CheckEq(MemProtect((VirtAddr)a, 100, PROT_READ), ERR_BADARG,
+    CheckEq(ProtectMem((VirtAddr)a, 100, PROT_READ), ERR_BADARG,
             "Protect(unaligned size) -> BADARG");
-    CheckEq(MemProtect(0xC0000000u, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(ProtectMem(0xC0000000u, 4096, PROT_READ), ERR_BADARG,
             "Protect(kernel range) -> BADARG");
-    MemProtect((VirtAddr)a, 8192, PROT_RW);
-    CheckEq(MemUnmap(a), ZUZU_OK, "Unmap(anon) OK");
+    ProtectMem((VirtAddr)a, 8192, PROT_RW);
+    CheckEq(UnmapMem(a), ZUZU_OK, "Unmap(anon) OK");
 
     /* Protect and unmap across several kernel entries */
     const uint32_t wide_pages = 300;
     const size_t wide_bytes = (size_t)wide_pages * 4096;
-    uint8_t *wide = MemMapAnon(wide_bytes, 0, PROT_RW);
-    Check(!PtrIsErr(wide), "MemMapAnon(300 pages) OK");
-    if (!PtrIsErr(wide)) {
+    uint8_t *wide = MapAnonMem(wide_bytes, 0, PROT_RW);
+    Check(!IsErrPtr(wide), "MapAnonMem(300 pages) OK");
+    if (!IsErrPtr(wide)) {
         for (uint32_t i = 0; i < wide_pages; i++)
             wide[i * 4096] = (uint8_t)i;
-        CheckEq(MemProtect((VirtAddr)wide, wide_bytes, PROT_READ), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)wide, wide_bytes, PROT_READ), ZUZU_OK,
                 "Protect(300 pages, read-only) OK");
         bool intact = true;
         for (uint32_t i = 0; i < wide_pages; i++)
             intact &= wide[i * 4096] == (uint8_t)i;
         Check(intact, "300 read-only pages keep their contents");
-        CheckEq(MemProtect((VirtAddr)wide + 64 * 4096, wide_bytes - 64 * 4096, PROT_READ), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)wide + 64 * 4096, wide_bytes - 64 * 4096, PROT_READ), ZUZU_OK,
                 "Protect(tail, same protection) OK");
-        CheckEq(MemProtect((VirtAddr)wide + 64 * 4096, wide_bytes - 64 * 4096, PROT_RW),
-                ERR_BADARG, "Protect(tail, other protection) -> BADARG");
-        CheckEq(MemProtect((VirtAddr)wide, wide_bytes, PROT_RW), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)wide + 64 * 4096, wide_bytes - 64 * 4096, PROT_RW), ERR_BADARG,
+                "Protect(tail, other protection) -> BADARG");
+        CheckEq(ProtectMem((VirtAddr)wide, wide_bytes, PROT_RW), ZUZU_OK,
                 "Protect(300 pages, read-write) OK");
         for (uint32_t i = 0; i < wide_pages; i++)
             wide[i * 4096] = (uint8_t)(i + 1);
@@ -623,25 +624,25 @@ static void TestMemory(void)
         for (uint32_t i = 0; i < wide_pages; i++)
             intact &= wide[i * 4096] == (uint8_t)(i + 1);
         Check(intact, "all 300 pages are writable again");
-        CheckEq(MemUnmap(wide), ZUZU_OK, "Unmap(300 pages) OK");
-        CheckEq(MemUnmap(wide), ERR_NOENT, "the whole 300-page region is gone");
+        CheckEq(UnmapMem(wide), ZUZU_OK, "Unmap(300 pages) OK");
+        CheckEq(UnmapMem(wide), ERR_NOENT, "the whole 300-page region is gone");
     }
 
-    uint32_t *code = MemMapAnon(4096, 0, PROT_RW);
-    Check(!PtrIsErr(code), "MemMapAnon(code page) OK");
-    if (!PtrIsErr(code)) {
+    uint32_t *code = MapAnonMem(4096, 0, PROT_RW);
+    Check(!IsErrPtr(code), "MapAnonMem(code page) OK");
+    if (!IsErrPtr(code)) {
         int (*fn)(void) = (int (*)(void))(VirtAddr)code;
         memcpy(code, kFnRet42, sizeof(kFnRet42));
-        CheckEq(MemProtect((VirtAddr)code, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)code, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
                 "Protect(written page, read-exec) OK");
         CheckEq(fn(), 42, "code written then made executable runs");
-        CheckEq(MemProtect((VirtAddr)code, 4096, PROT_RW), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)code, 4096, PROT_RW), ZUZU_OK,
                 "Protect(code page, read-write) OK");
         memcpy(code, kFnRet7, sizeof(kFnRet7));
-        CheckEq(MemProtect((VirtAddr)code, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
+        CheckEq(ProtectMem((VirtAddr)code, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
                 "Protect(rewritten page, read-exec) OK");
         CheckEq(fn(), 7, "rewritten code runs, not the stale instructions");
-        CheckEq(MemUnmap(code), ZUZU_OK, "Unmap(code page) OK");
+        CheckEq(UnmapMem(code), ZUZU_OK, "Unmap(code page) OK");
     }
 
     CheckEq(CreateMem(MEM_MAX_PAGES + 1, 0), ERR_OVERFLOW,
@@ -650,24 +651,24 @@ static void TestMemory(void)
     /* Shared memory objects */
     Handle mem = CreateMem(2, 0);
     Check(mem >= 0, "CreateMem(2) OK");
-    uint8_t *m = MemMap(mem, 0, PROT_RW);
-    Check(!PtrIsErr(m) && ((VirtAddr)m % 4096) == 0, "MemMap(mem) OK");
+    uint8_t *m = MapMem(mem, 0, PROT_RW);
+    Check(!IsErrPtr(m) && ((VirtAddr)m % 4096) == 0, "MapMem(mem) OK");
     memset((void *)m, 0x77, 8192);
     CheckEq(((volatile uint8_t *)m)[8191], 0x77, "shared memory spans both pages");
-    CheckEq(PtrErr(MemMap(mem, 0, PROT_RW)), ERR_BUSY, "mapping a handle twice -> BUSY");
+    CheckEq(PtrErr(MapMem(mem, 0, PROT_RW)), ERR_BUSY, "mapping a handle twice -> BUSY");
 
-    SvcResult nomap = HandleDuplicate(mem, PERM_WAIT, MARKER_NONE);
-    CheckEq(PtrErr(MemMap((Handle)nomap.r1, 0, PROT_RW)), ERR_NOPERM,
-            "MemMap without PERM_MAP -> NOPERM");
-    HandleClose((Handle)nomap.r1);
+    SvcResult nomap = SysDuplicateHandle(mem, PERM_WAIT, MARKER_NONE);
+    CheckEq(PtrErr(MapMem((Handle)nomap.r1, 0, PROT_RW)), ERR_NOPERM,
+            "MapMem without PERM_MAP -> NOPERM");
+    SysCloseHandle((Handle)nomap.r1);
 
-    CheckEq(PtrErr(MemMap(5000, 0, PROT_RW)), ERR_BADHANDLE, "MemMap(invalid handle) -> BADHANDLE");
-    Handle ev = CreateEvent();
-    CheckEq(PtrErr(MemMap(ev, 0, PROT_RW)), ERR_BADTYPE, "MemMap(event) -> BADTYPE");
-    HandleClose(ev);
+    CheckEq(PtrErr(MapMem(5000, 0, PROT_RW)), ERR_BADHANDLE, "MapMem(invalid handle) -> BADHANDLE");
+    Handle ev = SysCreateEvent();
+    CheckEq(PtrErr(MapMem(ev, 0, PROT_RW)), ERR_BADTYPE, "MapMem(event) -> BADTYPE");
+    SysCloseHandle(ev);
 
-    CheckEq(HandleClose(mem), ZUZU_OK, "Close(mapped mem handle) OK");
-    CheckEq(MemUnmap(m), ERR_NOENT, "closing the handle unmapped the region");
+    CheckEq(SysCloseHandle(mem), ZUZU_OK, "Close(mapped mem handle) OK");
+    CheckEq(UnmapMem(m), ERR_NOENT, "closing the handle unmapped the region");
 
     CheckEq(CreateMem(0, 0), ERR_BADARG, "CreateMem(0) -> BADARG");
     CheckEq(CreateMem(PagesMoreThanRam(), 0), ERR_OVERFLOW, "CreateMem(more than RAM) -> OVERFLOW");
@@ -680,9 +681,9 @@ static void TestMemory(void)
 
     for (int round = 0; round < 2; round++) {
         Handle warm = CreateMem(4, MEM_CONTIG);
-        uint8_t *wp = MemMap(warm, 0, PROT_RW);
+        uint8_t *wp = MapMem(warm, 0, PROT_RW);
         memset((void *)wp, 1, 16384);
-        HandleClose(warm);
+        SysCloseHandle(warm);
     }
     SleepAndSettle();
     uint32_t contig_before = PagesFree();
@@ -691,22 +692,22 @@ static void TestMemory(void)
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)contig_before - 4,
             "MEM_CONTIG allocates every page up front");
-    volatile uint8_t *cp = MemMap(cm, 0, PROT_RW);
-    Check(!PtrIsErr((void *)cp), "MemMap(MEM_CONTIG) OK");
+    volatile uint8_t *cp = MapMem(cm, 0, PROT_RW);
+    Check(!IsErrPtr((void *)cp), "MapMem(MEM_CONTIG) OK");
     bool contig_zero = true;
     for (size_t i = 0; i < 4 * 4096; i++)
         contig_zero = contig_zero && (cp[i] == 0);
     Check(contig_zero, "MEM_CONTIG memory is zeroed");
-    HandleClose(cm);
+    SysCloseHandle(cm);
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)contig_before, "closing MEM_CONTIG memory frees every page");
 
     Handle um = CreateMem(2, MEM_CONTIG | MEM_UNCACHED);
     Check(um >= 0, "CreateMem(2, CONTIG|UNCACHED) OK");
-    CheckEq(PtrErr(MemMap(um, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
+    CheckEq(PtrErr(MapMem(um, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
             "mapping uncached memory executable -> NOPERM");
-    volatile uint8_t *up = MemMap(um, 0, PROT_RW);
-    Check(!PtrIsErr((void *)up), "MemMap(uncached) OK");
+    volatile uint8_t *up = MapMem(um, 0, PROT_RW);
+    Check(!IsErrPtr((void *)up), "MapMem(uncached) OK");
     bool uncached_zero = true;
     for (size_t i = 0; i < 2 * 4096; i++)
         uncached_zero = uncached_zero && (up[i] == 0);
@@ -714,31 +715,31 @@ static void TestMemory(void)
     up[0] = 0xA5;
     up[8191] = 0x5A;
     Check(up[0] == 0xA5 && up[8191] == 0x5A, "uncached memory reads back what was written");
-    Check(MemProtect((VirtAddr)up, 8192, PROT_READ | PROT_EXEC) != ZUZU_OK,
-          "MemProtect(uncached, +X) refused");
-    HandleClose(um);
+    Check(ProtectMem((VirtAddr)up, 8192, PROT_READ | PROT_EXEC) != ZUZU_OK,
+          "ProtectMem(uncached, +X) refused");
+    SysCloseHandle(um);
 
     /* No page leaks across map/touch/unmap. A warm-up as long as the measured
      * loop absorbs lazy one-time kernel allocations before the baseline is taken. */
     for (int round = 0; round < 40; round++) {
-        uint8_t *w = MemMapAnon(16384, 0, PROT_RW);
+        uint8_t *w = MapAnonMem(16384, 0, PROT_RW);
         memset((void *)w, 1, 16384);
-        MemUnmap(w);
+        UnmapMem(w);
         Handle sm = CreateMem(4, 0);
-        uint8_t *sv = MemMap(sm, 0, PROT_RW);
+        uint8_t *sv = MapMem(sm, 0, PROT_RW);
         memset((void *)sv, 2, 16384);
-        HandleClose(sm);
+        SysCloseHandle(sm);
     }
     SleepAndSettle();
     uint32_t before = PagesFree();
     for (int i = 0; i < 40; i++) {
-        uint8_t *w = MemMapAnon(16384, 0, PROT_RW);
+        uint8_t *w = MapAnonMem(16384, 0, PROT_RW);
         memset((void *)w, 1, 16384);
-        MemUnmap(w);
+        UnmapMem(w);
         Handle sm = CreateMem(4, 0);
-        uint8_t *sv = MemMap(sm, 0, PROT_RW);
+        uint8_t *sv = MapMem(sm, 0, PROT_RW);
         memset((void *)sv, 2, 16384);
-        HandleClose(sm);
+        SysCloseHandle(sm);
     }
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)before,
@@ -753,13 +754,13 @@ static void TestMemory(void)
 static void LbxRoundTrip(size_t stride)
 {
     Handle h = CreateMem(LBX_TEST_PAGES, 0);
-    volatile uint8_t *p = MemMap(h, 0, PROT_RW);
-    if (!PtrIsErr((void *)p)) {
+    volatile uint8_t *p = MapMem(h, 0, PROT_RW);
+    if (!IsErrPtr((void *)p)) {
         for (size_t i = 0; i < LBX_TEST_PAGES; i += stride)
             p[i * 4096] = (uint8_t)i;
-        MemUnmap((void *)p);
+        UnmapMem((void *)p);
     }
-    HandleClose(h);
+    SysCloseHandle(h);
 }
 
 /* Eight objects alive at once, closed together. */
@@ -768,15 +769,15 @@ static void LbxBatch(void)
     Handle hs[8];
     for (int i = 0; i < 8; i++) {
         hs[i] = CreateMem(LBX_TEST_PAGES / 4, 0);
-        volatile uint8_t *p = MemMap(hs[i], 0, PROT_RW);
-        if (!PtrIsErr((void *)p)) {
+        volatile uint8_t *p = MapMem(hs[i], 0, PROT_RW);
+        if (!IsErrPtr((void *)p)) {
             for (size_t j = 0; j < LBX_TEST_PAGES / 4; j++)
                 p[j * 4096] = 1;
-            MemUnmap((void *)p);
+            UnmapMem((void *)p);
         }
     }
     for (int i = 0; i < 8; i++)
-        HandleClose(hs[i]);
+        SysCloseHandle(hs[i]);
 }
 
 static void TestLbx(void)
@@ -849,7 +850,7 @@ static void TestEvents(void)
 {
     BeginSection("events");
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     EventWaitResult r = FormatToEventWait(WaitOn(ev, TIMEOUT_POLL));
     CheckEq(r.status, ERR_TIMEOUT, "poll on an empty event -> TIMEOUT");
 
@@ -866,12 +867,12 @@ static void TestEvents(void)
     CheckEq(ArchInvokeSvc(SVC_SIGNAL, ev, 1, 2, 0), ERR_BADARG, "unknown Signal flags -> BADARG");
     CheckEq(Signal(-1, 1, false), ERR_BADHANDLE, "Signal(invalid) -> BADHANDLE");
 
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     CheckEq(Signal(port, 1, false), ERR_BADTYPE, "Signal(port) -> BADTYPE");
-    HandleClose(port);
+    SysCloseHandle(port);
 
-    SvcResult wait_only = HandleDuplicate(ev, PERM_WAIT, MARKER_NONE);
-    SvcResult send_only = HandleDuplicate(ev, PERM_SEND, MARKER_NONE);
+    SvcResult wait_only = SysDuplicateHandle(ev, PERM_WAIT, MARKER_NONE);
+    SvcResult send_only = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE);
     CheckEq(Signal((Handle)wait_only.r1, 1, false), ERR_NOPERM,
             "Signal without PERM_SEND -> NOPERM");
     CheckEq(WaitOn((Handle)send_only.r1, TIMEOUT_POLL).r0, ERR_NOPERM,
@@ -916,16 +917,16 @@ static void TestEvents(void)
     CheckEq((int32_t)(w3.got & 0x4), 0x4, "broadcast delivers the bits to the first waiter");
 
     /* Destroying the last handle wakes waiters with DEAD. */
-    Handle doomed = CreateEvent();
+    Handle doomed = SysCreateEvent();
     WaitJob wd = {.ev = doomed};
     a = WorkerStart(WaitForEvent, &wd);
     Sleep(40);
-    HandleClose(doomed);
+    SysCloseHandle(doomed);
     WorkerJoin(a);
     CheckEq(wd.status, ERR_DEAD, "closing the event wakes a blocked waiter with DEAD");
 
     /* Kernel-owned bits cannot be forged from user space. */
-    Handle bp = CreatePort();
+    Handle bp = SysCreatePort();
     CheckEq(Bind(EVENT_PORT, ev, bp, 3), ZUZU_OK, "Bind(port) OK");
     CheckEq(Signal(ev, 1u << 3, false), ERR_NOPERM, "Signal on a bound bit -> NOPERM");
     CheckEq(Signal(ev, 1u << 4, false), ZUZU_OK, "other bits on the same event are fine");
@@ -939,19 +940,19 @@ static void TestEvents(void)
     CheckEq(Bind(EVENT_PORT, bp, bp, 5), ERR_BADTYPE, "Bind(<non-event>, ...) -> BADTYPE");
     CheckEq(Bind(EVENT_PORT, (Handle)send_only.r1, bp, 5), ERR_NOPERM,
             "Bind without PERM_CNTL on the event -> NOPERM");
-    SvcResult no_wait_port = HandleDuplicate(bp, PERM_SEND, MARKER_NONE);
+    SvcResult no_wait_port = SysDuplicateHandle(bp, PERM_SEND, MARKER_NONE);
     CheckEq(Bind(EVENT_PORT, ev, (Handle)no_wait_port.r1, 5), ERR_NOPERM,
             "Bind without PERM_WAIT on the target -> NOPERM");
-    HandleClose((Handle)no_wait_port.r1);
+    SysCloseHandle((Handle)no_wait_port.r1);
     CheckEq(BindIrq(ev, 5000, 0), ERR_BADHANDLE, "BindIrq(invalid device) -> BADHANDLE");
     Handle shm = CreateMem(1, 0);
     CheckEq(BindIrq(ev, shm, 0), ERR_BADTYPE, "BindIrq(non-device memory) -> BADTYPE");
-    HandleClose(shm);
+    SysCloseHandle(shm);
 
-    HandleClose((Handle)wait_only.r1);
-    HandleClose((Handle)send_only.r1);
-    HandleClose(bp);
-    HandleClose(ev);
+    SysCloseHandle((Handle)wait_only.r1);
+    SysCloseHandle((Handle)send_only.r1);
+    SysCloseHandle(bp);
+    SysCloseHandle(ev);
 }
 
 /* ---------------- 4a. event masks (#44) ---------------- */
@@ -979,7 +980,7 @@ static void TestEventMasks(void)
 {
     BeginSection("event masks");
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     EventWaitResult r;
 
     /* Mask 0 keeps the old behaviour: every pending bit, all cleared. */
@@ -1067,7 +1068,7 @@ static void TestEventMasks(void)
     CheckEq(all.status, ZUZU_OK, "it wakes when the last bit arrives");
     CheckEq((int32_t)all.got, 0x3, "with every bit of its mask");
 
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 /* ---------------- 5. ipc ---------------- */
@@ -1121,18 +1122,18 @@ static int32_t RunServer(void *p)
         case OP_GRANT_INFO: {
             uint32_t info[3] = {(uint32_t)r.granted, 0, 0};
             if (r.granted >= 0) {
-                info[1] = (uint32_t)HandleQuery(r.granted, QUERY_TYPE).r1;
-                info[2] = (uint32_t)HandleQuery(r.granted, QUERY_PERMS).r1;
-                HandleClose(r.granted);
+                info[1] = (uint32_t)QueryHandle(r.granted, QUERY_TYPE).r1;
+                info[2] = (uint32_t)QueryHandle(r.granted, QUERY_PERMS).r1;
+                SysCloseHandle(r.granted);
             }
             memcpy(GetMessageBox(), info, sizeof(info));
             Reply(sizeof(info), -1);
         } break;
         case OP_GRANT_BACK: {
-            SvcResult d = HandleDuplicate(s->ev, PERM_SEND | PERM_TXFR, MARKER_NONE);
+            SvcResult d = SysDuplicateHandle(s->ev, PERM_SEND | PERM_TXFR, MARKER_NONE);
             memcpy(GetMessageBox(), "ok!!", 4);
             Reply(4, (Handle)d.r1);
-            HandleClose((Handle)d.r1);
+            SysCloseHandle((Handle)d.r1);
         } break;
         case OP_DIE:
             return 99;
@@ -1142,7 +1143,7 @@ static int32_t RunServer(void *p)
             break;
         default:
             if (r.granted >= 0)
-                HandleClose(r.granted);
+                SysCloseHandle(r.granted);
             memcpy(GetMessageBox(), "????", 4);
             Reply(4, -1);
             break;
@@ -1175,7 +1176,7 @@ static void TestIpc(void)
 {
     BeginSection("ipc");
 
-    Server srv = {.port = CreatePort(), .ev = CreateEvent()};
+    Server srv = {.port = SysCreatePort(), .ev = SysCreateEvent()};
     Worker *sw = WorkerStart(RunServer, &srv);
     Check(srv.port >= 0 && sw != NULL, "server thread starts");
 
@@ -1208,14 +1209,14 @@ static void TestIpc(void)
             "request over MSG_BUF_SIZE -> OVERFLOW");
 
     CheckEq(Call(-1, 4, -1).r0, ERR_BADHANDLE, "Call(invalid) -> BADHANDLE");
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     CheckEq(Call(ev, 4, -1).r0, ERR_BADTYPE, "Call(event) -> BADTYPE");
-    HandleClose(ev);
-    SvcResult no_send = HandleDuplicate(srv.port, PERM_WAIT, MARKER_NONE);
+    SysCloseHandle(ev);
+    SvcResult no_send = SysDuplicateHandle(srv.port, PERM_WAIT, MARKER_NONE);
     CheckEq(Call((Handle)no_send.r1, 4, -1).r0, ERR_NOPERM, "Call without PERM_SEND -> NOPERM");
 
     /* Markers */
-    SvcResult marked = HandleDuplicate(srv.port, PERM_SEND, 0xBEEF);
+    SvcResult marked = SysDuplicateHandle(srv.port, PERM_SEND, 0xBEEF);
     r = Rpc((Handle)marked.r1, OP_MARKER, NULL, 0, -1);
     uint32_t seen = 0;
     memcpy(&seen, GetMessageBox(), 4);
@@ -1223,16 +1224,16 @@ static void TestIpc(void)
     r = Rpc(srv.port, OP_MARKER, NULL, 0, -1);
     memcpy(&seen, GetMessageBox(), 4);
     CheckEq((int32_t)seen, MARKER_NONE, "unmarked caller has marker 0");
-    HandleClose((Handle)marked.r1);
-    HandleClose((Handle)no_send.r1);
+    SysCloseHandle((Handle)marked.r1);
+    SysCloseHandle((Handle)no_send.r1);
 
     /* Grants: perms copy verbatim and PERM_TXFR is required. */
-    Handle gev = CreateEvent();
-    SvcResult no_txfr = HandleDuplicate(gev, PERM_SEND, MARKER_NONE);
+    Handle gev = SysCreateEvent();
+    SvcResult no_txfr = SysDuplicateHandle(gev, PERM_SEND, MARKER_NONE);
     CheckEq(Rpc(srv.port, OP_GRANT_INFO, NULL, 0, (Handle)no_txfr.r1).r0, ERR_NOPERM,
             "granting a handle without TXFR -> NOPERM");
-    HandleClose((Handle)no_txfr.r1);
-    SvcResult gd = HandleDuplicate(gev, PERM_SEND | PERM_TXFR, MARKER_NONE);
+    SysCloseHandle((Handle)no_txfr.r1);
+    SvcResult gd = SysDuplicateHandle(gev, PERM_SEND | PERM_TXFR, MARKER_NONE);
     r = Rpc(srv.port, OP_GRANT_INFO, NULL, 0, (Handle)gd.r1);
     CheckEq(r.r0, ZUZU_OK, "Call with a grant OK");
     uint32_t info[3];
@@ -1240,19 +1241,19 @@ static void TestIpc(void)
     Check((int32_t)info[0] >= 0, "receiver got a handle");
     CheckEq((int32_t)info[1], ZH_EVENT, "granted handle keeps its type");
     CheckEq((int32_t)info[2], PERM_SEND | PERM_TXFR, "granted handle keeps its perms verbatim");
-    CheckEq(HandleQuery((Handle)gd.r1, QUERY_TYPE).r0, ZUZU_OK, "the sender still owns its handle");
+    CheckEq(QueryHandle((Handle)gd.r1, QUERY_TYPE).r0, ZUZU_OK, "the sender still owns its handle");
     CheckEq(Call(srv.port, 4, 5000).r0, ERR_BADHANDLE, "granting an invalid handle -> BADHANDLE");
-    HandleClose((Handle)gd.r1);
-    HandleClose(gev);
+    SysCloseHandle((Handle)gd.r1);
+    SysCloseHandle(gev);
 
     r = Rpc(srv.port, OP_GRANT_BACK, NULL, 0, -1);
     CheckEq(r.r0, ZUZU_OK, "Reply with a grant OK");
     Check(r.r3 >= 0, "caller receives the granted handle in r3");
-    CheckEq(HandleQuery((Handle)r.r3, QUERY_PERMS).r1, PERM_SEND | PERM_TXFR,
+    CheckEq(QueryHandle((Handle)r.r3, QUERY_PERMS).r1, PERM_SEND | PERM_TXFR,
             "reply-granted perms are verbatim");
     CheckEq(Signal((Handle)r.r3, 1, false), ZUZU_OK, "the granted handle works");
     WaitOn(srv.ev, TIMEOUT_POLL);
-    HandleClose((Handle)r.r3);
+    SysCloseHandle((Handle)r.r3);
 
     srv.big_reply_rc = 0;
     r = Rpc(srv.port, OP_BIG_REPLY, NULL, 0, -1);
@@ -1264,29 +1265,29 @@ static void TestIpc(void)
     Check(served >= 8, "server counted the calls");
 
     /* A server that dies mid-call fails its caller with DEAD. */
-    Server doomed = {.port = CreatePort(), .ev = -1};
+    Server doomed = {.port = SysCreatePort(), .ev = -1};
     Worker *dw = WorkerStart(RunServer, &doomed);
     CheckEq(Rpc(doomed.port, OP_DIE, NULL, 0, -1).r0, ERR_DEAD,
             "server exiting mid-call -> caller gets DEAD");
     CheckEq(WorkerJoin(dw), 99, "dying server exit status");
-    HandleClose(doomed.port);
+    SysCloseHandle(doomed.port);
 
     /* Closing the port fails queued callers and blocked receivers. */
-    Handle lone = CreatePort();
+    Handle lone = SysCreatePort();
     CallerJob cj = {.port = lone, .op = OP_ECHO};
     Worker *cw = WorkerStart(CallOnce, &cj);
     Sleep(40);
-    HandleClose(lone);
+    SysCloseHandle(lone);
     CheckEq(WorkerJoin(cw), ERR_DEAD, "closing a port fails a queued caller with DEAD");
 
-    Server idle = {.port = CreatePort(), .ev = -1};
+    Server idle = {.port = SysCreatePort(), .ev = -1};
     Worker *iw = WorkerStart(RunServer, &idle);
     Sleep(40);
-    HandleClose(idle.port);
+    SysCloseHandle(idle.port);
     CheckEq(WorkerJoin(iw), ERR_DEAD, "closing a port fails a blocked receiver with DEAD");
 
     /* ReplyRecv chains. */
-    Handle p2 = CreatePort();
+    Handle p2 = SysCreatePort();
     CallerJob c1 = {.port = p2, .op = OP_ECHO};
     Worker *c1w = WorkerStart(CallOnce, &c1);
     PortWaitResult got = FormatToPortWait(WaitOn(p2, 2000));
@@ -1306,7 +1307,7 @@ static void TestIpc(void)
           "port timed wait lasts at least the timeout (minus a tick)");
 
     /* A bound port raises its event bit when a caller is queued. */
-    Handle pev = CreateEvent();
+    Handle pev = SysCreateEvent();
     CheckEq(Bind(EVENT_PORT, pev, p2, 2), ZUZU_OK, "Bind(port, bit 2) OK");
     CallerJob c3 = {.port = p2, .op = OP_ECHO};
     Worker *c3w = WorkerStart(CallOnce, &c3);
@@ -1317,17 +1318,17 @@ static void TestIpc(void)
     CheckEq(got.status, ZUZU_OK, "the queued call is there to receive");
     Reply(0, -1);
     CheckEq(WorkerJoin(c3w), ZUZU_OK, "bound-port caller completed");
-    HandleClose(pev);
-    HandleClose(p2);
+    SysCloseHandle(pev);
+    SysCloseHandle(p2);
 
     CheckEq(WaitOn(-1, 0).r0, ERR_BADHANDLE, "WaitOn(invalid) -> BADHANDLE");
     Handle mem = CreateMem(1, 0);
     CheckEq(WaitOn(mem, 0).r0, ERR_BADTYPE, "WaitOn(mem) -> BADTYPE");
-    HandleClose(mem);
+    SysCloseHandle(mem);
 
-    HandleClose(srv.port);
+    SysCloseHandle(srv.port);
     WorkerJoin(sw);
-    HandleClose(srv.ev);
+    SysCloseHandle(srv.ev);
 }
 
 /* ---------------- 4b. multi-observer bindings ---------------- */
@@ -1350,7 +1351,7 @@ static void TestObservers(void)
 
     Handle e[6];
     for (int i = 0; i < 6; i++)
-        e[i] = CreateEvent();
+        e[i] = SysCreateEvent();
 
     /* Several events on one task; a retarget; a full table. */
     Worker *w = WorkerStart(SleepThenExit3, (void *)(uintptr_t)120);
@@ -1363,7 +1364,7 @@ static void TestObservers(void)
     Handle fill_ev[OBSERVER_LIMIT];
     int filled = 0;
     for (; filled < OBSERVER_LIMIT - 4; filled++) {
-        fill_ev[filled] = CreateEvent();
+        fill_ev[filled] = SysCreateEvent();
         if (Bind(EVENT_TASK, fill_ev[filled], w->task, 7) != ZUZU_OK)
             break;
     }
@@ -1371,7 +1372,7 @@ static void TestObservers(void)
     CheckEq(Bind(EVENT_TASK, e[4], w->task, 6), ERR_NOMEM,
             "one distinct event past the limit -> NOMEM (table full)");
     for (int i = 0; i < filled; i++)
-        HandleClose(fill_ev[i]);
+        SysCloseHandle(fill_ev[i]);
     CheckEq(WaitOn(e[4], TIMEOUT_POLL).r0, ERR_TIMEOUT, "the rejected event was never attached");
     CheckEq(WaitOn(w->task, 20).r0, ERR_TIMEOUT, "(the task is still running)");
     CheckEq((int32_t)PollBits(e[0]), 1 << 3, "observer 1 fires on the retargeted bit only");
@@ -1390,7 +1391,7 @@ static void TestObservers(void)
     WorkerJoin(d);
 
     /* Ports */
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     CheckEq(Bind(EVENT_PORT, e[0], port, 1), ZUZU_OK, "observer 1 on a port");
     CheckEq(Bind(EVENT_PORT, e[1], port, 2), ZUZU_OK, "observer 2 on the same port");
     CallerJob cj = {.port = port, .op = OP_ECHO};
@@ -1402,7 +1403,7 @@ static void TestObservers(void)
     Reply(0, -1);
     WorkerJoin(cw);
     CheckEq(Bind(EVENT_PORT, e[2], port, 3), ZUZU_OK, "third port observer");
-    HandleClose(port);
+    SysCloseHandle(port);
 
     /* Spaces */
     Kitten k;
@@ -1415,7 +1416,7 @@ static void TestObservers(void)
     KittenFree(&k);
 
     for (int i = 0; i < 6; i++)
-        HandleClose(e[i]);
+        SysCloseHandle(e[i]);
 }
 
 /* ---------------- 6. tasks (same Space) ---------------- */
@@ -1442,13 +1443,13 @@ static int32_t PriorityWorker(void *p)
 {
     (void)p;
     int bad = 0;
-    bad += TaskSetPriority(-1, 3) != ZUZU_OK;
-    bad += TaskSetPriority(-1, 7) != ZUZU_OK;
-    bad += TaskSetPriority(-1, 8) != ERR_NOPERM;
-    bad += TaskSetMaxPriority(-1, 4) != ZUZU_OK;
-    bad += TaskSetPriority(-1, 5) != ERR_NOPERM;
-    bad += TaskSetMaxPriority(-1, 6) != ERR_NOPERM;
-    bad += TaskSetPriority(-1, 4) != ZUZU_OK;
+    bad += SetTaskPriority(-1, 3) != ZUZU_OK;
+    bad += SetTaskPriority(-1, 7) != ZUZU_OK;
+    bad += SetTaskPriority(-1, 8) != ERR_NOPERM;
+    bad += SetTaskMaxPriority(-1, 4) != ZUZU_OK;
+    bad += SetTaskPriority(-1, 5) != ERR_NOPERM;
+    bad += SetTaskMaxPriority(-1, 6) != ERR_NOPERM;
+    bad += SetTaskPriority(-1, 4) != ZUZU_OK;
     return bad;
 }
 
@@ -1457,79 +1458,81 @@ static void TestTasks(void)
     BeginSection("tasks");
 
     Worker *w = WorkerStart(ExitWith42, NULL);
-    Check(w != NULL, "CreateTask + TaskStart OK");
+    Check(w != NULL, "CreateTask + StartTask OK");
     TaskWaitResult tw = FormatToTaskWait(WaitOn(w->task, 2000));
     CheckEq(tw.status, ZUZU_OK, "WaitOn(task) returns once the task exits");
     CheckEq(tw.outcome, TASK_EXITED, "outcome is EXITED");
     CheckEq(tw.value, 42, "exit status is carried through");
     tw = FormatToTaskWait(WaitOn(w->task, TIMEOUT_POLL));
     CheckEq(tw.value, 42, "waiting on an already-dead task returns immediately");
-    CheckEq(HandleQuery(w->task, QUERY_STATUS).r1, 42, "Query(status) reports the exit status");
-    CheckEq(HandleQuery(w->task, QUERY_TYPE).r1, ZH_TASK, "task handle reports type TASK");
+    CheckEq(QueryHandle(w->task, QUERY_STATUS).r1, 42, "Query(status) reports the exit status");
+    CheckEq(QueryHandle(w->task, QUERY_TYPE).r1, ZH_TASK, "task handle reports type TASK");
     /* Regression: killing a task that already exited used to TaskDestroy it a
      * second time, and the last handle close then freed it while it was still
      * queued for reaping (SchedConsumeDestroyQueue faulted). */
-    CheckEq(TaskKill(w->task), ZUZU_OK, "killing a dead task is harmless");
-    CheckEq(TaskKill(w->task), ZUZU_OK, "killing a dead task twice is harmless");
+    CheckEq(KillTask(w->task), ZUZU_OK, "killing a dead task is harmless");
+    CheckEq(KillTask(w->task), ZUZU_OK, "killing a dead task twice is harmless");
     WorkerJoin(w);
 
     w = WorkerStart(ArgToExit, (void *)(uintptr_t)1234);
-    CheckEq(WorkerJoin(w), 1234, "TaskStart passes r0 to the entry function");
+    CheckEq(WorkerJoin(w), 1234, "StartTask passes r0 to the entry function");
 
     Handle t = CreateTask(-1);
     Check(t >= 0, "CreateTask(-1) creates a task in the caller's Space");
-    uint8_t *stack = MemMapAnon(WORKER_STACK, 0, PROT_RW);
-    CheckEq(TaskStart(t, (void *)SleepForever, stack + WORKER_STACK, 0, 0), ZUZU_OK,
-            "TaskStart OK");
-    CheckEq(TaskStart(t, (void *)SleepForever, stack + WORKER_STACK, 0, 0), ERR_BUSY,
-            "TaskStart on a running task -> BUSY");
+    uint8_t *stack = MapAnonMem(WORKER_STACK, 0, PROT_RW);
+    CheckEq(StartTask(t, (void *)SleepForever, stack + WORKER_STACK, 0, 0), ZUZU_OK,
+            "StartTask OK");
+    CheckEq(StartTask(t, (void *)SleepForever, stack + WORKER_STACK, 0, 0), ERR_BUSY,
+            "StartTask on a running task -> BUSY");
     CheckEq(WaitOn(t, 40).r0, ERR_TIMEOUT, "WaitOn(task) with a timeout while it runs -> TIMEOUT");
     CheckEq(WaitOn(t, 0).r0, ERR_TIMEOUT, "polling a running task -> TIMEOUT");
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     CheckEq(Bind(EVENT_TASK, ev, t, 5), ZUZU_OK, "Bind(task) OK");
-    CheckEq(TaskKill(t), ZUZU_OK, "TaskKill OK");
+    CheckEq(KillTask(t), ZUZU_OK, "KillTask OK");
     EventWaitResult er = FormatToEventWait(WaitOn(ev, 1000));
     CheckEq(er.status, ZUZU_OK, "task exit raises the bound event");
     CheckEq((int32_t)er.bits, 1 << 5, "the bound task bit");
     tw = FormatToTaskWait(WaitOn(t, TIMEOUT_POLL));
     CheckEq(tw.outcome, TASK_EXITED, "killed task reports EXITED");
     CheckEq(tw.value, ERR_DEAD, "killed task's status is DEAD");
-    HandleClose(ev);
-    HandleClose(t);
-    MemUnmap(stack);
+    SysCloseHandle(ev);
+    SysCloseHandle(t);
+    UnmapMem(stack);
 
-    CheckEq(TaskKill(-1), ERR_BADARG, "TaskKill(-1) is not a thing");
-    Handle me = CreateEvent();
-    CheckEq(TaskKill(me), ERR_BADTYPE, "TaskKill(event) -> BADTYPE");
-    CheckEq(TaskKill(5000), ERR_BADHANDLE, "TaskKill(invalid) -> BADHANDLE");
-    CheckEq(TaskStart(me, 0, 0, 0, 0), ERR_BADTYPE, "TaskStart(event) -> BADTYPE");
-    SvcResult no_cntl = HandleDuplicate(me, PERM_WAIT, MARKER_NONE);
-    HandleClose((Handle)no_cntl.r1);
-    HandleClose(me);
+    CheckEq(KillTask(-1), ERR_BADARG, "KillTask(-1) is not a thing");
+    Handle me = SysCreateEvent();
+    CheckEq(KillTask(me), ERR_BADTYPE, "KillTask(event) -> BADTYPE");
+    CheckEq(KillTask(5000), ERR_BADHANDLE, "KillTask(invalid) -> BADHANDLE");
+    CheckEq(StartTask(me, 0, 0, 0, 0), ERR_BADTYPE, "StartTask(event) -> BADTYPE");
+    SvcResult no_cntl = SysDuplicateHandle(me, PERM_WAIT, MARKER_NONE);
+    SysCloseHandle((Handle)no_cntl.r1);
+    SysCloseHandle(me);
 
     Handle self_task = CreateTask(-1);
-    SvcResult no_ctl = HandleDuplicate(self_task, PERM_WAIT, MARKER_NONE);
-    CheckEq(TaskKill((Handle)no_ctl.r1), ERR_NOPERM, "TaskKill without PERM_CNTL -> NOPERM");
+    SvcResult no_ctl = SysDuplicateHandle(self_task, PERM_WAIT, MARKER_NONE);
+    CheckEq(KillTask((Handle)no_ctl.r1), ERR_NOPERM, "KillTask without PERM_CNTL -> NOPERM");
     CheckEq(WaitOn(self_task, 0).r0, ERR_TIMEOUT, "an unstarted (frozen) task is not dead");
-    CheckEq(TaskResume(self_task), ERR_BADARG, "Resume on a task that has not faulted -> BADARG");
-    CheckEq(TaskSuspend(self_task), ERR_BADARG, "Suspend on an unstarted task -> BADARG");
-    CheckEq(TaskSetTimeSlice(self_task, 30000), ZUZU_OK, "SetTimeSlice OK");
-    CheckEq(TaskSetPriority(self_task, 2), ZUZU_OK, "SetPriority on another task OK");
-    CheckEq(TaskSetPriority(self_task, 9), ERR_NOPERM, "SetPriority above max -> NOPERM");
+    CheckEq(ResumeTask(self_task), ERR_BADARG, "Resume on a task that has not faulted -> BADARG");
+    CheckEq(SuspendTask(self_task), ERR_BADARG, "Suspend on an unstarted task -> BADARG");
+    CheckEq(SetTaskTimeSlice(self_task, 30000), ZUZU_OK, "SetTimeSlice OK");
+    CheckEq(SetTaskPriority(self_task, 2), ZUZU_OK, "SetPriority on another task OK");
+    CheckEq(SetTaskPriority(self_task, 9), ERR_NOPERM, "SetPriority above max -> NOPERM");
     CheckEq(ArchInvokeSvc(SVC_MANAGETASK, self_task, INVALID_VERB, 0, 0), ERR_BADARG,
             "invalid ManageTask verb -> BADARG");
     CheckEq(ArchInvokeSvc(SVC_MANAGETASK, -1, MNGTASK_KILL, 0, 0), ERR_BADARG,
             "task-less verbs are limited to priority/slice");
-    HandleClose((Handle)no_ctl.r1);
-    HandleClose(self_task);
+    SysCloseHandle((Handle)no_ctl.r1);
+    SysCloseHandle(self_task);
 
     Worker *pw = WorkerStart(PriorityWorker, NULL);
     CheckEq(WorkerJoin(pw), 0, "priority rules: can lower but never raise past max_prio");
-    CheckEq(TaskSetPriority(-1, 1), ZUZU_OK, "SetPriority(-1) on the caller OK");
-    CheckEq(TaskSetTimeSlice(-1, 50000), ZUZU_OK, "SetTimeSlice(-1) OK");
-    CheckEq(TaskSetTimeSlice(-1, TIMESLICE_MIN_US - 1), ERR_BADARG, "timeslice below min -> BADARG");
-    CheckEq(TaskSetTimeSlice(-1, TIMESLICE_MAX_US + 1), ERR_BADARG, "timeslice above max -> BADARG");
+    CheckEq(SetTaskPriority(-1, 1), ZUZU_OK, "SetPriority(-1) on the caller OK");
+    CheckEq(SetTaskTimeSlice(-1, 50000), ZUZU_OK, "SetTimeSlice(-1) OK");
+    CheckEq(SetTaskTimeSlice(-1, TIMESLICE_MIN_US - 1), ERR_BADARG,
+            "timeslice below min -> BADARG");
+    CheckEq(SetTaskTimeSlice(-1, TIMESLICE_MAX_US + 1), ERR_BADARG,
+            "timeslice above max -> BADARG");
 
     /* Many short-lived threads: slots and stacks are recycled. */
     int ok = 0;
@@ -1552,8 +1555,8 @@ static void TestSpaces(void)
     Kitten k;
     CheckEq(KittenCreate(&k, kCodeQuit42, sizeof(kCodeQuit42)), ZUZU_OK,
             "build a kitten that exits with 42");
-    CheckEq(HandleQuery(k.space, QUERY_TYPE).r1, ZH_SPACE, "space handle reports type SPACE");
-    Handle ev = CreateEvent();
+    CheckEq(QueryHandle(k.space, QUERY_TYPE).r1, ZH_SPACE, "space handle reports type SPACE");
+    Handle ev = SysCreateEvent();
     CheckEq(Bind(EVENT_SPACE, ev, k.space, 4), ZUZU_OK, "Bind(space) OK");
     CheckEq(Bind(EVENT_TASK, ev, k.task, 6), ZUZU_OK, "Bind(task) OK");
     CheckEq(WaitOn(k.space, TIMEOUT_POLL).r0, ERR_TIMEOUT,
@@ -1564,11 +1567,11 @@ static void TestSpaces(void)
     CheckEq(sw.exit_status, 42, "Space exit status is the last task's");
     sw = FormatToSpaceWait(WaitOn(k.space, TIMEOUT_POLL));
     CheckEq(sw.exit_status, 42, "waiting on a hollow Space returns immediately");
-    CheckEq(HandleQuery(k.space, QUERY_STATUS).r1, 42, "Query(status) on the Space");
+    CheckEq(QueryHandle(k.space, QUERY_STATUS).r1, 42, "Query(status) on the Space");
     EventWaitResult er = FormatToEventWait(WaitOn(ev, 1000));
     CheckEq((int32_t)er.bits, (1 << 4) | (1 << 6), "task and space binds both raised their bits");
     KittenFree(&k);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 
     /* Ancestry: a Space may not close or destroy a handle to itself or to a
      * Space that created it; a sibling is fair game. */
@@ -1576,7 +1579,7 @@ static void TestSpaces(void)
     for (int i = 0; i < 2; i++) {
         Kitten s;
         KittenCreate(&s, self_code[i], sizeof(kCodeCloseHandle));
-        SvcResult g = HandleGrant(s.space, s.space, PERM_ALL);
+        SvcResult g = SysGrantHandle(s.space, s.space, PERM_ALL);
         CheckEq((Err)g.r0, ZUZU_OK, "grant a Space a handle to itself");
         KittenStart(&s, g.r1, 0);
         TaskWaitResult sw_self = FormatToTaskWait(WaitOn(s.task, 2000));
@@ -1588,7 +1591,7 @@ static void TestSpaces(void)
     Kitten a, b;
     KittenCreate(&a, kCodeLoop, sizeof(kCodeLoop));
     KittenCreate(&b, kCodeCloseHandle, sizeof(kCodeCloseHandle));
-    SvcResult sib = HandleGrant(a.space, b.space, PERM_ALL);
+    SvcResult sib = SysGrantHandle(a.space, b.space, PERM_ALL);
     CheckEq((Err)sib.r0, ZUZU_OK, "grant a Space a handle to its sibling");
     KittenStart(&b, sib.r1, 0);
     TaskWaitResult sib_tw = FormatToTaskWait(WaitOn(b.task, 2000));
@@ -1600,19 +1603,19 @@ static void TestSpaces(void)
     CheckEq(KittenCreate(&k, kCodeLoop, sizeof(kCodeLoop)), ZUZU_OK, "build a spinning kitten");
     CheckEq(KittenStart(&k, 0x1234, 0x5678), ZUZU_OK, "start it with r0/r1 arguments");
     TaskRegs regs;
-    CheckEq(TaskGetRegs(k.task, &regs), ERR_BUSY, "GetRegs on a running task -> BUSY");
-    CheckEq(TaskSuspend(k.task), ZUZU_OK, "suspend it to inspect it");
-    CheckEq(TaskGetRegs(k.task, &regs), ZUZU_OK, "GetRegs OK");
+    CheckEq(GetTaskRegs(k.task, &regs), ERR_BUSY, "GetRegs on a running task -> BUSY");
+    CheckEq(SuspendTask(k.task), ZUZU_OK, "suspend it to inspect it");
+    CheckEq(GetTaskRegs(k.task, &regs), ZUZU_OK, "GetRegs OK");
     CheckEq(regs.gp[0], 0x1234, "r0 holds the first start argument");
     CheckEq(regs.gp[1], 0x5678, "r1 holds the second start argument");
     regs.gp[0] = 0xCAFE;
-    CheckEq(TaskSetRegs(k.task, &regs), ZUZU_OK, "SetRegs OK");
+    CheckEq(SetTaskRegs(k.task, &regs), ZUZU_OK, "SetRegs OK");
     TaskRegs back;
-    TaskGetRegs(k.task, &back);
+    GetTaskRegs(k.task, &back);
     CheckEq(back.gp[0], 0xCAFE, "SetRegs is visible to GetRegs");
-    CheckEq(TaskResume(k.task), ZUZU_OK, "resume it");
+    CheckEq(ResumeTask(k.task), ZUZU_OK, "resume it");
     CheckEq(WaitOn(k.space, 40).r0, ERR_TIMEOUT, "a running kitten is not hollow");
-    CheckEq(TaskKill(k.task), ZUZU_OK, "TaskKill on a running task in another Space");
+    CheckEq(KillTask(k.task), ZUZU_OK, "KillTask on a running task in another Space");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.status, ZUZU_OK, "the killed kitten's Space becomes hollow");
     CheckEq(sw.exit_status, ERR_DEAD, "its exit status is DEAD");
@@ -1632,7 +1635,7 @@ static void TestSpaces(void)
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
         CheckEq(KittenCreate(&k, faults[i].code, faults[i].bytes), ZUZU_OK,
                 "build a faulting kitten");
-        Handle fev = CreateEvent();
+        Handle fev = SysCreateEvent();
         Bind(EVENT_TASK, fev, k.task, 3);
         KittenStart(&k, 0, 0);
         TaskWaitResult tw = FormatToTaskWait(WaitOn(k.task, 2000));
@@ -1645,10 +1648,10 @@ static void TestSpaces(void)
                 "a faulted task keeps its Space alive (frozen)");
         tw = FormatToTaskWait(WaitOn(k.task, TIMEOUT_POLL));
         CheckEq(tw.outcome, TASK_FAULTED, "waiting after the fault still reports FAULTED");
-        CheckEq(TaskKill(k.task), ZUZU_OK, "TaskKill on a faulted task");
+        CheckEq(KillTask(k.task), ZUZU_OK, "KillTask on a faulted task");
         sw = FormatToSpaceWait(WaitOn(k.space, 2000));
         CheckEq(sw.exit_status, ERR_DEAD, "killing a faulted task empties its Space");
-        HandleClose(fev);
+        SysCloseHandle(fev);
         KittenFree(&k);
     }
 
@@ -1658,32 +1661,32 @@ static void TestSpaces(void)
     KittenStart(&k, 0, 0);
     TaskWaitResult tw = FormatToTaskWait(WaitOn(k.task, 2000));
     CheckEq(tw.outcome, TASK_FAULTED, "it faults loading from address 0");
-    CheckEq(TaskGetRegs(k.task, &regs), ZUZU_OK, "GetRegs on a faulted task OK");
+    CheckEq(GetTaskRegs(k.task, &regs), ZUZU_OK, "GetRegs on a faulted task OK");
     CheckEq(regs.gp[0], 0, "r0 holds the bad address");
     regs.gp[0] = USER_SYSPAGE_VA;
-    CheckEq(TaskSetRegs(k.task, &regs), ZUZU_OK, "patch r0 to a readable address");
-    CheckEq(TaskResume(k.task), ZUZU_OK, "TaskResume OK");
+    CheckEq(SetTaskRegs(k.task, &regs), ZUZU_OK, "patch r0 to a readable address");
+    CheckEq(ResumeTask(k.task), ZUZU_OK, "ResumeTask OK");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.status, ZUZU_OK, "the resumed kitten runs on");
     CheckEq(sw.exit_status, 7, "and exits through the instructions after the fault");
-    CheckEq(TaskResume(k.task), ERR_BADARG, "Resume on a task that is no longer faulted -> BADARG");
+    CheckEq(ResumeTask(k.task), ERR_BADARG, "Resume on a task that is no longer faulted -> BADARG");
     KittenFree(&k);
 
     Handle sp = CreateSpace("zz-inject");
-    SvcResult weak = HandleDuplicate(sp, PERM_WAIT, MARKER_NONE);
+    SvcResult weak = SysDuplicateHandle(sp, PERM_WAIT, MARKER_NONE);
     CheckEq(CreateTask((Handle)weak.r1), ERR_NOPERM,
             "CreateTask without PERM_CNTL on the Space -> NOPERM");
-    HandleClose((Handle)weak.r1);
+    SysCloseHandle((Handle)weak.r1);
     Handle task = CreateTask(sp);
     Check(task >= 0, "CreateTask in a kitten Space OK");
-    HandleClose(task);
-    CheckEq(HandleDestroy(sp), ZUZU_OK, "Destroy(space) OK");
-    CheckEq(HandleQuery(sp, QUERY_TYPE).r0, ERR_BADHANDLE, "the Space handle is gone");
+    SysCloseHandle(task);
+    CheckEq(DestroyHandle(sp), ZUZU_OK, "Destroy(space) OK");
+    CheckEq(QueryHandle(sp, QUERY_TYPE).r0, ERR_BADHANDLE, "the Space handle is gone");
 
     CheckEq(CreateTask(-2), ERR_BADHANDLE, "CreateTask(invalid space) -> BADHANDLE");
-    Handle pt = CreatePort();
+    Handle pt = SysCreatePort();
     CheckEq(CreateTask(pt), ERR_BADTYPE, "CreateTask(port) -> BADTYPE");
-    HandleClose(pt);
+    SysCloseHandle(pt);
     CheckEq(ArchInvokeSvc(SVC_CREATE, OBJECT_CODE_COUNT, 0, 0, 0), ERR_BADARG,
             "Create(unknown object type) -> BADARG");
     CheckEq(ArchInvokeSvc(SVC_CREATE, OBJECT_SPACE, (Register)0xC0000000u, 4, 0), ERR_BADPTR,
@@ -1691,10 +1694,10 @@ static void TestSpaces(void)
     Handle longname =
         CreateSpace("a-very-long-space-name-that-is-well-past-the-32-byte-name-field");
     Check(longname >= 0, "an over-long Space name is truncated, not rejected");
-    HandleDestroy(longname);
+    DestroyHandle(longname);
 }
 
-/* ---------------- 7b. MemInjectObj ---------------- */
+/* ---------------- 7b. InjectMemObj ---------------- */
 
 static void TestInjectObj(void)
 {
@@ -1702,74 +1705,74 @@ static void TestInjectObj(void)
 
     Handle obj = CreateMem(1, 0);
     Check(obj >= 0, "CreateMem(1)");
-    uint8_t *w = MemMap(obj, 0, PROT_RW);
-    Check(!PtrIsErr(w), "map the object to fill it");
+    uint8_t *w = MapMem(obj, 0, PROT_RW);
+    Check(!IsErrPtr(w), "map the object to fill it");
     memset(w, 0, 4096);
     memcpy(w, kCodeQuit42, sizeof(kCodeQuit42));
 
     Handle sp = CreateSpace("zz-injectobj");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE + 1, 0, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE + 1, 0, 4096, PROT_READ), ERR_BADARG,
             "unaligned destination -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 1, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 1, 4096, PROT_READ), ERR_BADARG,
             "unaligned offset -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 0, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 0, PROT_READ), ERR_BADARG,
             "zero length -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 100, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 100, PROT_READ), ERR_BADARG,
             "length not page-aligned -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_WRITE | PROT_EXEC), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_WRITE | PROT_EXEC), ERR_BADARG,
             "W+X -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 4096, (MemProt)8), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 4096, (MemProt)8), ERR_BADARG,
             "unknown prot bits -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, 0x80000000u, 0, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, 0x80000000u, 0, 4096, PROT_READ), ERR_BADARG,
             "destination in kernel space -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 4096, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 4096, 4096, PROT_READ), ERR_BADARG,
             "offset past the end of the object -> BADARG");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 8192, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 8192, PROT_READ), ERR_BADARG,
             "length past the end of the object -> BADARG");
-    CheckEq(MemInjectObj(-2, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADHANDLE,
+    CheckEq(InjectMemObj(-2, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADHANDLE,
             "invalid space -> BADHANDLE");
-    CheckEq(MemInjectObj(sp, -2, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADHANDLE,
+    CheckEq(InjectMemObj(sp, -2, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADHANDLE,
             "invalid object -> BADHANDLE");
-    Handle evt = CreateEvent();
-    CheckEq(MemInjectObj(sp, evt, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADTYPE,
+    Handle evt = SysCreateEvent();
+    CheckEq(InjectMemObj(sp, evt, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_BADTYPE,
             "event as the object -> BADTYPE");
-    HandleClose(evt);
-    SvcResult weak_obj = HandleDuplicate(obj, PERM_WAIT, MARKER_NONE);
-    CheckEq(MemInjectObj(sp, (Handle)weak_obj.r1, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOPERM,
+    SysCloseHandle(evt);
+    SvcResult weak_obj = SysDuplicateHandle(obj, PERM_WAIT, MARKER_NONE);
+    CheckEq(InjectMemObj(sp, (Handle)weak_obj.r1, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOPERM,
             "object without PERM_MAP -> NOPERM");
-    HandleClose((Handle)weak_obj.r1);
-    SvcResult weak_sp = HandleDuplicate(sp, PERM_WAIT, MARKER_NONE);
-    CheckEq(MemInjectObj((Handle)weak_sp.r1, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOPERM,
+    SysCloseHandle((Handle)weak_obj.r1);
+    SvcResult weak_sp = SysDuplicateHandle(sp, PERM_WAIT, MARKER_NONE);
+    CheckEq(InjectMemObj((Handle)weak_sp.r1, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOPERM,
             "space without PERM_CNTL -> NOPERM");
-    HandleClose((Handle)weak_sp.r1);
+    SysCloseHandle((Handle)weak_sp.r1);
     Handle uncached = CreateMem(1, MEM_CONTIG | MEM_UNCACHED);
-    CheckEq(MemInjectObj(sp, uncached, 0x60000000u, 0, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(InjectMemObj(sp, uncached, 0x60000000u, 0, 4096, PROT_READ), ERR_BADARG,
             "injecting uncached memory -> BADARG");
-    HandleClose(uncached);
+    SysCloseHandle(uncached);
 
-    CheckEq(MemInjectObj(sp, HANDLE_ANON, 0x40000000u, 0, 8192, PROT_RW), ZUZU_OK,
+    CheckEq(InjectMemObj(sp, HANDLE_ANON, 0x40000000u, 0, 8192, PROT_RW), ZUZU_OK,
             "HANDLE_ANON reserves a demand-zero region");
-    CheckEq(MemInjectObj(sp, HANDLE_ANON, 0x40000000u, 0, 4096, PROT_RW), ERR_NOMEM,
+    CheckEq(InjectMemObj(sp, HANDLE_ANON, 0x40000000u, 0, 4096, PROT_RW), ERR_NOMEM,
             "overlapping an existing region -> NOMEM");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
             "map the object as code");
-    CheckEq(MemInjectObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOMEM,
+    CheckEq(InjectMemObj(sp, obj, USER_ELF_BASE, 0, 4096, PROT_READ), ERR_NOMEM,
             "mapping it again over itself -> NOMEM");
 
     Handle task = CreateTask(sp);
     Check(task >= 0, "CreateTask in the space");
-    CheckEq(MemInjectObj(sp, HANDLE_ANON, 0x50000000u, 0, 4096, PROT_RW), ERR_BUSY,
+    CheckEq(InjectMemObj(sp, HANDLE_ANON, 0x50000000u, 0, 4096, PROT_RW), ERR_BUSY,
             "mapping once a task exists -> BUSY");
 
-    CheckEq(HandleClose(obj), ZUZU_OK, "close the parent's handle while the child maps it");
-    CheckEq(TaskStart(task, (void *)USER_ELF_BASE, (void *)USR_SP, 0, 0), ZUZU_OK,
+    CheckEq(SysCloseHandle(obj), ZUZU_OK, "close the parent's handle while the child maps it");
+    CheckEq(StartTask(task, (void *)USER_ELF_BASE, (void *)USR_SP, 0, 0), ZUZU_OK,
             "start the task");
     SpaceWaitResult sw = FormatToSpaceWait(WaitOn(sp, 2000));
     CheckEq(sw.status, ZUZU_OK, "the space finishes");
     CheckEq(sw.exit_status, 42, "the code mapped from the object ran");
 
-    HandleClose(task);
-    CheckEq(HandleDestroy(sp), ZUZU_OK, "destroy the space");
+    SysCloseHandle(task);
+    CheckEq(DestroyHandle(sp), ZUZU_OK, "destroy the space");
 }
 
 /* ---------------- 7b. DMA mappings ---------------- */
@@ -1778,12 +1781,12 @@ static Handle RequestAnyDevice(void)
 {
     static const char *const kCompats[] = {"arm,pl111", "arm,pl011", "arm,pl181",
                                            "brcm,bcm2711-emmc2"};
-    Handle devsvc = LookupService("/svc/devsvc");
-    if (devsvc < 0)
-        return devsvc;
-    Handle dev = RequestDevice(devsvc, kCompats, sizeof(kCompats) / sizeof(kCompats[0]), NULL);
-    HandleClose(devsvc);
-    return dev;
+    Device dev;
+    Err rc = OpenDevice(&dev, kCompats, sizeof(kCompats) / sizeof(kCompats[0]));
+    if (rc != ZUZU_OK)
+        return rc;
+    UnmapMem((void *)(uintptr_t)dev.regs);
+    return dev.handle;
 }
 
 static void TestDma(void)
@@ -1792,7 +1795,7 @@ static void TestDma(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma", (int)dev);
         return;
     }
 
@@ -1800,194 +1803,194 @@ static void TestDma(void)
     Check(buf >= 0, "CreateMem(4, MEM_CONTIG) for DMA");
     Handle plain = CreateMem(4, 0);
 
-    DmaMapResult r = DmaMap(dev, buf, 0, 16384, DMA_TO_DEVICE);
-    CheckEq(r.status, ZUZU_OK, "DmaMap(contig buffer) OK");
-    Check(r.bus_addr != 0 && (r.bus_addr % 4096) == 0, "DmaMap returns a page-aligned bus address");
-    Check(r.id != 0, "DmaMap returns a nonzero mapping id");
-    CheckEq(DmaUnmap(dev, r.id + 1000), ERR_NOENT, "DmaUnmap(unknown id) -> NOENT");
-    CheckEq(DmaUnmap(dev, r.id), ZUZU_OK, "DmaUnmap OK");
-    CheckEq(DmaUnmap(dev, r.id), ERR_NOENT, "DmaUnmap twice -> NOENT");
+    DmaMapResult r = MapDma(dev, buf, 0, 16384, DMA_TO_DEVICE);
+    CheckEq(r.status, ZUZU_OK, "MapDma(contig buffer) OK");
+    Check(r.bus_addr != 0 && (r.bus_addr % 4096) == 0, "MapDma returns a page-aligned bus address");
+    Check(r.id != 0, "MapDma returns a nonzero mapping id");
+    CheckEq(UnmapDma(dev, r.id + 1000), ERR_NOENT, "UnmapDma(unknown id) -> NOENT");
+    CheckEq(UnmapDma(dev, r.id), ZUZU_OK, "UnmapDma OK");
+    CheckEq(UnmapDma(dev, r.id), ERR_NOENT, "UnmapDma twice -> NOENT");
 
-    DmaMapResult s = DmaMap(dev, buf, 0, 16384, DMA_BIDIRECTIONAL);
-    CheckEq(s.status, ZUZU_OK, "DmaMap for sync checks");
-    CheckEq(DmaSync(dev, s.bus_addr, 16384, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
-            "DmaSync(whole range, for device) OK");
-    CheckEq(DmaSync(dev, s.bus_addr, 16384, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(whole range, for cpu) OK");
-    CheckEq(DmaSync(dev, s.bus_addr + 4096 + DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
-            "DmaSync(one cache line, for device) OK");
-    CheckEq(DmaSync(dev, s.bus_addr + 4096 + DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(one cache line, for cpu) OK");
-    CheckEq(DmaSync(dev, s.bus_addr + 16384 - DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(last cache line) OK");
-    CheckEq(DmaSync(dev, s.bus_addr + 32, DMA_ALIGN, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
-            "DmaSync(unaligned start) -> BADARG");
-    CheckEq(DmaSync(dev, s.bus_addr, 100, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
-            "DmaSync(unaligned length) -> BADARG");
-    CheckEq(DmaSync(dev, s.bus_addr, 0, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
-            "DmaSync(len 0) -> BADARG");
-    CheckEq(DmaSync(dev, s.bus_addr + 16384 - DMA_ALIGN, 2 * DMA_ALIGN, DMA_SYNC_FOR_CPU),
-            ERR_NOENT, "DmaSync(range past the mapping) -> NOENT");
-    CheckEq(DmaSync(dev, s.bus_addr, 16384 + DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
-            "DmaSync(longer than the mapping) -> NOENT");
-    CheckEq(DmaSync(dev, s.bus_addr + 16384, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
-            "DmaSync(just past the mapping) -> NOENT");
-    CheckEq(DmaSync(buf, s.bus_addr, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_BADTYPE,
-            "DmaSync(shm object as the device) -> BADTYPE");
-    CheckEq(DmaUnmap(dev, s.id), ZUZU_OK, "DmaUnmap after sync checks");
-    CheckEq(DmaSync(dev, s.bus_addr, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
-            "DmaSync after DmaUnmap -> NOENT");
+    DmaMapResult s = MapDma(dev, buf, 0, 16384, DMA_BIDIRECTIONAL);
+    CheckEq(s.status, ZUZU_OK, "MapDma for sync checks");
+    CheckEq(SyncDma(dev, s.bus_addr, 16384, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
+            "SyncDma(whole range, for device) OK");
+    CheckEq(SyncDma(dev, s.bus_addr, 16384, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(whole range, for cpu) OK");
+    CheckEq(SyncDma(dev, s.bus_addr + 4096 + DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
+            "SyncDma(one cache line, for device) OK");
+    CheckEq(SyncDma(dev, s.bus_addr + 4096 + DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(one cache line, for cpu) OK");
+    CheckEq(SyncDma(dev, s.bus_addr + 16384 - DMA_ALIGN, DMA_ALIGN, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(last cache line) OK");
+    CheckEq(SyncDma(dev, s.bus_addr + 32, DMA_ALIGN, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
+            "SyncDma(unaligned start) -> BADARG");
+    CheckEq(SyncDma(dev, s.bus_addr, 100, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
+            "SyncDma(unaligned length) -> BADARG");
+    CheckEq(SyncDma(dev, s.bus_addr, 0, DMA_SYNC_FOR_DEVICE), ERR_BADARG,
+            "SyncDma(len 0) -> BADARG");
+    CheckEq(SyncDma(dev, s.bus_addr + 16384 - DMA_ALIGN, 2 * DMA_ALIGN, DMA_SYNC_FOR_CPU),
+            ERR_NOENT, "SyncDma(range past the mapping) -> NOENT");
+    CheckEq(SyncDma(dev, s.bus_addr, 16384 + DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
+            "SyncDma(longer than the mapping) -> NOENT");
+    CheckEq(SyncDma(dev, s.bus_addr + 16384, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
+            "SyncDma(just past the mapping) -> NOENT");
+    CheckEq(SyncDma(buf, s.bus_addr, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_BADTYPE,
+            "SyncDma(shm object as the device) -> BADTYPE");
+    CheckEq(UnmapDma(dev, s.id), ZUZU_OK, "UnmapDma after sync checks");
+    CheckEq(SyncDma(dev, s.bus_addr, DMA_ALIGN, DMA_SYNC_FOR_CPU), ERR_NOENT,
+            "SyncDma after UnmapDma -> NOENT");
 
     const size_t big_pages = 160;
     const size_t big_len = big_pages * 4096;
     const size_t half = big_len / 2;
     Handle big = CreateMem(big_pages, MEM_CONTIG);
     Check(big >= 0, "CreateMem(160, MEM_CONTIG) for chunked sync");
-    DmaMapResult b = DmaMap(dev, big, 0, big_len, DMA_BIDIRECTIONAL);
-    CheckEq(b.status, ZUZU_OK, "DmaMap(160 pages) OK");
-    CheckEq(DmaSync(dev, b.bus_addr, big_len, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
-            "DmaSync(160 pages, for device) restarts to completion");
-    CheckEq(DmaSync(dev, b.bus_addr, big_len, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(160 pages, for cpu) restarts to completion");
-    CheckEq(DmaSync(dev, b.bus_addr + 4096, big_len - 4096, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(offset multi-chunk range ending at the mapping end) OK");
-    CheckEq(DmaSync(dev, b.bus_addr, big_len + 4096, DMA_SYNC_FOR_DEVICE), ERR_NOENT,
-            "DmaSync(multi-chunk range one page past the mapping) -> NOENT");
-    CheckEq(DmaUnmap(dev, b.id), ZUZU_OK, "DmaUnmap(160 pages)");
+    DmaMapResult b = MapDma(dev, big, 0, big_len, DMA_BIDIRECTIONAL);
+    CheckEq(b.status, ZUZU_OK, "MapDma(160 pages) OK");
+    CheckEq(SyncDma(dev, b.bus_addr, big_len, DMA_SYNC_FOR_DEVICE), ZUZU_OK,
+            "SyncDma(160 pages, for device) restarts to completion");
+    CheckEq(SyncDma(dev, b.bus_addr, big_len, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(160 pages, for cpu) restarts to completion");
+    CheckEq(SyncDma(dev, b.bus_addr + 4096, big_len - 4096, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(offset multi-chunk range ending at the mapping end) OK");
+    CheckEq(SyncDma(dev, b.bus_addr, big_len + 4096, DMA_SYNC_FOR_DEVICE), ERR_NOENT,
+            "SyncDma(multi-chunk range one page past the mapping) -> NOENT");
+    CheckEq(UnmapDma(dev, b.id), ZUZU_OK, "UnmapDma(160 pages)");
 
-    DmaMapResult lo = DmaMap(dev, big, 0, half, DMA_BIDIRECTIONAL);
-    DmaMapResult hi = DmaMap(dev, big, half, half, DMA_BIDIRECTIONAL);
-    CheckEq(lo.status | hi.status, ZUZU_OK, "DmaMap two adjacent halves");
+    DmaMapResult lo = MapDma(dev, big, 0, half, DMA_BIDIRECTIONAL);
+    DmaMapResult hi = MapDma(dev, big, half, half, DMA_BIDIRECTIONAL);
+    CheckEq(lo.status | hi.status, ZUZU_OK, "MapDma two adjacent halves");
     CheckEq((int32_t)hi.bus_addr, (int32_t)(lo.bus_addr + half),
             "the halves are adjacent on the bus");
-    CheckEq(DmaSync(dev, lo.bus_addr, big_len, DMA_SYNC_FOR_DEVICE), ERR_NOENT,
-            "DmaSync spanning two adjacent mappings -> NOENT");
-    CheckEq(DmaSync(dev, hi.bus_addr, half, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(whole upper half) OK");
-    CheckEq(DmaUnmap(dev, lo.id), ZUZU_OK, "DmaUnmap(lower half)");
-    CheckEq(DmaUnmap(dev, hi.id), ZUZU_OK, "DmaUnmap(upper half)");
-    HandleClose(big);
+    CheckEq(SyncDma(dev, lo.bus_addr, big_len, DMA_SYNC_FOR_DEVICE), ERR_NOENT,
+            "SyncDma spanning two adjacent mappings -> NOENT");
+    CheckEq(SyncDma(dev, hi.bus_addr, half, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(whole upper half) OK");
+    CheckEq(UnmapDma(dev, lo.id), ZUZU_OK, "UnmapDma(lower half)");
+    CheckEq(UnmapDma(dev, hi.id), ZUZU_OK, "UnmapDma(upper half)");
+    SysCloseHandle(big);
 
-    int32_t dma_base = HandleQuery(dev, QUERY_DMA_COUNT).r1;
-    DmaMapResult q = DmaMap(dev, buf, 4096, 8192, DMA_FROM_DEVICE);
-    CheckEq(q.status, ZUZU_OK, "DmaMap for query checks");
-    CheckEq(HandleQuery(dev, QUERY_DMA_COUNT).r1, dma_base + 1,
+    int32_t dma_base = QueryHandle(dev, QUERY_DMA_COUNT).r1;
+    DmaMapResult q = MapDma(dev, buf, 4096, 8192, DMA_FROM_DEVICE);
+    CheckEq(q.status, ZUZU_OK, "MapDma for query checks");
+    CheckEq(QueryHandle(dev, QUERY_DMA_COUNT).r1, dma_base + 1,
             "QUERY_DMA_COUNT counts the mapping");
-    CheckEq((int32_t)HandleQueryAt(dev, QUERY_DMA_ID, 0).r1, (int32_t)q.id,
+    CheckEq((int32_t)QueryHandleAt(dev, QUERY_DMA_ID, 0).r1, (int32_t)q.id,
             "QUERY_DMA_ID lists the newest mapping first");
-    CheckEq((int32_t)HandleQueryAt(dev, QUERY_DMA_BUS, q.id).r1, (int32_t)q.bus_addr,
+    CheckEq((int32_t)QueryHandleAt(dev, QUERY_DMA_BUS, q.id).r1, (int32_t)q.bus_addr,
             "QUERY_DMA_BUS returns the bus address");
-    CheckEq(HandleQueryAt(dev, QUERY_DMA_LEN, q.id).r1, 8192, "QUERY_DMA_LEN returns the length");
-    CheckEq(HandleQueryAt(dev, QUERY_DMA_DIR, q.id).r1, DMA_FROM_DEVICE,
+    CheckEq(QueryHandleAt(dev, QUERY_DMA_LEN, q.id).r1, 8192, "QUERY_DMA_LEN returns the length");
+    CheckEq(QueryHandleAt(dev, QUERY_DMA_DIR, q.id).r1, DMA_FROM_DEVICE,
             "QUERY_DMA_DIR returns the direction");
-    CheckEq(HandleQueryAt(dev, QUERY_DMA_ID, (size_t)dma_base + 1).r0, ERR_NOENT,
+    CheckEq(QueryHandleAt(dev, QUERY_DMA_ID, (size_t)dma_base + 1).r0, ERR_NOENT,
             "QUERY_DMA_ID past the last mapping -> NOENT");
-    CheckEq(HandleQueryAt(dev, QUERY_DMA_BUS, q.id + 1000).r0, ERR_NOENT,
+    CheckEq(QueryHandleAt(dev, QUERY_DMA_BUS, q.id + 1000).r0, ERR_NOENT,
             "QUERY_DMA_BUS with an unknown id -> NOENT");
 
-    DmaMapResult q2 = DmaMap(dev, buf, 0, 4096, DMA_TO_DEVICE);
+    DmaMapResult q2 = MapDma(dev, buf, 0, 4096, DMA_TO_DEVICE);
     Check(q2.id != q.id, "mapping ids are unique");
-    CheckEq((int32_t)HandleQueryAt(dev, QUERY_DMA_ID, 0).r1, (int32_t)q2.id,
+    CheckEq((int32_t)QueryHandleAt(dev, QUERY_DMA_ID, 0).r1, (int32_t)q2.id,
             "a newer mapping is listed first");
-    CheckEq(DmaUnmap(dev, q2.id), ZUZU_OK, "DmaUnmap by id leaves the other mapping alone");
-    CheckEq(HandleQueryAt(dev, QUERY_DMA_LEN, q.id).r1, 8192, "the older mapping survives");
+    CheckEq(UnmapDma(dev, q2.id), ZUZU_OK, "UnmapDma by id leaves the other mapping alone");
+    CheckEq(QueryHandleAt(dev, QUERY_DMA_LEN, q.id).r1, 8192, "the older mapping survives");
 
-    Handle adopted = DmaAdopt(dev, q.id);
-    Check(adopted >= 0, "DmaAdopt returns a handle");
-    CheckEq(HandleQuery(adopted, QUERY_TYPE).r1, ZH_MEM, "the adopted handle is a mem handle");
-    CheckEq(HandleQuery(adopted, QUERY_SIZE).r1, 4 * 4096, "it is the whole buffer");
-    uint8_t *orig_map = MemMap(buf, 0, PROT_RW);
-    uint8_t *adopt_map = MemMap(adopted, 0, PROT_RW);
-    Check(!PtrIsErr(orig_map) && !PtrIsErr(adopt_map), "both handles map");
-    if (!PtrIsErr(orig_map) && !PtrIsErr(adopt_map)) {
+    Handle adopted = AdoptDma(dev, q.id);
+    Check(adopted >= 0, "AdoptDma returns a handle");
+    CheckEq(QueryHandle(adopted, QUERY_TYPE).r1, ZH_MEM, "the adopted handle is a mem handle");
+    CheckEq(QueryHandle(adopted, QUERY_SIZE).r1, 4 * 4096, "it is the whole buffer");
+    uint8_t *orig_map = MapMem(buf, 0, PROT_RW);
+    uint8_t *adopt_map = MapMem(adopted, 0, PROT_RW);
+    Check(!IsErrPtr(orig_map) && !IsErrPtr(adopt_map), "both handles map");
+    if (!IsErrPtr(orig_map) && !IsErrPtr(adopt_map)) {
         ((volatile uint8_t *)orig_map)[5000] = 0xA5;
         CheckEq(((volatile uint8_t *)adopt_map)[5000], 0xA5,
                 "the adopted handle sees the same pages");
-        MemUnmap(adopt_map);
-        MemUnmap(orig_map);
+        UnmapMem(adopt_map);
+        UnmapMem(orig_map);
     }
-    HandleClose(adopted);
+    SysCloseHandle(adopted);
 
-    CheckEq(DmaAdopt(dev, q.id + 1000), ERR_NOENT, "DmaAdopt(unknown id) -> NOENT");
-    CheckEq(DmaAdopt(buf, q.id), ERR_BADTYPE, "DmaAdopt(shm object as the device) -> BADTYPE");
-    CheckEq(HandleQuery(buf, QUERY_DMA_COUNT).r0, ERR_BADTYPE,
+    CheckEq(AdoptDma(dev, q.id + 1000), ERR_NOENT, "AdoptDma(unknown id) -> NOENT");
+    CheckEq(AdoptDma(buf, q.id), ERR_BADTYPE, "AdoptDma(shm object as the device) -> BADTYPE");
+    CheckEq(QueryHandle(buf, QUERY_DMA_COUNT).r0, ERR_BADTYPE,
             "QUERY_DMA_COUNT on a shm object -> BADTYPE");
-    SvcResult no_map_dev = HandleDuplicate(dev, PERM_WAIT, MARKER_NONE);
-    CheckEq(DmaAdopt((Handle)no_map_dev.r1, q.id), ERR_NOPERM,
-            "DmaAdopt without PERM_MAP -> NOPERM");
-    CheckEq(HandleQueryAt((Handle)no_map_dev.r1, QUERY_DMA_ID, 0).r0, ERR_NOPERM,
+    SvcResult no_map_dev = SysDuplicateHandle(dev, PERM_WAIT, MARKER_NONE);
+    CheckEq(AdoptDma((Handle)no_map_dev.r1, q.id), ERR_NOPERM,
+            "AdoptDma without PERM_MAP -> NOPERM");
+    CheckEq(QueryHandleAt((Handle)no_map_dev.r1, QUERY_DMA_ID, 0).r0, ERR_NOPERM,
             "QUERY_DMA_ID without PERM_MAP -> NOPERM");
-    HandleClose((Handle)no_map_dev.r1);
-    CheckEq(DmaUnmap(dev, q.id), ZUZU_OK, "DmaUnmap the queried mapping");
-    CheckEq(HandleQuery(dev, QUERY_DMA_COUNT).r1, dma_base, "QUERY_DMA_COUNT drops again");
+    SysCloseHandle((Handle)no_map_dev.r1);
+    CheckEq(UnmapDma(dev, q.id), ZUZU_OK, "UnmapDma the queried mapping");
+    CheckEq(QueryHandle(dev, QUERY_DMA_COUNT).r1, dma_base, "QUERY_DMA_COUNT drops again");
 
     Handle unc = CreateMem(1, MEM_CONTIG | MEM_UNCACHED);
-    DmaMapResult ur = DmaMap(dev, unc, 0, 4096, DMA_FROM_DEVICE);
-    CheckEq(ur.status, ZUZU_OK, "DmaMap(uncached buffer) OK");
-    CheckEq(DmaSync(dev, ur.bus_addr, 4096, DMA_SYNC_FOR_CPU), ZUZU_OK,
-            "DmaSync(uncached) is a no-op OK");
-    CheckEq(DmaUnmap(dev, ur.id), ZUZU_OK, "DmaUnmap(uncached buffer) OK");
-    HandleClose(unc);
+    DmaMapResult ur = MapDma(dev, unc, 0, 4096, DMA_FROM_DEVICE);
+    CheckEq(ur.status, ZUZU_OK, "MapDma(uncached buffer) OK");
+    CheckEq(SyncDma(dev, ur.bus_addr, 4096, DMA_SYNC_FOR_CPU), ZUZU_OK,
+            "SyncDma(uncached) is a no-op OK");
+    CheckEq(UnmapDma(dev, ur.id), ZUZU_OK, "UnmapDma(uncached buffer) OK");
+    SysCloseHandle(unc);
 
-    DmaMapResult part = DmaMap(dev, buf, 4096, 8192, DMA_FROM_DEVICE);
-    CheckEq(part.status, ZUZU_OK, "DmaMap(sub-range) OK");
-    CheckEq(DmaUnmap(dev, part.id), ZUZU_OK, "DmaUnmap(sub-range) OK");
+    DmaMapResult part = MapDma(dev, buf, 4096, 8192, DMA_FROM_DEVICE);
+    CheckEq(part.status, ZUZU_OK, "MapDma(sub-range) OK");
+    CheckEq(UnmapDma(dev, part.id), ZUZU_OK, "UnmapDma(sub-range) OK");
 
-    CheckEq(DmaMap(dev, plain, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
-            "DmaMap(non-contig buffer) -> BADTYPE");
-    CheckEq(DmaMap(buf, buf, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
-            "DmaMap(shm object as the device) -> BADTYPE");
-    CheckEq(DmaMap(dev, dev, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
-            "DmaMap(device object as the buffer) -> BADTYPE");
-    CheckEq(DmaUnmap(buf, 1), ERR_BADTYPE, "DmaUnmap(shm object as the device) -> BADTYPE");
-    Handle ev = CreateEvent();
-    CheckEq(DmaMap(ev, buf, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
-            "DmaMap(event as the device) -> BADTYPE");
-    HandleClose(ev);
-    CheckEq(DmaMap(dev, 5000, 0, 4096, DMA_TO_DEVICE).status, ERR_BADHANDLE,
-            "DmaMap(invalid buffer handle) -> BADHANDLE");
+    CheckEq(MapDma(dev, plain, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
+            "MapDma(non-contig buffer) -> BADTYPE");
+    CheckEq(MapDma(buf, buf, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
+            "MapDma(shm object as the device) -> BADTYPE");
+    CheckEq(MapDma(dev, dev, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
+            "MapDma(device object as the buffer) -> BADTYPE");
+    CheckEq(UnmapDma(buf, 1), ERR_BADTYPE, "UnmapDma(shm object as the device) -> BADTYPE");
+    Handle ev = SysCreateEvent();
+    CheckEq(MapDma(ev, buf, 0, 4096, DMA_TO_DEVICE).status, ERR_BADTYPE,
+            "MapDma(event as the device) -> BADTYPE");
+    SysCloseHandle(ev);
+    CheckEq(MapDma(dev, 5000, 0, 4096, DMA_TO_DEVICE).status, ERR_BADHANDLE,
+            "MapDma(invalid buffer handle) -> BADHANDLE");
 
-    CheckEq(DmaMap(dev, buf, 0, 4096, (DmaDir)0).status, ERR_BADARG, "DmaMap(dir 0) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 0, 4096, (DmaDir)4).status, ERR_BADARG, "DmaMap(dir 4) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 0, 0, DMA_TO_DEVICE).status, ERR_BADARG, "DmaMap(len 0) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 100, 4096, DMA_TO_DEVICE).status, ERR_BADARG,
-            "DmaMap(unaligned offset) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 0, 100, DMA_TO_DEVICE).status, ERR_BADARG,
-            "DmaMap(unaligned length) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 16384, 4096, DMA_TO_DEVICE).status, ERR_BADARG,
-            "DmaMap(offset past the end) -> BADARG");
-    CheckEq(DmaMap(dev, buf, 4096, 16384, DMA_TO_DEVICE).status, ERR_BADARG,
-            "DmaMap(range past the end) -> BADARG");
+    CheckEq(MapDma(dev, buf, 0, 4096, (DmaDir)0).status, ERR_BADARG, "MapDma(dir 0) -> BADARG");
+    CheckEq(MapDma(dev, buf, 0, 4096, (DmaDir)4).status, ERR_BADARG, "MapDma(dir 4) -> BADARG");
+    CheckEq(MapDma(dev, buf, 0, 0, DMA_TO_DEVICE).status, ERR_BADARG, "MapDma(len 0) -> BADARG");
+    CheckEq(MapDma(dev, buf, 100, 4096, DMA_TO_DEVICE).status, ERR_BADARG,
+            "MapDma(unaligned offset) -> BADARG");
+    CheckEq(MapDma(dev, buf, 0, 100, DMA_TO_DEVICE).status, ERR_BADARG,
+            "MapDma(unaligned length) -> BADARG");
+    CheckEq(MapDma(dev, buf, 16384, 4096, DMA_TO_DEVICE).status, ERR_BADARG,
+            "MapDma(offset past the end) -> BADARG");
+    CheckEq(MapDma(dev, buf, 4096, 16384, DMA_TO_DEVICE).status, ERR_BADARG,
+            "MapDma(range past the end) -> BADARG");
 
-    SvcResult weak = HandleDuplicate(buf, PERM_WAIT, MARKER_NONE);
-    CheckEq(DmaMap(dev, (Handle)weak.r1, 0, 4096, DMA_TO_DEVICE).status, ERR_NOPERM,
-            "DmaMap(buffer without PERM_MAP) -> NOPERM");
-    HandleClose((Handle)weak.r1);
+    SvcResult weak = SysDuplicateHandle(buf, PERM_WAIT, MARKER_NONE);
+    CheckEq(MapDma(dev, (Handle)weak.r1, 0, 4096, DMA_TO_DEVICE).status, ERR_NOPERM,
+            "MapDma(buffer without PERM_MAP) -> NOPERM");
+    SysCloseHandle((Handle)weak.r1);
 
-    HandleClose(buf);
-    HandleClose(plain);
+    SysCloseHandle(buf);
+    SysCloseHandle(plain);
 
     /* A mapping keeps the buffer alive after its last handle closes. */
     for (int round = 0; round < 2; round++) {
         Handle warm = CreateMem(4, MEM_CONTIG);
-        DmaMapResult wr = DmaMap(dev, warm, 0, 16384, DMA_BIDIRECTIONAL);
-        HandleClose(warm);
-        DmaUnmap(dev, wr.id);
+        DmaMapResult wr = MapDma(dev, warm, 0, 16384, DMA_BIDIRECTIONAL);
+        SysCloseHandle(warm);
+        UnmapDma(dev, wr.id);
     }
     SleepAndSettle();
     uint32_t before = PagesFree();
     Handle pinned = CreateMem(4, MEM_CONTIG);
-    DmaMapResult pr = DmaMap(dev, pinned, 0, 16384, DMA_BIDIRECTIONAL);
-    CheckEq(pr.status, ZUZU_OK, "DmaMap for the lifetime check");
-    HandleClose(pinned);
+    DmaMapResult pr = MapDma(dev, pinned, 0, 16384, DMA_BIDIRECTIONAL);
+    CheckEq(pr.status, ZUZU_OK, "MapDma for the lifetime check");
+    SysCloseHandle(pinned);
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)before - 4,
             "closing the buffer handle keeps DMA-mapped pages");
-    CheckEq(DmaUnmap(dev, pr.id), ZUZU_OK, "DmaUnmap the orphaned buffer");
+    CheckEq(UnmapDma(dev, pr.id), ZUZU_OK, "UnmapDma the orphaned buffer");
     SleepAndSettle();
-    CheckEq((int32_t)PagesFree(), (int32_t)before, "DmaUnmap frees the orphaned buffer");
+    CheckEq((int32_t)PagesFree(), (int32_t)before, "UnmapDma frees the orphaned buffer");
 
-    HandleClose(dev);
+    SysCloseHandle(dev);
 }
 
 /* ---------------- 7c. priorities ---------------- */
@@ -2144,15 +2147,15 @@ static void TestPriorities(void)
 {
     BeginSection("priorities");
 
-    if (TaskSetPriority(-1, 6) != ZUZU_OK) {
+    if (SetTaskPriority(-1, 6) != ZUZU_OK) {
         UserspaceDebugLog("zztest: cannot raise own priority, skipping priorities");
         return;
     }
-    TaskSetTimeSlice(-1, 10000);
-    TaskSetPriority(-1, 4);
+    SetTaskTimeSlice(-1, 10000);
+    SetTaskPriority(-1, 4);
 
     /* A higher-priority waiter preempts the signaller. */
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     PrioJob wake = {.h = ev, .id = 2};
     LogReset();
     Worker *hw = WorkerStartAt(WaitThenLog, &wake, 5);
@@ -2162,7 +2165,7 @@ static void TestPriorities(void)
     const int preempt[] = {2, 3};
     Check(LogIs(2, preempt), "a higher-priority waiter preempts the signaller at wakeup");
     WorkerJoin(hw);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 
     /* Strict priority: a lower thread starves while a higher one is runnable. */
     atomic_store(&g_stop, 0);
@@ -2207,7 +2210,7 @@ static void TestPriorities(void)
     Check(atomic_load(&g_log_len) == 1, "a peer readied while we run alone gets a slice");
     WorkerJoin(pw);
 
-    TaskSetTimeSlice(-1, 50000);
+    SetTaskTimeSlice(-1, 50000);
     atomic_store(&g_first_ms, 0);
     Worker *sl = WorkerStartAt(SleepOnce, (void *)(uintptr_t)2, 3);
     Sleep(1);
@@ -2222,7 +2225,7 @@ static void TestPriorities(void)
           "a sleeper's wakeup does not rotate equal-priority peers before the slice ends");
     WorkerJoin(peer);
     WorkerJoin(sl);
-    TaskSetTimeSlice(-1, 500000);
+    SetTaskTimeSlice(-1, 500000);
     Sleep(1);
     LogReset();
     Worker *equal_peer = WorkerStartAt(LogOnce, (void *)(uintptr_t)2, 4);
@@ -2241,42 +2244,42 @@ static void TestPriorities(void)
     const int yielded[] = {2, 1};
     Check(LogIs(2, yielded), "Yield still lets an equal-priority peer run first");
     WorkerJoin(yield_peer);
-    TaskSetTimeSlice(-1, 10000);
+    SetTaskTimeSlice(-1, 10000);
 
     /* Raising a READY thread above the caller runs it at once. */
     LogReset();
     Worker *rw = WorkerStartAt(LogOnce, (void *)(uintptr_t)2, 2);
     LogPush(1);
-    CheckEq(TaskSetPriority(rw->task, 5), ZUZU_OK, "raise a ready thread's priority");
+    CheckEq(SetTaskPriority(rw->task, 5), ZUZU_OK, "raise a ready thread's priority");
     LogPush(3);
     const int raised[] = {1, 2, 3};
     Check(LogIs(3, raised), "a ready thread raised above the caller runs immediately");
     WorkerJoin(rw);
 
     /* Changing the priority of a BLOCKED thread takes effect at wakeup. */
-    Handle ev2 = CreateEvent();
+    Handle ev2 = SysCreateEvent();
     PrioJob blocked = {.h = ev2, .id = 2};
     LogReset();
     Worker *bkw = WorkerStartAt(WaitThenLog, &blocked, 1);
     Sleep(20);
-    CheckEq(TaskSetPriority(bkw->task, 6), ZUZU_OK, "raise a blocked thread's priority");
+    CheckEq(SetTaskPriority(bkw->task, 6), ZUZU_OK, "raise a blocked thread's priority");
     LogPush(1);
     Signal(ev2, 1, false);
     LogPush(3);
     const int woken[] = {1, 2, 3};
     Check(LogIs(3, woken), "a blocked thread raised above the caller preempts at wakeup");
     WorkerJoin(bkw);
-    HandleClose(ev2);
+    SysCloseHandle(ev2);
 
     /* Lowering the caller's own priority yields to a ready higher thread. */
     LogReset();
     Worker *dw = WorkerStartAt(LogOnce, (void *)(uintptr_t)2, 3);
     LogPush(1);
-    CheckEq(TaskSetPriority(-1, 2), ZUZU_OK, "lower the caller's own priority");
+    CheckEq(SetTaskPriority(-1, 2), ZUZU_OK, "lower the caller's own priority");
     LogPush(3);
     const int lowered[] = {1, 2, 3};
     Check(LogIs(3, lowered), "lowering own priority below a ready thread yields at once");
-    TaskSetPriority(-1, 4);
+    SetTaskPriority(-1, 4);
     WorkerJoin(dw);
 
     /* Random priority changes across ready threads. */
@@ -2291,7 +2294,7 @@ static void TestPriorities(void)
         int victim = (int)((seed >> 16) % 4U);
         uint32_t prio = 1 + ((seed >> 8) % 3U);
         if (churn[victim])
-            TaskSetPriority(churn[victim]->task, prio);
+            SetTaskPriority(churn[victim]->task, prio);
         if ((i & 7) == 0)
             Sleep(1);
     }
@@ -2303,7 +2306,7 @@ static void TestPriorities(void)
     CheckEq(joined, 4, "300 random priority changes across 4 ready threads");
 
     /* A Call hands off to the server only when nothing higher is ready. */
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     PrioJob serve = {.h = port, .id = 3};
     LogReset();
     Worker *sw = WorkerStartAt(ServeOnceLogged, &serve, 1);
@@ -2320,9 +2323,9 @@ static void TestPriorities(void)
     WorkerJoin(mw);
     const int then_middle[] = {3, 4, 2};
     Check(LogIs(3, then_middle), "the thread in between runs once the call is done");
-    HandleClose(port);
+    SysCloseHandle(port);
 
-    Handle decay_port = CreatePort();
+    Handle decay_port = SysCreatePort();
     PrioJob decay_job = {.h = decay_port, .id = 5};
     LogReset();
     Worker *dsw = WorkerStartAt(ServeThenLog, &decay_job, 1);
@@ -2336,10 +2339,10 @@ static void TestPriorities(void)
     WorkerJoin(dsw);
     const int server_after[] = {4, 5};
     Check(LogIs(2, server_after), "the server finishes after the caller has resumed");
-    HandleClose(decay_port);
+    SysCloseHandle(decay_port);
 
     /* Known gaps, flipped to real checks as C1 and C2 land. */
-    Handle ev3 = CreateEvent();
+    Handle ev3 = SysCreateEvent();
     PrioJob low_wait = {.h = ev3, .id = 10};
     PrioJob high_wait = {.h = ev3, .id = 20};
     LogReset();
@@ -2353,9 +2356,9 @@ static void TestPriorities(void)
     Signal(ev3, 1, false);
     WorkerJoin(lwt);
     WorkerJoin(hwt);
-    HandleClose(ev3);
+    SysCloseHandle(ev3);
 
-    Handle ev4 = CreateEvent();
+    Handle ev4 = SysCreateEvent();
     PrioJob first_wait = {.h = ev4, .id = 10};
     PrioJob second_wait = {.h = ev4, .id = 11};
     LogReset();
@@ -2370,9 +2373,9 @@ static void TestPriorities(void)
     Signal(ev4, 1, false);
     WorkerJoin(fw);
     WorkerJoin(sw2);
-    HandleClose(ev4);
+    SysCloseHandle(ev4);
 
-    Handle port2 = CreatePort();
+    Handle port2 = SysCreatePort();
     PrioJob rx_low = {.h = port2, .id = 10};
     PrioJob rx_high = {.h = port2, .id = 20};
     LogReset();
@@ -2386,9 +2389,9 @@ static void TestPriorities(void)
     Call(port2, sizeof(op), -1);
     WorkerJoin(rl);
     WorkerJoin(rh);
-    HandleClose(port2);
+    SysCloseHandle(port2);
 
-    Handle port3 = CreatePort();
+    Handle port3 = SysCreatePort();
     PrioJob tx_low = {.h = port3, .id = 10};
     PrioJob tx_high = {.h = port3, .id = 20};
     Worker *cl = WorkerStartAt(CallWithId, &tx_low, 1);
@@ -2404,10 +2407,10 @@ static void TestPriorities(void)
     Check(first_id == 20, "the highest-priority queued caller is served first");
     WorkerJoin(cl);
     WorkerJoin(ch);
-    HandleClose(port3);
+    SysCloseHandle(port3);
 
-    TaskSetPriority(-1, 6);
-    Handle port4 = CreatePort();
+    SetTaskPriority(-1, 6);
+    Handle port4 = SysCreatePort();
     PrioJob inv_server = {.h = port4, .id = 3};
     PrioJob inv_caller = {.h = port4, .id = 1};
     atomic_store(&g_stop, 0);
@@ -2424,10 +2427,10 @@ static void TestPriorities(void)
     WorkerJoin(im);
     WorkerJoin(ic);
     WorkerJoin(is);
-    HandleClose(port4);
+    SysCloseHandle(port4);
 
-    Handle chain_p1 = CreatePort();
-    Handle chain_p2 = CreatePort();
+    Handle chain_p1 = SysCreatePort();
+    Handle chain_p2 = SysCreatePort();
     ChainJob chain_c = {.in = chain_p2, .gate = -1, .id = 7};
     ChainJob chain_b = {.in = chain_p1, .out = chain_p2, .gate = -1};
     PrioJob chain_a = {.h = chain_p1, .id = 1};
@@ -2446,12 +2449,12 @@ static void TestPriorities(void)
     WorkerJoin(chain_aw);
     WorkerJoin(chain_bw);
     WorkerJoin(chain_cw);
-    HandleClose(chain_p1);
-    HandleClose(chain_p2);
+    SysCloseHandle(chain_p1);
+    SysCloseHandle(chain_p2);
 
-    Handle prop_p1 = CreatePort();
-    Handle prop_p2 = CreatePort();
-    Handle prop_gate = CreateEvent();
+    Handle prop_p1 = SysCreatePort();
+    Handle prop_p2 = SysCreatePort();
+    Handle prop_gate = SysCreateEvent();
     ChainJob prop_c = {.in = prop_p2, .gate = prop_gate, .id = 8};
     ChainJob prop_b = {.in = prop_p1, .out = prop_p2, .gate = -1};
     PrioJob prop_a = {.h = prop_p1, .id = 1};
@@ -2465,7 +2468,7 @@ static void TestPriorities(void)
     Worker *prop_aw = WorkerStartAt(CallThenDone, &prop_a, 2);
     Sleep(50);
     Worker *prop_mw = WorkerStartAt(SpinCount, &prop_spin, 3);
-    CheckEq(TaskSetPriority(prop_bw->task, 5), ZUZU_OK, "raise the middle task of a call chain");
+    CheckEq(SetTaskPriority(prop_bw->task, 5), ZUZU_OK, "raise the middle task of a call chain");
     Signal(prop_gate, 1, false);
     Sleep(100);
     const int propagated[] = {8};
@@ -2476,12 +2479,12 @@ static void TestPriorities(void)
     WorkerJoin(prop_aw);
     WorkerJoin(prop_bw);
     WorkerJoin(prop_cw);
-    HandleClose(prop_p1);
-    HandleClose(prop_p2);
-    HandleClose(prop_gate);
+    SysCloseHandle(prop_p1);
+    SysCloseHandle(prop_p2);
+    SysCloseHandle(prop_gate);
 
-    Handle kill_port = CreatePort();
-    Handle kill_gate = CreateEvent();
+    Handle kill_port = SysCreatePort();
+    Handle kill_gate = SysCreateEvent();
     ChainJob kill_srv = {.in = kill_port, .gate = kill_gate, .id = 9};
     PrioJob kill_caller = {.h = kill_port, .id = 1};
     atomic_store(&g_stop, 0);
@@ -2492,7 +2495,7 @@ static void TestPriorities(void)
     Worker *kill_cw = WorkerStartAt(CallThenDone, &kill_caller, 5);
     Sleep(50);
     Worker *kill_mw = WorkerStartAt(SpinCount, &kill_spin, 3);
-    TaskKill(kill_cw->task);
+    KillTask(kill_cw->task);
     Signal(kill_gate, 1, false);
     Sleep(100);
     Check(atomic_load(&g_log_len) == 0,
@@ -2501,11 +2504,11 @@ static void TestPriorities(void)
     WorkerJoin(kill_mw);
     WorkerJoin(kill_cw);
     WorkerJoin(kill_sw);
-    HandleClose(kill_port);
-    HandleClose(kill_gate);
+    SysCloseHandle(kill_port);
+    SysCloseHandle(kill_gate);
 
-    Handle queue_port = CreatePort();
-    Handle queue_gate = CreateEvent();
+    Handle queue_port = SysCreatePort();
+    Handle queue_gate = SysCreateEvent();
     ChainJob queue_srv = {.in = queue_port, .gate = queue_gate, .id = 11};
     PrioJob queue_low = {.h = queue_port, .id = 1};
     PrioJob queue_high = {.h = queue_port, .id = 2};
@@ -2525,16 +2528,16 @@ static void TestPriorities(void)
     Check(LogIs(1, boosted_by_queue),
           "a busy server is boosted by a higher-priority caller queued behind it");
     atomic_store(&g_stop, 1);
-    TaskKill(queue_hw->task);
+    KillTask(queue_hw->task);
     WorkerJoin(queue_mw);
     WorkerJoin(queue_lw);
     WorkerJoin(queue_hw);
     WorkerJoin(queue_sw);
-    HandleClose(queue_port);
-    HandleClose(queue_gate);
+    SysCloseHandle(queue_port);
+    SysCloseHandle(queue_gate);
 
-    Handle drop_port = CreatePort();
-    Handle drop_gate = CreateEvent();
+    Handle drop_port = SysCreatePort();
+    Handle drop_gate = SysCreateEvent();
     ChainJob drop_srv = {.in = drop_port, .gate = drop_gate, .id = 12};
     PrioJob drop_low = {.h = drop_port, .id = 1};
     PrioJob drop_high = {.h = drop_port, .id = 2};
@@ -2548,7 +2551,7 @@ static void TestPriorities(void)
     Worker *drop_mw = WorkerStartAt(SpinCount, &drop_spin, 3);
     Worker *drop_hw = WorkerStartAt(CallWithId, &drop_high, 5);
     Sleep(50);
-    TaskKill(drop_hw->task);
+    KillTask(drop_hw->task);
     Signal(drop_gate, 1, false);
     Sleep(100);
     Check(atomic_load(&g_log_len) == 0,
@@ -2558,11 +2561,11 @@ static void TestPriorities(void)
     WorkerJoin(drop_lw);
     WorkerJoin(drop_hw);
     WorkerJoin(drop_sw);
-    HandleClose(drop_port);
-    HandleClose(drop_gate);
+    SysCloseHandle(drop_port);
+    SysCloseHandle(drop_gate);
 
-    Handle mutual_a = CreatePort();
-    Handle mutual_b = CreatePort();
+    Handle mutual_a = SysCreatePort();
+    Handle mutual_b = SysCreatePort();
     ChainJob mutual_p = {.in = mutual_a, .out = mutual_b, .gate = -1};
     ChainJob mutual_q = {.in = mutual_b, .out = mutual_a, .gate = -1};
     PrioJob mutual_x = {.h = mutual_a, .id = 1};
@@ -2573,19 +2576,19 @@ static void TestPriorities(void)
     Worker *mutual_xw = WorkerStartAt(CallWithId, &mutual_x, 4);
     Worker *mutual_yw = WorkerStartAt(CallWithId, &mutual_y, 5);
     CheckEq(Sleep(100), ZUZU_OK, "priority boosting terminates when servers wait on each other");
-    TaskKill(mutual_xw->task);
-    TaskKill(mutual_yw->task);
-    TaskKill(mutual_pw->task);
-    TaskKill(mutual_qw->task);
+    KillTask(mutual_xw->task);
+    KillTask(mutual_yw->task);
+    KillTask(mutual_pw->task);
+    KillTask(mutual_qw->task);
     WorkerJoin(mutual_xw);
     WorkerJoin(mutual_yw);
     WorkerJoin(mutual_pw);
     WorkerJoin(mutual_qw);
-    HandleClose(mutual_a);
-    HandleClose(mutual_b);
+    SysCloseHandle(mutual_a);
+    SysCloseHandle(mutual_b);
 
-    TaskSetPriority(-1, 1);
-    TaskSetTimeSlice(-1, 5000);
+    SetTaskPriority(-1, 1);
+    SetTaskTimeSlice(-1, 5000);
 }
 
 static int32_t TcbPack(void)
@@ -2603,15 +2606,15 @@ static int32_t TcbReadOwn(void *arg)
 static int32_t TcbSetSelf(void *arg)
 {
     (void)arg;
-    TaskSetPriority(-1, 2);
+    SetTaskPriority(-1, 2);
     return TcbPack();
 }
 
 static int32_t TcbClampSelf(void *arg)
 {
     (void)arg;
-    TaskSetPriority(-1, 4);
-    TaskSetMaxPriority(-1, 1);
+    SetTaskPriority(-1, 4);
+    SetTaskMaxPriority(-1, 1);
     return TcbPack();
 }
 
@@ -2649,9 +2652,10 @@ static void TestTcbPriority(void)
     w = WorkerStart(TcbGated, (void *)&go);
     Check(w != NULL, "gated worker starts");
     if (w) {
-        CheckEq(TaskSetPriority(w->task, 4), ZUZU_OK, "SetPriority on a thread handle");
-        CheckEq(TaskSetMaxPriority(w->task, 2), ZUZU_OK, "SetMaxPriority on a thread handle");
-        CheckEq(TaskSetPriority(w->task, 5), ERR_NOPERM, "priority above the target's max is refused");
+        CheckEq(SetTaskPriority(w->task, 4), ZUZU_OK, "SetPriority on a thread handle");
+        CheckEq(SetTaskMaxPriority(w->task, 2), ZUZU_OK, "SetMaxPriority on a thread handle");
+        CheckEq(SetTaskPriority(w->task, 5), ERR_NOPERM,
+                "priority above the target's max is refused");
         go = 1;
         CheckEq(WorkerJoin(w), 2 | (2 << 8), "handle path updates the target's TCB and clamps base");
     }
@@ -2670,66 +2674,66 @@ static void TestSuspend(void)
     KittenCreate(&k, kCodeCount, sizeof(kCodeCount));
     KittenStart(&k, 0, 0);
     Sleep(20);
-    CheckEq(TaskSuspend(k.task), ZUZU_OK, "suspend a spinning kitten");
-    CheckEq(TaskSuspend(k.task), ZUZU_OK, "suspending twice is a no-op");
-    CheckEq(TaskGetRegs(k.task, &a), ZUZU_OK, "GetRegs on a suspended task OK");
+    CheckEq(SuspendTask(k.task), ZUZU_OK, "suspend a spinning kitten");
+    CheckEq(SuspendTask(k.task), ZUZU_OK, "suspending twice is a no-op");
+    CheckEq(GetTaskRegs(k.task, &a), ZUZU_OK, "GetRegs on a suspended task OK");
     Sleep(30);
-    TaskGetRegs(k.task, &b);
+    GetTaskRegs(k.task, &b);
     CheckEq(b.gp[4], a.gp[4], "a suspended task does not run");
     Check((uint32_t)a.pc >= USER_ELF_BASE && (uint32_t)a.pc < USER_ELF_BASE + sizeof(kCodeCount),
           "pc is inside its code");
     CheckEq((uint32_t)a.sp, (uint32_t)USR_SP, "sp is its untouched stack top");
     CheckEq((uint32_t)a.flags & 0x1Fu, USER_MODE, "it is stopped in user mode");
-    CheckEq(TaskResume(k.task), ZUZU_OK, "resume it");
-    CheckEq(TaskResume(k.task), ERR_BADARG, "resume a running task -> BADARG");
+    CheckEq(ResumeTask(k.task), ZUZU_OK, "resume it");
+    CheckEq(ResumeTask(k.task), ERR_BADARG, "resume a running task -> BADARG");
     Sleep(30);
-    TaskSuspend(k.task);
-    TaskGetRegs(k.task, &b);
+    SuspendTask(k.task);
+    GetTaskRegs(k.task, &b);
     Check(b.gp[4] != a.gp[4], "after resume it runs again");
 
     b.flags = (Register)PRIV_FLAGS;
-    CheckEq(TaskSetRegs(k.task, &b), ZUZU_OK, "SetRegs with privileged flags is accepted");
-    TaskGetRegs(k.task, &a);
+    CheckEq(SetTaskRegs(k.task, &b), ZUZU_OK, "SetRegs with privileged flags is accepted");
+    GetTaskRegs(k.task, &a);
     CheckEq((uint32_t)a.flags & 0x1Fu, USER_MODE, "the mode is forced back to user");
     CheckEq((uint32_t)a.flags & 0xC0u, 0u, "IRQ/FIQ masks are never taken from the caller");
     CheckEq((uint32_t)a.flags & 0xF0000000u, 0xF0000000u, "condition flags are kept");
     a.pc += 2;
-    CheckEq(TaskSetRegs(k.task, &a), ERR_BADARG, "misaligned ARM pc -> BADARG");
+    CheckEq(SetTaskRegs(k.task, &a), ERR_BADARG, "misaligned ARM pc -> BADARG");
 
-    CheckEq(TaskKill(k.task), ZUZU_OK, "kill a suspended task");
+    CheckEq(KillTask(k.task), ZUZU_OK, "kill a suspended task");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ERR_DEAD, "a killed suspended task dies");
-    CheckEq(TaskSuspend(k.task), ERR_DEAD, "suspend a dead task -> DEAD");
+    CheckEq(SuspendTask(k.task), ERR_DEAD, "suspend a dead task -> DEAD");
     KittenFree(&k);
 
     KittenCreate(&k, kCodeLoopThenQuit9, sizeof(kCodeLoopThenQuit9));
     KittenStart(&k, 0, 0);
     Sleep(10);
-    TaskSuspend(k.task);
-    TaskGetRegs(k.task, &a);
+    SuspendTask(k.task);
+    GetTaskRegs(k.task, &a);
     CheckEq((uint32_t)a.pc, (uint32_t)USER_ELF_BASE, "it sits on its loop");
     a.pc = (Register)(USER_ELF_BASE + 4u);
-    CheckEq(TaskSetRegs(k.task, &a), ZUZU_OK, "move pc past the loop");
-    TaskResume(k.task);
+    CheckEq(SetTaskRegs(k.task, &a), ZUZU_OK, "move pc past the loop");
+    ResumeTask(k.task);
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, 9, "SetRegs redirected execution");
     KittenFree(&k);
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     KittenCreate(&k, kCodeWaitQuitBits, sizeof(kCodeWaitQuitBits));
-    SvcResult g = HandleGrant(ev, k.space, PERM_WAIT);
+    SvcResult g = SysGrantHandle(ev, k.space, PERM_WAIT);
     KittenStart(&k, (uint32_t)g.r1, 0);
     Sleep(20);
-    CheckEq(TaskSuspend(k.task), ZUZU_OK, "suspend a task blocked in WaitOn");
-    CheckEq(TaskGetRegs(k.task, &a), ZUZU_OK, "GetRegs on a blocked suspended task OK");
-    CheckEq(TaskSetRegs(k.task, &a), ERR_BUSY, "SetRegs while it is mid-syscall -> BUSY");
+    CheckEq(SuspendTask(k.task), ZUZU_OK, "suspend a task blocked in WaitOn");
+    CheckEq(GetTaskRegs(k.task, &a), ZUZU_OK, "GetRegs on a blocked suspended task OK");
+    CheckEq(SetTaskRegs(k.task, &a), ERR_BUSY, "SetRegs while it is mid-syscall -> BUSY");
     Signal(ev, 5, false);
     CheckEq(WaitOn(k.space, 100).r0, ERR_TIMEOUT, "woken while suspended, it stays parked");
-    CheckEq(TaskResume(k.task), ZUZU_OK, "resume it");
+    CheckEq(ResumeTask(k.task), ZUZU_OK, "resume it");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, 5, "it returns the bits signalled while it was suspended");
     KittenFree(&k);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 /* r0 = a port handle; Call(r0, xlen 0, no grant); quit with the reply status */
@@ -2745,18 +2749,18 @@ static const uint32_t kCodeCallQuit[] = {0xE3A01000, 0xE3E02000, 0xE3E03000, SYS
 static void TestWaiterResort(void)
 {
     BeginSection("waiter re-sort");
-    TaskSetPriority(-1, 6);
+    SetTaskPriority(-1, 6);
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     Kitten w[3];
     for (int i = 0; i < 3; i++) {
         KittenCreate(&w[i], kCodeWaitQuitBits, sizeof(kCodeWaitQuitBits));
-        TaskSetPriority(w[i].task, (uint32_t)i + 1);
-        SvcResult g = HandleGrant(ev, w[i].space, PERM_WAIT);
+        SetTaskPriority(w[i].task, (uint32_t)i + 1);
+        SvcResult g = SysGrantHandle(ev, w[i].space, PERM_WAIT);
         KittenStart(&w[i], (uint32_t)g.r1, 0);
     }
     Sleep(30);
-    CheckEq(TaskSetPriority(w[0].task, 5), ZUZU_OK, "raise the lowest event waiter above the rest");
+    CheckEq(SetTaskPriority(w[0].task, 5), ZUZU_OK, "raise the lowest event waiter above the rest");
     Signal(ev, 1, false);
     SpaceWaitResult sw = FormatToSpaceWait(WaitOn(w[0].space, 500));
     CheckEq(sw.status, ZUZU_OK, "the raised waiter is woken first");
@@ -2765,21 +2769,22 @@ static void TestWaiterResort(void)
     CheckEq(WaitOn(w[2].space, 0).r0, ERR_TIMEOUT, "the other waiters keep waiting");
     for (int i = 0; i < 3; i++)
         KittenFree(&w[i]);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     Kitten c[3];
     for (int i = 0; i < 3; i++) {
         KittenCreate(&c[i], kCodeCallQuit, sizeof(kCodeCallQuit));
-        TaskSetPriority(c[i].task, (uint32_t)i + 1);
+        SetTaskPriority(c[i].task, (uint32_t)i + 1);
         Handle dup = -1, in_kitten = -1;
-        HandleDup(port, PERM_SEND | PERM_TXFR, (Marker)(i + 1), &dup);
-        HandleGrantTo(dup, c[i].space, PERM_SEND, &in_kitten);
-        HandleClose(dup);
+        DuplicateHandle(port, PERM_SEND | PERM_TXFR, (Marker)(i + 1), &dup);
+        GrantHandle(dup, c[i].space, PERM_SEND, &in_kitten);
+        SysCloseHandle(dup);
         KittenStart(&c[i], (uint32_t)in_kitten, 0);
     }
     Sleep(30);
-    CheckEq(TaskSetPriority(c[0].task, 5), ZUZU_OK, "raise the lowest queued caller above the rest");
+    CheckEq(SetTaskPriority(c[0].task, 5), ZUZU_OK,
+            "raise the lowest queued caller above the rest");
     PortWaitResult r = WaitOnPort(port, 500);
     CheckEq(r.status, ZUZU_OK, "receive the first queued call");
     CheckEq((int32_t)r.sender, 1, "the raised caller is received first");
@@ -2794,8 +2799,8 @@ static void TestWaiterResort(void)
         CheckEq(sw.exit_status, ZUZU_OK, "every caller gets its reply");
         KittenFree(&c[i]);
     }
-    HandleClose(port);
-    TaskSetPriority(-1, 4);
+    SysCloseHandle(port);
+    SetTaskPriority(-1, 4);
 }
 
 /* r0 = a ticket; ReplyTo(r0, xlen 0, no grant): r2 = RECV_TICKET (-2); quit with the result */
@@ -2867,9 +2872,9 @@ static void HoldSetReply(uint32_t word) { memcpy(GetMessageBox(), &word, sizeof(
 static Handle GrantPortInto(Handle port, Handle space)
 {
     Handle dup = -1, in_space = -1;
-    HandleDup(port, PERM_SEND | PERM_TXFR, MARKER_NONE, &dup);
-    HandleGrantTo(dup, space, PERM_SEND, &in_space);
-    HandleClose(dup);
+    DuplicateHandle(port, PERM_SEND | PERM_TXFR, MARKER_NONE, &dup);
+    GrantHandle(dup, space, PERM_SEND, &in_space);
+    SysCloseHandle(dup);
     return in_space;
 }
 
@@ -2877,7 +2882,7 @@ static void TestHold(void)
 {
     BeginSection("hold");
 
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     Ticket ta = 0, tb = 0, tc = 0;
     PortWaitResult r;
 
@@ -2925,16 +2930,16 @@ static void TestHold(void)
     Worker *wd = WorkerStart(HoldCallerFn, &d);
     WaitOnPort(port, 1000);
     Hold(&tb);
-    Handle gev = CreateEvent();
+    Handle gev = SysCreateEvent();
     Handle gdup = -1;
-    HandleDup(gev, PERM_SEND | PERM_TXFR, MARKER_NONE, &gdup);
+    DuplicateHandle(gev, PERM_SEND | PERM_TXFR, MARKER_NONE, &gdup);
     CheckEq(ReplyTo(tb, 0, gdup), ZUZU_OK, "answer a parked call with a granted handle");
     WorkerJoin(wd);
     Check(d.granted >= 0, "the parked caller receives the grant");
-    CheckEq(HandleQuery(d.granted, QUERY_TYPE).r1, ZH_EVENT, "and it is the granted event");
-    HandleClose(d.granted);
-    HandleClose(gdup);
-    HandleClose(gev);
+    CheckEq(QueryHandle(d.granted, QUERY_TYPE).r1, ZH_EVENT, "and it is the granted event");
+    SysCloseHandle(d.granted);
+    SysCloseHandle(gdup);
+    SysCloseHandle(gev);
 
     HoldHelper park = {.port = port};
     Worker *wp = WorkerStart(HoldParkFn, &park);
@@ -2949,12 +2954,12 @@ static void TestHold(void)
     CheckEq(e.reply_word, 0xE0, "and its caller gets the answer");
 
     Handle alias = -1;
-    HandleDup(port, PERM_WAIT, MARKER_NONE, &alias);
+    DuplicateHandle(port, PERM_WAIT, MARKER_NONE, &alias);
     HoldCaller f = {.port = port, .tag = 0xF};
     Worker *wf = WorkerStart(HoldCallerFn, &f);
     WaitOnPort(alias, 1000);
     CheckEq(Hold(&tb), ZUZU_OK, "park a call received through a second handle");
-    HandleClose(alias);
+    SysCloseHandle(alias);
     CheckEq(ReplyTo(tb, 0, -1), ERR_BADHANDLE, "closing that handle invalidates its tickets");
 
     Kitten k;
@@ -2964,11 +2969,11 @@ static void TestHold(void)
     CheckEq(sw.exit_status, ERR_BADHANDLE, "a ticket means nothing in another Space");
     KittenFree(&k);
 
-    CheckEq(HandleDestroy(port), ZUZU_OK, "destroy the port with a call still parked");
+    CheckEq(DestroyHandle(port), ZUZU_OK, "destroy the port with a call still parked");
     WorkerJoin(wf);
     CheckEq(f.status, ERR_DEAD, "the parked caller fails with DEAD");
 
-    Handle p2 = CreatePort();
+    Handle p2 = SysCreatePort();
     KittenCreate(&k, kCodeCallQuit, sizeof(kCodeCallQuit));
     KittenStart(&k, (uint32_t)GrantPortInto(p2, k.space), 0);
     WaitOnPort(p2, 1000);
@@ -2982,7 +2987,7 @@ static void TestHold(void)
     KittenStart(&k, (Register)in_k, 0);
     for (int i = 0; i < PORT_HELD_SLOTS_TEST; i++) {
         extra[i] = CreateTask(k.space);
-        TaskStart(extra[i], (void *)USER_ELF_BASE, (void *)USR_SP, (Register)in_k, 0);
+        StartTask(extra[i], (void *)USER_ELF_BASE, (void *)USR_SP, (Register)in_k, 0);
     }
     int parked = 0;
     for (int i = 0; i < PORT_HELD_SLOTS_TEST; i++) {
@@ -2995,7 +3000,7 @@ static void TestHold(void)
     CheckEq(Hold(&tb), ERR_NOMEM, "parking it -> NOMEM");
     CheckEq(Reply(0, -1), ZUZU_OK, "it can still be answered directly");
     for (int i = 0; i < PORT_HELD_SLOTS_TEST; i++)
-        HandleClose(extra[i]);
+        SysCloseHandle(extra[i]);
     KittenFree(&k);
 
     KittenCreate(&k, kCodeCallQuit, sizeof(kCodeCallQuit));
@@ -3006,7 +3011,7 @@ static void TestHold(void)
     sw = FormatToSpaceWait(WaitOn(k.space, 1000));
     CheckEq(sw.exit_status, ZUZU_OK, "its caller completes");
     KittenFree(&k);
-    HandleClose(p2);
+    SysCloseHandle(p2);
 }
 
 /* ---------------- owner destroy (#47) ---------------- */
@@ -3025,62 +3030,62 @@ static void TestOwnerDestroy(void)
     SpaceWaitResult sw;
 
     /* The owner destroying an Event wakes a waiter in another Space with DEAD. */
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     KittenCreate(&k, kCodeWaitQuitStatus, sizeof(kCodeWaitQuitStatus));
-    SvcResult g = HandleGrant(ev, k.space, PERM_WAIT);
+    SvcResult g = SysGrantHandle(ev, k.space, PERM_WAIT);
     Check(g.r0 == ZUZU_OK, "grant an event to a kitten");
     KittenStart(&k, (uint32_t)g.r1, 0);
     Sleep(20);
     CheckEq(WaitOn(k.space, TIMEOUT_POLL).r0, ERR_TIMEOUT, "the kitten blocks on the event");
-    CheckEq(HandleDestroy(ev), ZUZU_OK, "the owner destroys the event");
+    CheckEq(DestroyHandle(ev), ZUZU_OK, "the owner destroys the event");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ERR_DEAD, "the kitten's wait ends with DEAD");
     KittenFree(&k);
 
     /* Closing (not destroying) the owner's handle leaves the granted one working. */
-    ev = CreateEvent();
+    ev = SysCreateEvent();
     KittenCreate(&k, kCodeWaitQuitStatus, sizeof(kCodeWaitQuitStatus));
-    g = HandleGrant(ev, k.space, PERM_WAIT);
+    g = SysGrantHandle(ev, k.space, PERM_WAIT);
     KittenStart(&k, (uint32_t)g.r1, 0);
     Sleep(20);
-    CheckEq(HandleClose(ev), ZUZU_OK, "the owner closes its handle");
+    CheckEq(SysCloseHandle(ev), ZUZU_OK, "the owner closes its handle");
     CheckEq(WaitOn(k.space, 100).r0, ERR_TIMEOUT, "a close does not kill the event for others");
     KittenFree(&k);
 
     /* The owner destroying a Port fails a queued caller in another Space with DEAD. */
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     KittenCreate(&k, kCodeCallQuit, sizeof(kCodeCallQuit));
     Handle in_k = GrantPortInto(port, k.space);
     Check(in_k >= 0, "grant a port to a kitten");
     KittenStart(&k, (Register)in_k, 0);
     Sleep(20);
     CheckEq(WaitOn(k.space, TIMEOUT_POLL).r0, ERR_TIMEOUT, "the kitten's call is queued");
-    CheckEq(HandleDestroy(port), ZUZU_OK, "the owner destroys the port");
+    CheckEq(DestroyHandle(port), ZUZU_OK, "the owner destroys the port");
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ERR_DEAD, "the queued call fails with DEAD");
     KittenFree(&k);
 
     /* A Call made after the owner destroyed the Port fails at once. */
-    port = CreatePort();
+    port = SysCreatePort();
     KittenCreate(&k, kCodeCallQuit, sizeof(kCodeCallQuit));
     in_k = GrantPortInto(port, k.space);
-    HandleDestroy(port);
+    DestroyHandle(port);
     KittenStart(&k, (Register)in_k, 0);
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ERR_DEAD, "a call on a destroyed port -> DEAD");
     KittenFree(&k);
 
     /* A holder that is not the owner only drops its own handle. */
-    ev = CreateEvent();
+    ev = SysCreateEvent();
     KittenCreate(&k, kCodeDestroyHandle, sizeof(kCodeDestroyHandle));
-    g = HandleGrant(ev, k.space, PERM_ALL);
+    g = SysGrantHandle(ev, k.space, PERM_ALL);
     KittenStart(&k, (uint32_t)g.r1, 0);
     sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ZUZU_OK, "a non-owner's Destroy succeeds");
     CheckEq(Signal(ev, 1, false), ZUZU_OK, "the event still works for its owner");
     CheckEq(WaitOnEvent(ev, TIMEOUT_POLL, 0, false).status, ZUZU_OK, "and its bit is delivered");
     KittenFree(&k);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 /* ---------------- 8. hostile arguments ---------------- */
@@ -3096,26 +3101,26 @@ static void TestSecurity(void)
     CheckEq(ArchInvokeSvc(SVC_MANAGETASK, k.task, MNGTASK_START, 0, 0), ERR_BADPTR,
             "Start with a NULL args pointer -> BADPTR");
     KittenStart(&k, 0, 0);
-    TaskSuspend(k.task);
-    CheckEq(TaskGetRegs(k.task, (TaskRegs *)0xC0000000u), ERR_BADPTR,
+    SuspendTask(k.task);
+    CheckEq(GetTaskRegs(k.task, (TaskRegs *)0xC0000000u), ERR_BADPTR,
             "GetRegs into kernel memory -> BADPTR");
-    CheckEq(TaskGetRegs(k.task, NULL), ERR_BADPTR, "GetRegs into NULL -> BADPTR");
-    CheckEq(TaskSetRegs(k.task, (const TaskRegs *)0xC0000000u), ERR_BADPTR,
+    CheckEq(GetTaskRegs(k.task, NULL), ERR_BADPTR, "GetRegs into NULL -> BADPTR");
+    CheckEq(SetTaskRegs(k.task, (const TaskRegs *)0xC0000000u), ERR_BADPTR,
             "SetRegs from kernel memory -> BADPTR");
     KittenFree(&k);
 
-    CheckEq(HandleQuery(0x7FFFFFFF, QUERY_TYPE).r0, ERR_BADHANDLE, "Query(INT_MAX) -> BADHANDLE");
-    CheckEq(HandleQuery((Handle)0x80000000u, QUERY_TYPE).r0, ERR_BADHANDLE,
+    CheckEq(QueryHandle(0x7FFFFFFF, QUERY_TYPE).r0, ERR_BADHANDLE, "Query(INT_MAX) -> BADHANDLE");
+    CheckEq(QueryHandle((Handle)0x80000000u, QUERY_TYPE).r0, ERR_BADHANDLE,
             "Query(INT_MIN) -> BADHANDLE");
-    CheckEq(HandleClose((Handle)0xFFFFFC00u), ERR_BADHANDLE,
+    CheckEq(SysCloseHandle((Handle)0xFFFFFC00u), ERR_BADHANDLE,
             "Close(garbage generation) -> BADHANDLE");
 
     Handle mem = CreateMem(1, 0);
-    CheckEq(PtrErr(MemMap(mem, 0xC0000000u, PROT_RW)), ERR_BADARG,
-            "MemMap(mem) with a kernel-space hint -> BADARG");
-    HandleClose(mem);
-    CheckEq(MemUnmap((void *)0xC0000000u), ERR_NOENT, "Unmap(kernel address) -> NOENT");
-    CheckEq(MemUnmap(0), ERR_NOENT, "Unmap(NULL) -> NOENT");
+    CheckEq(PtrErr(MapMem(mem, 0xC0000000u, PROT_RW)), ERR_BADARG,
+            "MapMem(mem) with a kernel-space hint -> BADARG");
+    SysCloseHandle(mem);
+    CheckEq(UnmapMem((void *)0xC0000000u), ERR_NOENT, "Unmap(kernel address) -> NOENT");
+    CheckEq(UnmapMem(0), ERR_NOENT, "Unmap(NULL) -> NOENT");
     CheckEq(Call(-100, 0, -1).r0, ERR_BADHANDLE, "Call(negative handle) -> BADHANDLE");
     CheckEq(Reply(MSG_BUF_SIZE + 1, -1), ERR_OVERFLOW,
             "Reply(oversize) is rejected before anything else");
@@ -3130,12 +3135,12 @@ static int32_t ZoneWorker(void *p)
 {
     (void)p;
     for (int i = 0; i < 150; i++) {
-        ZoneEnter(&g_zone);
+        EnterZone(&g_zone);
         int v = g_counter;
         if (i % 5 == 0)
             Yield(); /* provoke a lost update if exclusion is broken */
         g_counter = v + 1;
-        ZoneExit(&g_zone);
+        ExitZone(&g_zone);
     }
     return 0;
 }
@@ -3147,7 +3152,7 @@ static int32_t SemPoster(void *p)
     (void)p;
     for (int i = 0; i < 5; i++) {
         Sleep(10);
-        SemPost(&g_sem);
+        PostSem(&g_sem);
     }
     return 0;
 }
@@ -3159,10 +3164,10 @@ static int g_cv_ready;
 static int32_t CvWaiter(void *p)
 {
     (void)p;
-    ZoneEnter(&g_cv_zone);
+    EnterZone(&g_cv_zone);
     while (!g_cv_ready)
-        CondVarWait(&g_cv, &g_cv_zone);
-    ZoneExit(&g_cv_zone);
+        WaitCondVar(&g_cv, &g_cv_zone);
+    ExitZone(&g_cv_zone);
     return 1;
 }
 
@@ -3170,12 +3175,12 @@ static void TestSync(void)
 {
     BeginSection("sync library");
 
-    CheckEq(ZoneInit(&g_zone), ZUZU_OK, "ZoneInit");
-    CheckEq(ZoneTryEnter(&g_zone), ZUZU_OK, "ZoneTryEnter on a free zone");
-    CheckEq(ZoneTryEnter(&g_zone), ERR_BUSY, "ZoneTryEnter on a held zone -> BUSY");
-    ZoneExit(&g_zone);
-    CheckEq(ZoneTryEnter(&g_zone), ZUZU_OK, "ZoneExit releases the zone");
-    ZoneExit(&g_zone);
+    CheckEq(InitZone(&g_zone), ZUZU_OK, "InitZone");
+    CheckEq(TryEnterZone(&g_zone), ZUZU_OK, "TryEnterZone on a free zone");
+    CheckEq(TryEnterZone(&g_zone), ERR_BUSY, "TryEnterZone on a held zone -> BUSY");
+    ExitZone(&g_zone);
+    CheckEq(TryEnterZone(&g_zone), ZUZU_OK, "ExitZone releases the zone");
+    ExitZone(&g_zone);
     g_counter = 0;
     Worker *w[3];
     for (int i = 0; i < 3; i++)
@@ -3185,31 +3190,31 @@ static void TestSync(void)
         clean += (w[i] && WorkerJoin(w[i]) == 0);
     CheckEq(clean, 3, "three contending threads finish");
     CheckEq(g_counter, 450, "no lost updates under Zone contention");
-    CheckEq(ZoneDestroy(&g_zone), ZUZU_OK, "ZoneDestroy");
+    CheckEq(DestroyZone(&g_zone), ZUZU_OK, "DestroyZone");
 
-    CheckEq(SemInit(&g_sem, 2), ZUZU_OK, "SemInit(2)");
-    CheckEq(SemWait(&g_sem), ZUZU_OK, "SemWait consumes an initial unit");
-    CheckEq(SemWait(&g_sem), ZUZU_OK, "SemWait consumes the second unit");
+    CheckEq(InitSem(&g_sem, 2), ZUZU_OK, "InitSem(2)");
+    CheckEq(WaitSem(&g_sem), ZUZU_OK, "WaitSem consumes an initial unit");
+    CheckEq(WaitSem(&g_sem), ZUZU_OK, "WaitSem consumes the second unit");
     Worker *p = WorkerStart(SemPoster, NULL);
     int got = 0;
     for (int i = 0; i < 5; i++)
-        got += SemWait(&g_sem) == ZUZU_OK;
-    CheckEq(got, 5, "SemWait blocks until each SemPost");
+        got += WaitSem(&g_sem) == ZUZU_OK;
+    CheckEq(got, 5, "WaitSem blocks until each PostSem");
     CheckEq(WorkerJoin(p), 0, "poster exits");
-    CheckEq(SemDestroy(&g_sem), ZUZU_OK, "SemDestroy");
+    CheckEq(DestroySem(&g_sem), ZUZU_OK, "DestroySem");
 
-    CheckEq(ZoneInit(&g_cv_zone), ZUZU_OK, "ZoneInit (condvar)");
-    CheckEq(CondVarInit(&g_cv), ZUZU_OK, "CondVarInit");
+    CheckEq(InitZone(&g_cv_zone), ZUZU_OK, "InitZone (condvar)");
+    CheckEq(InitCondVar(&g_cv), ZUZU_OK, "InitCondVar");
     g_cv_ready = 0;
     Worker *cw = WorkerStart(CvWaiter, NULL);
     Sleep(40);
-    ZoneEnter(&g_cv_zone);
+    EnterZone(&g_cv_zone);
     g_cv_ready = 1;
-    CondVarSignal(&g_cv);
-    ZoneExit(&g_cv_zone);
-    CheckEq(WorkerJoin(cw), 1, "CondVarWait is woken by CondVarSignal");
-    CondVarDestroy(&g_cv);
-    ZoneDestroy(&g_cv_zone);
+    SignalCondVar(&g_cv);
+    ExitZone(&g_cv_zone);
+    CheckEq(WorkerJoin(cw), 1, "WaitCondVar is woken by SignalCondVar");
+    DestroyCondVar(&g_cv);
+    DestroyZone(&g_cv_zone);
 }
 
 /* ---------------- 10. kitten isolation and protection ---------------- */
@@ -3266,7 +3271,7 @@ static void TestKittens(void)
         if (cases[i].code == kCodeSleepQuit)
             Check(dt + TickMs() >= 20, "kitten's Sleep(20) lasted at least 20ms");
         if (tw.outcome == TASK_FAULTED)
-            TaskKill(k.task);
+            KillTask(k.task);
         KittenFree(&k);
     }
 
@@ -3302,10 +3307,10 @@ static void TestTaskLifetime(void)
             continue;
         TaskWaitResult tw = FormatToTaskWait(WaitOn(w->task, 2000));
         bool ok = tw.status == ZUZU_OK && tw.value == i;
-        ok &= TaskKill(w->task) == ZUZU_OK;
-        ok &= TaskKill(w->task) == ZUZU_OK;
-        HandleClose(w->task);
-        MemUnmap(w->stack);
+        ok &= KillTask(w->task) == ZUZU_OK;
+        ok &= KillTask(w->task) == ZUZU_OK;
+        SysCloseHandle(w->task);
+        UnmapMem(w->stack);
         w->used = false;
         clean += ok;
         if (i % 3 == 2)
@@ -3323,8 +3328,8 @@ static void TestTaskLifetime(void)
         KittenCreate(&k, kCodeQuit42, sizeof(kCodeQuit42));
         KittenStart(&k, 0, 0);
         WaitOn(k.space, 2000);
-        CheckEq(TaskKill(k.task), ZUZU_OK, "kill the exited kitten's task");
-        CheckEq(TaskKill(k.task), ZUZU_OK, "and again");
+        CheckEq(KillTask(k.task), ZUZU_OK, "kill the exited kitten's task");
+        CheckEq(KillTask(k.task), ZUZU_OK, "and again");
         KittenFree(&k);
     }
 
@@ -3333,9 +3338,9 @@ static void TestTaskLifetime(void)
     KittenCreate(&f, kCodeFaultData, sizeof(kCodeFaultData));
     KittenStart(&f, 0, 0);
     WaitOn(f.task, 2000);
-    CheckEq(TaskKill(f.task), ZUZU_OK, "kill a faulted task");
-    CheckEq(TaskKill(f.task), ZUZU_OK, "kill it again");
-    CheckEq(TaskResume(f.task), ERR_BADARG, "a killed task cannot be resumed");
+    CheckEq(KillTask(f.task), ZUZU_OK, "kill a faulted task");
+    CheckEq(KillTask(f.task), ZUZU_OK, "kill it again");
+    CheckEq(ResumeTask(f.task), ERR_BADARG, "a killed task cannot be resumed");
     KittenFree(&f);
     SleepAndSettle();
 
@@ -3351,16 +3356,16 @@ static void TestTaskLifetime(void)
         Worker *w = WorkerStart(ArgToExit, NULL);
         if (w) {
             WaitOn(w->task, 2000);
-            TaskKill(w->task);
-            HandleClose(w->task);
-            MemUnmap(w->stack);
+            KillTask(w->task);
+            SysCloseHandle(w->task);
+            UnmapMem(w->stack);
             w->used = false;
         }
         Kitten k;
         if (KittenCreate(&k, kCodeQuit42, sizeof(kCodeQuit42)) == ZUZU_OK) {
             KittenStart(&k, 0, 0);
             WaitOn(k.space, 2000);
-            TaskKill(k.task);
+            KillTask(k.task);
             KittenFree(&k);
         }
     }
@@ -3492,7 +3497,7 @@ static void TestStress(void)
 {
     BeginSection("ipc stress");
 
-    Server srv = {.port = CreatePort(), .ev = -1};
+    Server srv = {.port = SysCreatePort(), .ev = -1};
     Worker *sw = WorkerStart(RunServer, &srv);
 
     StressJob solo = {.port = srv.port, .seed = 1, .rounds = 300};
@@ -3512,11 +3517,11 @@ static void TestStress(void)
     CheckEq(bad, 0,
             "three concurrent clients never see each other's data (per-thread message buffers)");
 
-    HandleClose(srv.port);
+    SysCloseHandle(srv.port);
     WorkerJoin(sw);
 
     /* Queued callers are served in arrival order. */
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     CallerJob order[4];
     Worker *ow[4];
     for (int i = 0; i < 4; i++) {
@@ -3538,10 +3543,10 @@ static void TestStress(void)
     for (int i = 0; i < 4; i++)
         served += ow[i] && WorkerJoin(ow[i]) == ZUZU_OK;
     CheckEq(served, 4, "and every one of them was replied to");
-    HandleClose(port);
+    SysCloseHandle(port);
 
     /* Event ping-pong: no lost wakeups in either direction. */
-    PingJob ping = {.a = CreateEvent(), .b = CreateEvent(), .rounds = 300};
+    PingJob ping = {.a = SysCreateEvent(), .b = SysCreateEvent(), .rounds = 300};
     Worker *pw = WorkerStart(Ponger, &ping);
     int done = 0;
     for (int i = 0; i < 300; i++) {
@@ -3552,8 +3557,8 @@ static void TestStress(void)
     }
     CheckEq(done, 300, "300 event ping-pong rounds without a lost wakeup");
     CheckEq(WorkerJoin(pw), 300, "the other side saw all 300");
-    HandleClose(ping.a);
-    HandleClose(ping.b);
+    SysCloseHandle(ping.a);
+    SysCloseHandle(ping.b);
 }
 
 /* ---------------- 13. leaks ---------------- */
@@ -3566,14 +3571,14 @@ static void LeakRound(void)
         Yield();
         KittenFree(&k);
     }
-    Handle p = CreatePort();
-    Handle e = CreateEvent();
+    Handle p = SysCreatePort();
+    Handle e = SysCreateEvent();
     Handle m = CreateMem(2, 0);
-    uint8_t *v = MemMap(m, 0, PROT_RW);
+    uint8_t *v = MapMem(m, 0, PROT_RW);
     memset((void *)v, 3, 8192);
-    HandleClose(m);
-    HandleClose(e);
-    HandleClose(p);
+    SysCloseHandle(m);
+    SysCloseHandle(e);
+    SysCloseHandle(p);
     Worker *w = WorkerStart(ArgToExit, NULL);
     if (w)
         WorkerJoin(w);
@@ -3612,76 +3617,77 @@ static void TestMsg(void)
     } Pair;
 
     MsgWriter w;
-    MsgWriterInit(&w);
+    InitMsgWriter(&w);
     Pair pair = {.a = 0xA1A2A3A4u, .b = 0x1234, .c = 0x5678};
-    MsgPutU32(&w, 0xDEADBEEFu);
-    MsgPutByte(&w, 7);
-    MsgAlign(&w, 4);
-    MsgPutU16(&w, 0xBEEF);
-    MsgPutU64(&w, 0x0102030405060708ull);
-    MsgPutStr(&w, "hello");
-    MsgPutObj(&w, pair);
-    Check(MsgWriterOk(&w), "a message that fits leaves the writer ok");
-    CheckEq((int32_t)MsgWriterLen(&w), 4 + 1 + 3 + 2 + 8 + 6 + 8, "the writer reports its length");
+    PutMsgU32(&w, 0xDEADBEEFu);
+    PutMsgByte(&w, 7);
+    AlignMsgWriter(&w, 4);
+    PutMsgU16(&w, 0xBEEF);
+    PutMsgU64(&w, 0x0102030405060708ull);
+    PutMsgStr(&w, "hello");
+    PutMsgObj(&w, pair);
+    Check(IsMsgWriterOk(&w), "a message that fits leaves the writer ok");
+    CheckEq((int32_t)GetMsgWriterLen(&w), 4 + 1 + 3 + 2 + 8 + 6 + 8,
+            "the writer reports its length");
 
     MsgReader r;
-    MsgReaderInit(&r, MsgWriterLen(&w));
-    CheckEq((int32_t)MsgGetU32(&r), (int32_t)0xDEADBEEFu, "U32 round-trips");
-    CheckEq(MsgGetByte(&r), 7, "byte round-trips");
-    MsgReaderAlign(&r, 4);
-    CheckEq(MsgGetU16(&r), 0xBEEF, "U16 round-trips after alignment");
-    uint64_t big = MsgGetU64(&r);
+    InitMsgReader(&r, GetMsgWriterLen(&w));
+    CheckEq((int32_t)GetMsgU32(&r), (int32_t)0xDEADBEEFu, "U32 round-trips");
+    CheckEq(GetMsgByte(&r), 7, "byte round-trips");
+    AlignMsgReader(&r, 4);
+    CheckEq(GetMsgU16(&r), 0xBEEF, "U16 round-trips after alignment");
+    uint64_t big = GetMsgU64(&r);
     Check(big == 0x0102030405060708ull, "U64 round-trips");
-    const char *str = MsgGetStr(&r);
+    const char *str = GetMsgStr(&r);
     Check(str && strcmp(str, "hello") == 0, "a string round-trips");
     Pair back = {0};
-    Check(MsgGetObj(&r, back), "a struct is read back");
+    Check(GetMsgObj(&r, back), "a struct is read back");
     Check(back.a == pair.a && back.b == pair.b && back.c == pair.c, "the struct round-trips");
-    CheckEq((int32_t)MsgReaderLeft(&r), 0, "nothing is left over");
-    Check(MsgReaderOk(&r), "the reader stayed ok");
+    CheckEq((int32_t)GetMsgReaderLeft(&r), 0, "nothing is left over");
+    Check(IsMsgReaderOk(&r), "the reader stayed ok");
 
-    CheckEq((int32_t)MsgGetU32(&r), 0, "reading past the end returns 0");
-    Check(!MsgReaderOk(&r), "reading past the end sets the error flag");
-    Check(MsgGetStr(&r) == NULL, "a failed reader returns no string");
+    CheckEq((int32_t)GetMsgU32(&r), 0, "reading past the end returns 0");
+    Check(!IsMsgReaderOk(&r), "reading past the end sets the error flag");
+    Check(GetMsgStr(&r) == NULL, "a failed reader returns no string");
 
-    MsgWriterInit(&w);
+    InitMsgWriter(&w);
     uint8_t blob[MSG_BUF_SIZE];
     memset(blob, 0x5A, sizeof(blob));
-    MsgPutBytes(&w, blob, MSG_BUF_SIZE);
-    Check(MsgWriterOk(&w), "filling the buffer exactly is fine");
-    MsgPutByte(&w, 1);
-    Check(!MsgWriterOk(&w), "one byte too many overflows");
-    CheckEq((int32_t)MsgWriterLen(&w), MSG_BUF_SIZE, "an overflow does not advance the cursor");
-    MsgPutU32(&w, 1);
-    Check(!MsgWriterOk(&w), "the overflow flag is sticky");
+    PutMsgBytes(&w, blob, MSG_BUF_SIZE);
+    Check(IsMsgWriterOk(&w), "filling the buffer exactly is fine");
+    PutMsgByte(&w, 1);
+    Check(!IsMsgWriterOk(&w), "one byte too many overflows");
+    CheckEq((int32_t)GetMsgWriterLen(&w), MSG_BUF_SIZE, "an overflow does not advance the cursor");
+    PutMsgU32(&w, 1);
+    Check(!IsMsgWriterOk(&w), "the overflow flag is sticky");
 
-    MsgWriterInit(&w);
-    MsgPutBytes(&w, blob, MSG_BUF_SIZE - 3);
-    MsgPutStr(&w, "abc");
-    Check(!MsgWriterOk(&w), "a string whose NUL does not fit overflows");
+    InitMsgWriter(&w);
+    PutMsgBytes(&w, blob, MSG_BUF_SIZE - 3);
+    PutMsgStr(&w, "abc");
+    Check(!IsMsgWriterOk(&w), "a string whose NUL does not fit overflows");
 
     memset(GetMessageBox(), 'x', MSG_BUF_SIZE);
-    MsgReaderInit(&r, 16);
-    Check(MsgGetStr(&r) == NULL, "a string with no NUL inside the message is rejected");
-    Check(!MsgReaderOk(&r), "and sets the error flag");
+    InitMsgReader(&r, 16);
+    Check(GetMsgStr(&r) == NULL, "a string with no NUL inside the message is rejected");
+    Check(!IsMsgReaderOk(&r), "and sets the error flag");
 
-    MsgReaderInit(&r, MSG_BUF_SIZE + 1);
-    Check(!MsgReaderOk(&r), "a length beyond the buffer is an error");
-    MsgReaderInit(&r, MSG_BUF_SIZE);
-    Check(MsgReaderOk(&r), "a full-buffer length is fine");
+    InitMsgReader(&r, MSG_BUF_SIZE + 1);
+    Check(!IsMsgReaderOk(&r), "a length beyond the buffer is an error");
+    InitMsgReader(&r, MSG_BUF_SIZE);
+    Check(IsMsgReaderOk(&r), "a full-buffer length is fine");
 
-    MsgWriterInit(&w);
-    MsgPutByte(&w, 1);
-    MsgAlign(&w, 8);
-    CheckEq((int32_t)MsgWriterLen(&w), 8, "MsgAlign pads to the boundary");
-    MsgAlign(&w, 8);
-    CheckEq((int32_t)MsgWriterLen(&w), 8, "an aligned cursor is left alone");
+    InitMsgWriter(&w);
+    PutMsgByte(&w, 1);
+    AlignMsgWriter(&w, 8);
+    CheckEq((int32_t)GetMsgWriterLen(&w), 8, "AlignMsgWriter pads to the boundary");
+    AlignMsgWriter(&w, 8);
+    CheckEq((int32_t)GetMsgWriterLen(&w), 8, "an aligned cursor is left alone");
 
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     uint32_t zero = 0;
-    CheckEq(MsgCallStatus(port, &zero, MSG_BUF_SIZE + 1, -1, NULL), ERR_OVERFLOW,
-            "MsgCallStatus rejects an oversized request");
-    HandleClose(port);
+    CheckEq(GetMsgCallStatus(port, &zero, MSG_BUF_SIZE + 1, -1, NULL), ERR_OVERFLOW,
+            "GetMsgCallStatus rejects an oversized request");
+    SysCloseHandle(port);
 }
 
 static volatile int g_srv_got;
@@ -3711,7 +3717,7 @@ static void TestHardening(void)
     static Handle fill[1200];
     int held = 0;
     while (held < 1200) {
-        Handle h = CreateEvent();
+        Handle h = SysCreateEvent();
         if (h < 0)
             break;
         fill[held++] = h;
@@ -3720,46 +3726,46 @@ static void TestHardening(void)
     CheckEq(CreateSpace("zz-full"), ERR_NOMEM, "CreateSpace with a full handle table -> NOMEM");
     CheckEq(CreateSpace("zz-full"), ERR_NOMEM, "and again, nothing was left behind");
     for (int i = 0; i < held; i++)
-        HandleClose(fill[i]);
+        SysCloseHandle(fill[i]);
     Handle sp = CreateSpace("zz-roomy");
     Check(sp >= 0, "CreateSpace works once there is room");
-    HandleDestroy(sp);
+    DestroyHandle(sp);
 
-    Handle ev = CreateEvent();
-    SvcResult noxfer = HandleDuplicate(ev, PERM_WAIT | PERM_SEND, MARKER_NONE);
-    SvcResult xfer = HandleDuplicate(ev, PERM_WAIT | PERM_SEND | PERM_TXFR, MARKER_NONE);
+    Handle ev = SysCreateEvent();
+    SvcResult noxfer = SysDuplicateHandle(ev, PERM_WAIT | PERM_SEND, MARKER_NONE);
+    SvcResult xfer = SysDuplicateHandle(ev, PERM_WAIT | PERM_SEND | PERM_TXFR, MARKER_NONE);
     sp = CreateSpace("zz-grant");
-    CheckEq(HandleGrant((Handle)noxfer.r1, sp, PERM_ALL).r0, ERR_NOPERM,
+    CheckEq(SysGrantHandle((Handle)noxfer.r1, sp, PERM_ALL).r0, ERR_NOPERM,
             "Grant without PERM_TXFR -> NOPERM");
-    CheckEq(HandleGrant((Handle)xfer.r1, sp, PERM_ALL).r0, ZUZU_OK, "Grant with PERM_TXFR");
-    HandleDestroy(sp);
-    HandleClose((Handle)noxfer.r1);
-    HandleClose((Handle)xfer.r1);
-    HandleClose(ev);
+    CheckEq(SysGrantHandle((Handle)xfer.r1, sp, PERM_ALL).r0, ZUZU_OK, "Grant with PERM_TXFR");
+    DestroyHandle(sp);
+    SysCloseHandle((Handle)noxfer.r1);
+    SysCloseHandle((Handle)xfer.r1);
+    SysCloseHandle(ev);
 
-    Handle churn = CreateEvent();
+    Handle churn = SysCreateEvent();
     int ok = 1;
     for (int i = 0; i < 3000; i++) {
-        HandleClose(churn);
-        churn = CreateEvent();
+        SysCloseHandle(churn);
+        churn = SysCreateEvent();
         ok &= churn >= 0;
     }
     Check(ok, "handles stay valid across heavy slot reuse");
-    HandleClose(churn);
+    SysCloseHandle(churn);
 
     g_srv_got = 0;
-    g_srv_port = CreatePort();
+    g_srv_port = SysCreatePort();
     Worker *srv = WorkerStart(SrvOnce, NULL);
     Sleep(20);
-    CheckEq(TaskSuspend(srv->task), ZUZU_OK, "suspend a receiver blocked on a port");
+    CheckEq(SuspendTask(srv->task), ZUZU_OK, "suspend a receiver blocked on a port");
     Worker *cl = WorkerStart(HardeningCaller, NULL);
     Sleep(30);
     CheckEq(g_srv_got, 0, "a call does not switch to a suspended receiver");
-    CheckEq(TaskResume(srv->task), ZUZU_OK, "resume the receiver");
+    CheckEq(ResumeTask(srv->task), ZUZU_OK, "resume the receiver");
     CheckEq(WorkerJoin(srv), 0, "the receiver then takes the call");
     CheckEq(WorkerJoin(cl), 0, "and the caller gets its reply");
     CheckEq(g_srv_got, 1, "the receiver ran after the resume");
-    HandleClose(g_srv_port);
+    SysCloseHandle(g_srv_port);
 }
 
 static volatile Err g_late_rc;
@@ -3783,7 +3789,7 @@ static void TestCallTimeout(void)
 {
     BeginSection("call timeout");
 
-    g_srv_port = CreatePort();
+    g_srv_port = SysCreatePort();
     uint64_t t0 = NowMs();
     CheckEq(CallTimeout(g_srv_port, 0, -1, 60).r0, ERR_TIMEOUT, "a call nobody receives times out");
     uint64_t dt = NowMs() - t0;
@@ -3809,13 +3815,13 @@ static void TestCallTimeout(void)
     Sleep(20);
     CheckEq(CallTimeout(g_srv_port, 0, -1, 100).r0, ZUZU_OK, "a reply inside the timeout is OK");
     CheckEq(WorkerJoin(quick), 0, "the server returns");
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     t0 = NowMs();
     CheckEq(WaitOn(ev, 300).r0, ERR_TIMEOUT, "a later wait still times out");
     dt = NowMs() - t0;
     Check(dt + TickMs() >= 300, "and is not cut short by the answered call's timer");
-    HandleClose(ev);
-    HandleClose(g_srv_port);
+    SysCloseHandle(ev);
+    SysCloseHandle(g_srv_port);
 }
 
 static void TestMapPerms(void)
@@ -3823,129 +3829,129 @@ static void TestMapPerms(void)
     BeginSection("map permissions");
 
     Handle mem = CreateMem(2, 0);
-    SvcResult ro = HandleDuplicate(mem, PERM_MAP, MARKER_NONE);
-    SvcResult rw = HandleDuplicate(mem, PERM_MAP | PERM_WRITE, MARKER_NONE);
-    SvcResult rx = HandleDuplicate(mem, PERM_MAP | PERM_EXEC, MARKER_NONE);
+    SvcResult ro = SysDuplicateHandle(mem, PERM_MAP, MARKER_NONE);
+    SvcResult rw = SysDuplicateHandle(mem, PERM_MAP | PERM_WRITE, MARKER_NONE);
+    SvcResult rx = SysDuplicateHandle(mem, PERM_MAP | PERM_EXEC, MARKER_NONE);
 
-    CheckEq(PtrErr(MemMap((Handle)ro.r1, 0, PROT_RW)), ERR_NOPERM, "writable map needs PERM_WRITE");
-    CheckEq(PtrErr(MemMap((Handle)ro.r1, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
+    CheckEq(PtrErr(MapMem((Handle)ro.r1, 0, PROT_RW)), ERR_NOPERM, "writable map needs PERM_WRITE");
+    CheckEq(PtrErr(MapMem((Handle)ro.r1, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
             "executable map needs PERM_EXEC");
-    CheckEq(PtrErr(MemMap((Handle)rw.r1, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
+    CheckEq(PtrErr(MapMem((Handle)rw.r1, 0, PROT_READ | PROT_EXEC)), ERR_NOPERM,
             "PERM_WRITE alone does not allow executable");
-    CheckEq(PtrErr(MemMap((Handle)rx.r1, 0, PROT_RW)), ERR_NOPERM,
+    CheckEq(PtrErr(MapMem((Handle)rx.r1, 0, PROT_RW)), ERR_NOPERM,
             "PERM_EXEC alone does not allow writable");
-    CheckEq(PtrErr(MemMap(mem, 0, PROT_READ | PROT_WRITE | PROT_EXEC)), ERR_BADARG,
+    CheckEq(PtrErr(MapMem(mem, 0, PROT_READ | PROT_WRITE | PROT_EXEC)), ERR_BADARG,
             "a writable and executable map -> BADARG");
-    CheckEq(PtrErr(MemMapAnon(4096, 0, PROT_READ | PROT_WRITE | PROT_EXEC)), ERR_BADARG,
+    CheckEq(PtrErr(MapAnonMem(4096, 0, PROT_READ | PROT_WRITE | PROT_EXEC)), ERR_BADARG,
             "also for anonymous memory");
 
-    uint8_t *p = MemMap((Handle)ro.r1, 0, PROT_READ);
-    Check(!PtrIsErr(p), "a read-only map needs only PERM_MAP");
-    CheckEq(MemProtect((VirtAddr)p, 4096, PROT_READ | PROT_WRITE), ERR_NOPERM,
+    uint8_t *p = MapMem((Handle)ro.r1, 0, PROT_READ);
+    Check(!IsErrPtr(p), "a read-only map needs only PERM_MAP");
+    CheckEq(ProtectMem((VirtAddr)p, 4096, PROT_READ | PROT_WRITE), ERR_NOPERM,
             "Protect cannot raise a read-only object mapping to writable");
-    CheckEq(MemProtect((VirtAddr)p, 4096, PROT_READ | PROT_EXEC), ERR_NOPERM,
-            "or to executable");
-    CheckEq(MemUnmap(p), ZUZU_OK, "unmap it");
+    CheckEq(ProtectMem((VirtAddr)p, 4096, PROT_READ | PROT_EXEC), ERR_NOPERM, "or to executable");
+    CheckEq(UnmapMem(p), ZUZU_OK, "unmap it");
 
-    p = MemMap((Handle)rw.r1, 0, PROT_RW);
-    Check(!PtrIsErr(p), "a writable map with PERM_WRITE");
+    p = MapMem((Handle)rw.r1, 0, PROT_RW);
+    Check(!IsErrPtr(p), "a writable map with PERM_WRITE");
     p[0] = 1;
     p[4096] = 1;
-    CheckEq(MemProtect((VirtAddr)p, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(ProtectMem((VirtAddr)p, 4096, PROT_READ), ERR_BADARG,
             "Protect of part of an object mapping -> BADARG");
-    CheckEq(MemProtect((VirtAddr)p + 4096, 4096, PROT_READ), ERR_BADARG,
+    CheckEq(ProtectMem((VirtAddr)p + 4096, 4096, PROT_READ), ERR_BADARG,
             "also when the part ends where the mapping ends");
-    CheckEq(HandleRestrict((Handle)rw.r1, PERM_MAP), ERR_BUSY,
+    CheckEq(RestrictHandle((Handle)rw.r1, PERM_MAP), ERR_BUSY,
             "Restrict cannot drop PERM_WRITE while the mapping is writable");
-    CheckEq(MemProtect((VirtAddr)p, 8192, PROT_READ), ZUZU_OK, "Protect can lower the whole mapping");
-    CheckEq(MemProtect((VirtAddr)p, 8192, PROT_READ | PROT_EXEC), ERR_NOPERM,
+    CheckEq(ProtectMem((VirtAddr)p, 8192, PROT_READ), ZUZU_OK,
+            "Protect can lower the whole mapping");
+    CheckEq(ProtectMem((VirtAddr)p, 8192, PROT_READ | PROT_EXEC), ERR_NOPERM,
             "but not add execute the handle never had");
-    CheckEq(HandleRestrict((Handle)rw.r1, PERM_MAP), ZUZU_OK,
+    CheckEq(RestrictHandle((Handle)rw.r1, PERM_MAP), ZUZU_OK,
             "once the mapping is read-only, PERM_WRITE can be dropped");
-    CheckEq(MemProtect((VirtAddr)p, 8192, PROT_RW), ERR_NOPERM,
+    CheckEq(ProtectMem((VirtAddr)p, 8192, PROT_RW), ERR_NOPERM,
             "and the mapping can no longer be made writable (sealed)");
-    CheckEq(HandleRestrict((Handle)rw.r1, 0), ERR_BUSY,
+    CheckEq(RestrictHandle((Handle)rw.r1, 0), ERR_BUSY,
             "Restrict cannot drop PERM_MAP while the handle is mapped");
-    CheckEq(MemUnmap(p), ZUZU_OK, "unmap it");
-    CheckEq(HandleRestrict((Handle)rw.r1, 0), ZUZU_OK, "after unmapping, PERM_MAP can be dropped");
+    CheckEq(UnmapMem(p), ZUZU_OK, "unmap it");
+    CheckEq(RestrictHandle((Handle)rw.r1, 0), ZUZU_OK, "after unmapping, PERM_MAP can be dropped");
 
-    p = MemMap((Handle)rx.r1, 0, PROT_READ | PROT_EXEC);
-    Check(!PtrIsErr(p), "an executable map with PERM_EXEC");
-    CheckEq(HandleRestrict((Handle)rx.r1, PERM_MAP), ERR_BUSY,
+    p = MapMem((Handle)rx.r1, 0, PROT_READ | PROT_EXEC);
+    Check(!IsErrPtr(p), "an executable map with PERM_EXEC");
+    CheckEq(RestrictHandle((Handle)rx.r1, PERM_MAP), ERR_BUSY,
             "Restrict cannot drop PERM_EXEC while the mapping is executable");
-    CheckEq(MemUnmap(p), ZUZU_OK, "unmap it");
+    CheckEq(UnmapMem(p), ZUZU_OK, "unmap it");
 
-    SvcResult spare = HandleDuplicate(mem, PERM_MAP | PERM_WRITE, MARKER_NONE);
-    CheckEq(HandleRestrict((Handle)spare.r1, PERM_WAIT), ZUZU_OK,
+    SvcResult spare = SysDuplicateHandle(mem, PERM_MAP | PERM_WRITE, MARKER_NONE);
+    CheckEq(RestrictHandle((Handle)spare.r1, PERM_WAIT), ZUZU_OK,
             "a memory handle that is not mapped can drop PERM_MAP");
-    HandleClose((Handle)spare.r1);
-    Handle rev = CreateEvent();
-    CheckEq(HandleRestrict(rev, PERM_WAIT), ZUZU_OK, "an event can drop PERM_MAP");
-    HandleClose(rev);
+    SysCloseHandle((Handle)spare.r1);
+    Handle rev = SysCreateEvent();
+    CheckEq(RestrictHandle(rev, PERM_WAIT), ZUZU_OK, "an event can drop PERM_MAP");
+    SysCloseHandle(rev);
 
-    uint8_t *a = MemMapAnon(4096, 0, PROT_RW);
+    uint8_t *a = MapAnonMem(4096, 0, PROT_RW);
     a[0] = 1;
-    CheckEq(MemProtect((VirtAddr)a, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
+    CheckEq(ProtectMem((VirtAddr)a, 4096, PROT_READ | PROT_EXEC), ZUZU_OK,
             "anonymous memory can switch from writable to executable");
-    CheckEq(MemProtect((VirtAddr)a, 4096, PROT_RW), ZUZU_OK, "and back");
-    CheckEq(MemProtect((VirtAddr)a, 4096, PROT_READ | PROT_WRITE | PROT_EXEC), ERR_BADARG,
+    CheckEq(ProtectMem((VirtAddr)a, 4096, PROT_RW), ZUZU_OK, "and back");
+    CheckEq(ProtectMem((VirtAddr)a, 4096, PROT_READ | PROT_WRITE | PROT_EXEC), ERR_BADARG,
             "but never both at once");
-    MemUnmap(a);
+    UnmapMem(a);
 
     Handle sp = CreateSpace("zz-perms");
-    CheckEq(MemInjectObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_RW), ERR_NOPERM,
+    CheckEq(InjectMemObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_RW), ERR_NOPERM,
             "injectobj of a writable mapping needs PERM_WRITE");
-    CheckEq(MemInjectObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_READ | PROT_EXEC),
+    CheckEq(InjectMemObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_READ | PROT_EXEC),
             ERR_NOPERM, "injectobj of an executable mapping needs PERM_EXEC");
-    CheckEq(MemInjectObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_READ), ZUZU_OK,
+    CheckEq(InjectMemObj(sp, (Handle)ro.r1, USER_ELF_BASE, 0, 4096, PROT_READ), ZUZU_OK,
             "a read-only injectobj needs only PERM_MAP");
-    CheckEq(MemInjectObj(sp, (Handle)rx.r1, USER_ELF_BASE + 4096, 0, 4096, PROT_READ | PROT_EXEC),
+    CheckEq(InjectMemObj(sp, (Handle)rx.r1, USER_ELF_BASE + 4096, 0, 4096, PROT_READ | PROT_EXEC),
             ZUZU_OK, "an executable injectobj with PERM_EXEC");
-    HandleDestroy(sp);
+    DestroyHandle(sp);
 
-    uint8_t *a2 = MemMapAnon(8192, 0, PROT_RW);
-    CheckEq(MemProtect((VirtAddr)a2, 4096, PROT_READ), ERR_BADARG,
+    uint8_t *a2 = MapAnonMem(8192, 0, PROT_RW);
+    CheckEq(ProtectMem((VirtAddr)a2, 4096, PROT_READ), ERR_BADARG,
             "Protect of part of an anonymous mapping -> BADARG");
-    CheckEq(MemProtect((VirtAddr)a2, 8192, PROT_READ), ZUZU_OK,
+    CheckEq(ProtectMem((VirtAddr)a2, 8192, PROT_READ), ZUZU_OK,
             "an untouched anonymous mapping can be protected");
     Check(a2[4096] == 0, "a page faulted in after Protect is readable");
-    CheckEq(MemProtect((VirtAddr)a2, 8192, PROT_RW), ZUZU_OK, "and can be made writable again");
+    CheckEq(ProtectMem((VirtAddr)a2, 8192, PROT_RW), ZUZU_OK, "and can be made writable again");
     a2[0] = 1; a2[4096] = 1;
     Check(a2[0] == 1 && a2[4096] == 1, "pages faulted in later use the region's current prot");
-    MemUnmap(a2);
+    UnmapMem(a2);
 
-    HandleClose((Handle)ro.r1);
-    HandleClose((Handle)rw.r1);
-    HandleClose((Handle)rx.r1);
-    HandleClose(mem);
+    SysCloseHandle((Handle)ro.r1);
+    SysCloseHandle((Handle)rw.r1);
+    SysCloseHandle((Handle)rx.r1);
+    SysCloseHandle(mem);
 }
 
 static void TestBoundBits(void)
 {
     BeginSection("event bit reuse");
 
-    Handle ev = CreateEvent();
-    Handle p1 = CreatePort();
+    Handle ev = SysCreateEvent();
+    Handle p1 = SysCreatePort();
     CheckEq(Bind(EVENT_PORT, ev, p1, 3), ZUZU_OK, "bind a port to bit 3");
     CheckEq(Signal(ev, 1u << 3, false), ERR_NOPERM, "a bound bit cannot be signalled");
     CheckEq(Bind(EVENT_PORT, ev, p1, 5), ZUZU_OK, "rebind the same port to bit 5");
     CheckEq(Signal(ev, 1u << 3, false), ZUZU_OK, "bit 3 is free again after the rebind");
     CheckEq(Signal(ev, 1u << 5, false), ERR_NOPERM, "bit 5 is bound now");
     WaitOn(ev, TIMEOUT_POLL);
-    HandleClose(p1);
+    SysCloseHandle(p1);
     CheckEq(Signal(ev, 1u << 5, false), ZUZU_OK, "bit 5 is free once the port is gone");
     WaitOn(ev, TIMEOUT_POLL);
 
-    Handle p2 = CreatePort();
-    Handle p3 = CreatePort();
+    Handle p2 = SysCreatePort();
+    Handle p3 = SysCreatePort();
     Bind(EVENT_PORT, ev, p2, 7);
     Bind(EVENT_PORT, ev, p3, 7);
-    HandleClose(p2);
+    SysCloseHandle(p2);
     CheckEq(Signal(ev, 1u << 7, false), ERR_NOPERM, "a bit two objects share stays bound");
-    HandleClose(p3);
+    SysCloseHandle(p3);
     CheckEq(Signal(ev, 1u << 7, false), ZUZU_OK, "and frees when the last one goes");
     WaitOn(ev, TIMEOUT_POLL);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 /* ---------------- recursive events (#50) ---------------- */
@@ -3963,8 +3969,8 @@ static void TestRecursiveEvents(void)
     EventWaitResult r;
 
     /* A child's bits raise the parent's bound bit; the bits stay in the child. */
-    Handle p = CreateEvent();
-    Handle c = CreateEvent();
+    Handle p = SysCreateEvent();
+    Handle c = SysCreateEvent();
     CheckEq(Bind(EVENT_EVENT, p, c, 3), ZUZU_OK, "bind a child event to bit 3 of a parent");
     CheckEq(Signal(c, 0x5, false), ZUZU_OK, "signal the child");
     r = FormatToEventWait(WaitOn(p, TIMEOUT_POLL));
@@ -4000,7 +4006,7 @@ static void TestRecursiveEvents(void)
     CheckEq(WaitOn(p, TIMEOUT_POLL).r0, ERR_TIMEOUT, "and the parent is not raised");
 
     /* A child that already has bits raises the parent at Bind. */
-    Handle p2 = CreateEvent();
+    Handle p2 = SysCreateEvent();
     Signal(c, 0x10, false);
     CheckEq(Bind(EVENT_EVENT, p2, c, 0), ZUZU_OK, "bind a child that already has bits");
     r = FormatToEventWait(WaitOn(p2, TIMEOUT_POLL));
@@ -4010,24 +4016,24 @@ static void TestRecursiveEvents(void)
     WaitOn(c, TIMEOUT_POLL);
 
     /* Two layers only. */
-    Handle q = CreateEvent();
-    Handle x = CreateEvent();
+    Handle q = SysCreateEvent();
+    Handle x = SysCreateEvent();
     CheckEq(Bind(EVENT_EVENT, p, p, 1), ERR_BADARG, "an event cannot be its own child");
     CheckEq(Bind(EVENT_EVENT, q, p, 1), ERR_BADARG, "a parent cannot become a child");
     CheckEq(Bind(EVENT_EVENT, c, x, 1), ERR_BADARG, "a child cannot become a parent");
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     CheckEq(Bind(EVENT_EVENT, p, port, 1), ERR_BADTYPE, "the child must be an event");
-    SvcResult send_only = HandleDuplicate(x, PERM_SEND, MARKER_NONE);
+    SvcResult send_only = SysDuplicateHandle(x, PERM_SEND, MARKER_NONE);
     CheckEq(Bind(EVENT_EVENT, q, (Handle)send_only.r1, 1), ERR_NOPERM,
             "the child handle needs PERM_WAIT");
     CheckEq(Bind(EVENT_EVENT, q, x, 31), ERR_BADARG, "bit 31 -> BADARG");
-    HandleClose((Handle)send_only.r1);
-    HandleClose(port);
+    SysCloseHandle((Handle)send_only.r1);
+    SysCloseHandle(port);
 
     /* One child takes at most OBSERVER_LIMIT parents. */
     Handle f[OBSERVER_LIMIT + 1];
     for (int i = 0; i <= OBSERVER_LIMIT; i++)
-        f[i] = CreateEvent();
+        f[i] = SysCreateEvent();
     for (int i = 0; i < OBSERVER_LIMIT; i++)
         Bind(EVENT_EVENT, f[i], x, 2);
     CheckEq(Bind(EVENT_EVENT, f[OBSERVER_LIMIT], x, 2), ERR_NOMEM, "one parent past the limit -> NOMEM");
@@ -4039,15 +4045,15 @@ static void TestRecursiveEvents(void)
     Check(all_parents, "all the parents are raised");
     WaitOn(x, TIMEOUT_POLL);
     for (int i = 0; i <= OBSERVER_LIMIT; i++)
-        HandleClose(f[i]);
+        SysCloseHandle(f[i]);
 
     /* Destroying the child raises its parents; the child then reports DEAD. */
-    SvcResult keep = HandleDuplicate(c, PERM_WAIT, MARKER_NONE);
-    CheckEq(HandleDestroy(c), ZUZU_OK, "the owner destroys the child");
+    SvcResult keep = SysDuplicateHandle(c, PERM_WAIT, MARKER_NONE);
+    CheckEq(DestroyHandle(c), ZUZU_OK, "the owner destroys the child");
     r = FormatToEventWait(WaitOn(p, TIMEOUT_POLL));
     CheckEq(r.bits, 1u << 3, "its parent is raised");
     CheckEq(WaitOn((Handle)keep.r1, TIMEOUT_POLL).r0, ERR_DEAD, "and the child is DEAD");
-    HandleClose((Handle)keep.r1);
+    SysCloseHandle((Handle)keep.r1);
     WaitOn(p2, TIMEOUT_POLL);
     CheckEq(Signal(p, 1u << 3, false), ZUZU_OK, "the parent bit is free once the child is gone");
     WaitOn(p, TIMEOUT_POLL);
@@ -4055,10 +4061,10 @@ static void TestRecursiveEvents(void)
     /* With its child gone, a former parent may become a child. */
     CheckEq(Bind(EVENT_EVENT, q, p, 4), ZUZU_OK, "a former parent can become a child");
 
-    HandleClose(q);
-    HandleClose(x);
-    HandleClose(p2);
-    HandleClose(p);
+    SysCloseHandle(q);
+    SysCloseHandle(x);
+    SysCloseHandle(p2);
+    SysCloseHandle(p);
 
     /* No leaks across bind/signal/destroy rounds. */
     for (int round = 0; round < 25; round++) {
@@ -4066,13 +4072,13 @@ static void TestRecursiveEvents(void)
             SleepAndSettle();
             g_section_pages = PagesFree();
         }
-        Handle rp = CreateEvent();
-        Handle rc = CreateEvent();
+        Handle rp = SysCreateEvent();
+        Handle rc = SysCreateEvent();
         Bind(EVENT_EVENT, rp, rc, 1);
         Signal(rc, 0x3, false);
         WaitOn(rp, TIMEOUT_POLL);
-        HandleClose(rc);
-        HandleClose(rp);
+        SysCloseHandle(rc);
+        SysCloseHandle(rp);
     }
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)g_section_pages,
@@ -4090,37 +4096,37 @@ static void TestReadOnlyCopyOut(void)
     KittenCreate(&k, kCodeCount, sizeof(kCodeCount));
     KittenStart(&k, 0, 0);
     Sleep(10);
-    TaskSuspend(k.task);
+    SuspendTask(k.task);
 
     static uint8_t before[96];
     memcpy(before, (const void *)SYSPAGE, sizeof(before));
-    CheckEq(TaskGetRegs(k.task, (TaskRegs *)SYSPAGE), ERR_BADPTR,
+    CheckEq(GetTaskRegs(k.task, (TaskRegs *)SYSPAGE), ERR_BADPTR,
             "GetRegs into the syspage -> BADPTR");
     Check(memcmp(before, (const void *)SYSPAGE, sizeof(before)) == 0,
           "the syspage is left unchanged");
 
     Handle mem = CreateMem(1, 0);
-    uint8_t *rw = MemMap(mem, 0, PROT_RW);
-    SvcResult dup = HandleDuplicate(mem, PERM_ALL, MARKER_NONE);
-    const uint8_t *ro = MemMap((Handle)dup.r1, 0, PROT_READ);
-    Check(!PtrIsErr(rw) && !PtrIsErr(ro), "map a shared object read-write and read-only");
-    if (!PtrIsErr(rw) && !PtrIsErr(ro)) {
+    uint8_t *rw = MapMem(mem, 0, PROT_RW);
+    SvcResult dup = SysDuplicateHandle(mem, PERM_ALL, MARKER_NONE);
+    const uint8_t *ro = MapMem((Handle)dup.r1, 0, PROT_READ);
+    Check(!IsErrPtr(rw) && !IsErrPtr(ro), "map a shared object read-write and read-only");
+    if (!IsErrPtr(rw) && !IsErrPtr(ro)) {
         memset(rw, 0x5A, 4096);
         CheckEq(((volatile const uint8_t *)ro)[0], 0x5A, "the read-only view is faulted in");
-        CheckEq(TaskGetRegs(k.task, (TaskRegs *)(VirtAddr)ro), ERR_BADPTR,
+        CheckEq(GetTaskRegs(k.task, (TaskRegs *)(VirtAddr)ro), ERR_BADPTR,
                 "GetRegs into a read-only shared mapping -> BADPTR");
         bool intact = true;
         for (size_t i = 0; i < sizeof(TaskRegs); i++)
             intact = intact && rw[i] == 0x5A;
         Check(intact, "the read-only mapping is left unchanged");
-        CheckEq(TaskGetRegs(k.task, (TaskRegs *)(VirtAddr)rw), ZUZU_OK,
+        CheckEq(GetTaskRegs(k.task, (TaskRegs *)(VirtAddr)rw), ZUZU_OK,
                 "GetRegs into the read-write view still works");
-        MemUnmap((void *)ro);
-        MemUnmap(rw);
+        UnmapMem((void *)ro);
+        UnmapMem(rw);
     }
-    CheckEq(TaskGetRegs(k.task, &regs), ZUZU_OK, "the caller survives and GetRegs still works");
-    HandleClose((Handle)dup.r1);
-    HandleClose(mem);
+    CheckEq(GetTaskRegs(k.task, &regs), ZUZU_OK, "the caller survives and GetRegs still works");
+    SysCloseHandle((Handle)dup.r1);
+    SysCloseHandle(mem);
     KittenFree(&k);
 }
 
@@ -4136,7 +4142,7 @@ static const uint32_t kCodeDmaAdopt[] = {0xE1A02001, 0xE1A01000, 0xE3A00007, SYS
 static void DmaUnmapIfMapped(Handle dev, DmaMapResult r)
 {
     if (r.status == ZUZU_OK)
-        DmaUnmap(dev, r.id);
+        UnmapDma(dev, r.id);
 }
 
 static void TestDmaAdoptRights(void)
@@ -4145,47 +4151,47 @@ static void TestDmaAdoptRights(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma adopt", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma adopt", (int)dev);
         return;
     }
     Handle buf = CreateMem(1, MEM_CONTIG);
-    SvcResult ro = HandleDuplicate(buf, PERM_MAP | PERM_TXFR, MARKER_NONE);
-    SvcResult noctl = HandleDuplicate(dev, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
+    SvcResult ro = SysDuplicateHandle(buf, PERM_MAP | PERM_TXFR, MARKER_NONE);
+    SvcResult noctl = SysDuplicateHandle(dev, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
 
-    DmaMapResult to = DmaMap(dev, (Handle)ro.r1, 0, 4096, DMA_TO_DEVICE);
-    CheckEq(to.status, ZUZU_OK, "DmaMap(TO_DEVICE) through a read-only handle");
+    DmaMapResult to = MapDma(dev, (Handle)ro.r1, 0, 4096, DMA_TO_DEVICE);
+    CheckEq(to.status, ZUZU_OK, "MapDma(TO_DEVICE) through a read-only handle");
 
-    Handle adopted = DmaAdopt((Handle)noctl.r1, to.id);
+    Handle adopted = AdoptDma((Handle)noctl.r1, to.id);
     CheckEq(adopted < 0 ? adopted : ZUZU_OK, ERR_NOPERM,
-            "DmaAdopt without PERM_CNTL on the device -> NOPERM");
+            "AdoptDma without PERM_CNTL on the device -> NOPERM");
     if (adopted >= 0)
-        HandleClose(adopted);
-    adopted = DmaAdopt(dev, to.id);
-    Check(adopted >= 0, "DmaAdopt with PERM_CNTL works");
-    uint32_t adopted_perms = (uint32_t)HandleQuery(adopted, QUERY_PERMS).r1;
+        SysCloseHandle(adopted);
+    adopted = AdoptDma(dev, to.id);
+    Check(adopted >= 0, "AdoptDma with PERM_CNTL works");
+    uint32_t adopted_perms = (uint32_t)QueryHandle(adopted, QUERY_PERMS).r1;
     CheckEq((int32_t)(adopted_perms & ~(uint32_t)(PERM_MAP | PERM_TXFR)), 0,
             "the adopted handle has no rights the mapping's handle lacked");
-    HandleClose(adopted);
+    SysCloseHandle(adopted);
 
-    DmaMapResult rw = DmaMap(dev, buf, 0, 4096, DMA_TO_DEVICE);
+    DmaMapResult rw = MapDma(dev, buf, 0, 4096, DMA_TO_DEVICE);
     Kitten k;
     KittenCreate(&k, kCodeDmaAdopt, sizeof(kCodeDmaAdopt));
-    SvcResult g = HandleGrant(dev, k.space, PERM_MAP | PERM_CNTL);
+    SvcResult g = SysGrantHandle(dev, k.space, PERM_MAP | PERM_CNTL);
     KittenStart(&k, (Register)g.r1, (Register)rw.id);
     SpaceWaitResult sw = FormatToSpaceWait(WaitOn(k.space, 2000));
     CheckEq(sw.exit_status, ZUZU_OK, "another Space adopts the mapping");
-    SvcResult stamped = HandleDuplicate(buf, PERM_ALL, 0xD3A);
-    CheckEq(HandleQuery((Handle)stamped.r1, QUERY_MARKER).r1, 0xD3A,
-            "the creator still owns the buffer after a foreign DmaAdopt");
-    HandleClose((Handle)stamped.r1);
+    SvcResult stamped = SysDuplicateHandle(buf, PERM_ALL, 0xD3A);
+    CheckEq(QueryHandle((Handle)stamped.r1, QUERY_MARKER).r1, 0xD3A,
+            "the creator still owns the buffer after a foreign AdoptDma");
+    SysCloseHandle((Handle)stamped.r1);
     KittenFree(&k);
 
     DmaUnmapIfMapped(dev, rw);
     DmaUnmapIfMapped(dev, to);
-    HandleClose((Handle)noctl.r1);
-    HandleClose((Handle)ro.r1);
-    HandleClose(buf);
-    HandleClose(dev);
+    SysCloseHandle((Handle)noctl.r1);
+    SysCloseHandle((Handle)ro.r1);
+    SysCloseHandle(buf);
+    SysCloseHandle(dev);
 }
 
 static void TestDmaMapRights(void)
@@ -4194,33 +4200,33 @@ static void TestDmaMapRights(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma map", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma map", (int)dev);
         return;
     }
     Handle buf = CreateMem(1, MEM_CONTIG);
-    SvcResult ro = HandleDuplicate(buf, PERM_MAP | PERM_TXFR, MARKER_NONE);
-    SvcResult noctl = HandleDuplicate(dev, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
+    SvcResult ro = SysDuplicateHandle(buf, PERM_MAP | PERM_TXFR, MARKER_NONE);
+    SvcResult noctl = SysDuplicateHandle(dev, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
 
-    DmaMapResult r = DmaMap(dev, (Handle)ro.r1, 0, 4096, DMA_FROM_DEVICE);
-    CheckEq(r.status, ERR_NOPERM, "DmaMap(FROM_DEVICE) without PERM_WRITE -> NOPERM");
+    DmaMapResult r = MapDma(dev, (Handle)ro.r1, 0, 4096, DMA_FROM_DEVICE);
+    CheckEq(r.status, ERR_NOPERM, "MapDma(FROM_DEVICE) without PERM_WRITE -> NOPERM");
     DmaUnmapIfMapped(dev, r);
-    r = DmaMap(dev, (Handle)ro.r1, 0, 4096, DMA_BIDIRECTIONAL);
-    CheckEq(r.status, ERR_NOPERM, "DmaMap(BIDIRECTIONAL) without PERM_WRITE -> NOPERM");
+    r = MapDma(dev, (Handle)ro.r1, 0, 4096, DMA_BIDIRECTIONAL);
+    CheckEq(r.status, ERR_NOPERM, "MapDma(BIDIRECTIONAL) without PERM_WRITE -> NOPERM");
     DmaUnmapIfMapped(dev, r);
-    r = DmaMap(dev, (Handle)ro.r1, 0, 4096, DMA_TO_DEVICE);
-    CheckEq(r.status, ZUZU_OK, "DmaMap(TO_DEVICE) without PERM_WRITE still works");
+    r = MapDma(dev, (Handle)ro.r1, 0, 4096, DMA_TO_DEVICE);
+    CheckEq(r.status, ZUZU_OK, "MapDma(TO_DEVICE) without PERM_WRITE still works");
     DmaUnmapIfMapped(dev, r);
-    r = DmaMap(dev, buf, 0, 4096, DMA_FROM_DEVICE);
-    CheckEq(r.status, ZUZU_OK, "DmaMap(FROM_DEVICE) with PERM_WRITE works");
+    r = MapDma(dev, buf, 0, 4096, DMA_FROM_DEVICE);
+    CheckEq(r.status, ZUZU_OK, "MapDma(FROM_DEVICE) with PERM_WRITE works");
     DmaUnmapIfMapped(dev, r);
-    r = DmaMap((Handle)noctl.r1, buf, 0, 4096, DMA_TO_DEVICE);
-    CheckEq(r.status, ERR_NOPERM, "DmaMap without PERM_CNTL on the device -> NOPERM");
+    r = MapDma((Handle)noctl.r1, buf, 0, 4096, DMA_TO_DEVICE);
+    CheckEq(r.status, ERR_NOPERM, "MapDma without PERM_CNTL on the device -> NOPERM");
     DmaUnmapIfMapped(dev, r);
 
-    HandleClose((Handle)noctl.r1);
-    HandleClose((Handle)ro.r1);
-    HandleClose(buf);
-    HandleClose(dev);
+    SysCloseHandle((Handle)noctl.r1);
+    SysCloseHandle((Handle)ro.r1);
+    SysCloseHandle(buf);
+    SysCloseHandle(dev);
 }
 
 static void TestSpaceDestroyRights(void)
@@ -4230,12 +4236,12 @@ static void TestSpaceDestroyRights(void)
     Kitten k;
     KittenCreate(&k, kCodeLoop, sizeof(kCodeLoop));
     KittenStart(&k, 0, 0);
-    SvcResult watch = HandleDuplicate(k.space, PERM_WAIT, MARKER_NONE);
-    CheckEq(HandleDestroy((Handle)watch.r1), ERR_NOPERM,
+    SvcResult watch = SysDuplicateHandle(k.space, PERM_WAIT, MARKER_NONE);
+    CheckEq(DestroyHandle((Handle)watch.r1), ERR_NOPERM,
             "Destroy through a PERM_WAIT-only Space handle -> NOPERM");
-    CheckEq(HandleQuery((Handle)watch.r1, QUERY_TYPE).r1, ZH_SPACE, "the handle is not released");
+    CheckEq(QueryHandle((Handle)watch.r1, QUERY_TYPE).r1, ZH_SPACE, "the handle is not released");
     CheckEq(WaitOn(k.space, 50).r0, ERR_TIMEOUT, "the Space is still alive");
-    CheckEq(HandleClose((Handle)watch.r1), ZUZU_OK, "the watch handle can still be closed");
+    CheckEq(SysCloseHandle((Handle)watch.r1), ZUZU_OK, "the watch handle can still be closed");
     KittenFree(&k);
 }
 
@@ -4243,7 +4249,7 @@ static void TestUnansweredReceive(void)
 {
     BeginSection("receive with an unanswered call");
 
-    Handle p = CreatePort();
+    Handle p = SysCreatePort();
     CallerJob c1 = {.port = p, .op = OP_ECHO};
     Worker *w1 = WorkerStart(CallOnce, &c1);
     CheckEq(FormatToPortWait(WaitOn(p, 2000)).status, ZUZU_OK, "receive a call, leave it unanswered");
@@ -4255,35 +4261,35 @@ static void TestUnansweredReceive(void)
     CheckEq(Reply(0, -1), ZUZU_OK, "the second call can be answered");
     CheckEq(WorkerJoin(w2), ZUZU_OK, "and its caller completes");
     CheckEq(WaitOn(p, TIMEOUT_POLL).r0, ERR_TIMEOUT, "with no call left, a poll times out");
-    HandleClose(p);
+    SysCloseHandle(p);
 }
 
 static void TestFaultObservers(void)
 {
     BeginSection("faults reach space observers");
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     Kitten k;
     KittenCreate(&k, kCodeFaultData, sizeof(kCodeFaultData));
     CheckEq(Bind(EVENT_SPACE, ev, k.space, 6), ZUZU_OK, "a supervisor binds the kitten Space");
-    SvcResult q = HandleQuery(k.space, QUERY_FAULTED);
+    SvcResult q = QueryHandle(k.space, QUERY_FAULTED);
     Check(q.r0 == ZUZU_OK && q.r1 == 0, "QUERY_FAULTED is 0 before the fault");
     KittenStart(&k, 0, 0);
     EventWaitResult r = FormatToEventWait(WaitOn(ev, 2000));
     CheckEq(r.status, ZUZU_OK, "the fault raises the supervisor's event");
     CheckEq((int32_t)r.bits, 1 << 6, "on the bound bit");
-    q = HandleQuery(k.space, QUERY_FAULTED);
+    q = QueryHandle(k.space, QUERY_FAULTED);
     Check(q.r0 == ZUZU_OK && q.r1 == 1, "QUERY_FAULTED reports the fault");
     CheckEq(WaitOn(k.space, 50).r0, ERR_TIMEOUT, "a faulted Space is not hollow");
 
-    Handle late = CreateEvent();
+    Handle late = SysCreateEvent();
     CheckEq(Bind(EVENT_SPACE, late, k.space, 2), ZUZU_OK, "bind after the fault");
     CheckEq((int32_t)FormatToEventWait(WaitOn(late, TIMEOUT_POLL)).bits, 1 << 2,
             "a late binding fires at once");
-    CheckEq(HandleQuery(ev, QUERY_FAULTED).r0, ERR_BADTYPE, "QUERY_FAULTED on an event -> BADTYPE");
+    CheckEq(QueryHandle(ev, QUERY_FAULTED).r0, ERR_BADTYPE, "QUERY_FAULTED on an event -> BADTYPE");
     KittenFree(&k);
-    HandleClose(late);
-    HandleClose(ev);
+    SysCloseHandle(late);
+    SysCloseHandle(ev);
 }
 
 static uint32_t g_fault_then_sleep[16];
@@ -4301,24 +4307,25 @@ static void TestFaultedCount(void)
         Kitten k;
         KittenCreate(&k, g_fault_then_sleep, sizeof(kCodeFaultData) + sizeof(kCodeSleepQuit));
         Handle sleeper = CreateTask(k.space);
-        TaskStart(sleeper, (void *)sleeper_pc, (void *)(USR_SP - 0x400), 0, 0);
+        StartTask(sleeper, (void *)sleeper_pc, (void *)(USR_SP - 0x400), 0, 0);
         KittenStart(&k, 0, 0);
         CheckEq(FormatToTaskWait(WaitOn(k.task, 2000)).outcome, TASK_FAULTED, "one task faults");
-        CheckEq((int32_t)HandleQuery(k.space, QUERY_FAULTED).r1, 1, "the Space is frozen");
+        CheckEq((int32_t)QueryHandle(k.space, QUERY_FAULTED).r1, 1, "the Space is frozen");
         CheckEq(WaitOn(sleeper, 100).r0, ERR_TIMEOUT, "its sibling does not run while frozen");
         if (path == 0) {
-            CheckEq(TaskKill(k.task), ZUZU_OK, "kill the faulted task");
+            CheckEq(KillTask(k.task), ZUZU_OK, "kill the faulted task");
         } else {
             TaskRegs regs;
-            TaskGetRegs(k.task, &regs);
+            GetTaskRegs(k.task, &regs);
             regs.pc = (Register)sleeper_pc;
-            TaskSetRegs(k.task, &regs);
-            CheckEq(TaskResume(k.task), ZUZU_OK, "resume the faulted task elsewhere");
+            SetTaskRegs(k.task, &regs);
+            CheckEq(ResumeTask(k.task), ZUZU_OK, "resume the faulted task elsewhere");
         }
-        CheckEq((int32_t)HandleQuery(k.space, QUERY_FAULTED).r1, 0,
-                path ? "resuming the only faulted task unfreezes" : "killing the only faulted task unfreezes");
+        CheckEq((int32_t)QueryHandle(k.space, QUERY_FAULTED).r1, 0,
+                path ? "resuming the only faulted task unfreezes"
+                     : "killing the only faulted task unfreezes");
         CheckEq(FormatToTaskWait(WaitOn(sleeper, 2000)).value, 6, "and the sibling runs to the end");
-        HandleClose(sleeper);
+        SysCloseHandle(sleeper);
         KittenFree(&k);
     }
 }
@@ -4327,7 +4334,7 @@ static void TestMemMgmtRebind(void)
 {
     BeginSection("memmgmt rebind");
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     CheckEq(BindMemMgmt(ev), ZUZU_OK, "subscribe an event to memory pressure");
     SleepAndSettle();
     uint32_t before = PagesFree();
@@ -4337,51 +4344,51 @@ static void TestMemMgmtRebind(void)
     Check(all_ok, "binding the same event 10000 times succeeds");
     SleepAndSettle();
     CheckEq((int32_t)PagesFree(), (int32_t)before, "and the kernel heap does not grow");
-    HandleDestroy(ev);
+    DestroyHandle(ev);
 }
 
 static void TestClosedEventObservers(void)
 {
     BeginSection("closed events release bindings");
 
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     bool all_ok = true;
     for (int i = 0; i < 12; i++) {
-        Handle e = CreateEvent();
+        Handle e = SysCreateEvent();
         all_ok = all_ok && Bind(EVENT_PORT, e, port, 1) == ZUZU_OK;
-        HandleClose(e);
+        SysCloseHandle(e);
     }
     Check(all_ok, "a port keeps accepting bindings from short-lived events");
 
-    Handle e = CreateEvent();
-    SvcResult other = HandleDuplicate(e, PERM_WAIT, MARKER_NONE);
+    Handle e = SysCreateEvent();
+    SvcResult other = SysDuplicateHandle(e, PERM_WAIT, MARKER_NONE);
     Bind(EVENT_PORT, e, port, 3);
-    HandleClose(e);
+    SysCloseHandle(e);
     CheckEq(WaitOn((Handle)other.r1, TIMEOUT_POLL).r0, ERR_TIMEOUT,
             "an event with a handle left stays alive");
-    HandleClose((Handle)other.r1);
+    SysCloseHandle((Handle)other.r1);
 
-    Handle w = CreateEvent();
-    SvcResult keep = HandleDuplicate(w, PERM_WAIT, MARKER_NONE);
-    HandleClose(w);
+    Handle w = SysCreateEvent();
+    SvcResult keep = SysDuplicateHandle(w, PERM_WAIT, MARKER_NONE);
+    SysCloseHandle(w);
     CheckEq(WaitOn((Handle)keep.r1, TIMEOUT_POLL).r0, ERR_TIMEOUT,
             "closing one of two handles does not kill the event");
-    HandleClose((Handle)keep.r1);
+    SysCloseHandle((Handle)keep.r1);
 
-    Handle irqless = CreateEvent();
+    Handle irqless = SysCreateEvent();
     CheckEq(BindMemMgmt(irqless), ZUZU_OK, "subscribe an event to memory pressure");
-    HandleClose(irqless);
-    Handle again = CreateEvent();
+    SysCloseHandle(irqless);
+    Handle again = SysCreateEvent();
     CheckEq(BindMemMgmt(again), ZUZU_OK, "a new subscription after the old event was closed");
-    HandleClose(again);
-    HandleClose(port);
+    SysCloseHandle(again);
+    SysCloseHandle(port);
 }
 
 static void TestReplyStrayTimeout(void)
 {
     BeginSection("reply with a stray timeout");
 
-    Handle p = CreatePort();
+    Handle p = SysCreatePort();
     CallerJob c = {.port = p, .op = OP_ECHO};
     Worker *w = WorkerStart(CallOnce, &c);
     CheckEq(FormatToPortWait(WaitOn(p, 2000)).status, ZUZU_OK, "receive a call");
@@ -4395,23 +4402,23 @@ static void TestReplyStrayTimeout(void)
     CheckEq(Hold(&t), ZUZU_OK, "hold it");
     CheckEq(ReplyTo(t, 0, -1), ZUZU_OK, "reply by ticket still works");
     CheckEq(WorkerJoin(w), ZUZU_OK, "and that caller is answered too");
-    HandleClose(p);
+    SysCloseHandle(p);
 }
 
 static void TestStaleTicketHandle(void)
 {
     BeginSection("tickets check the port handle");
 
-    Handle p = CreatePort();
-    SvcResult keep = HandleDuplicate(p, PERM_ALL, MARKER_NONE);
+    Handle p = SysCreatePort();
+    SvcResult keep = SysDuplicateHandle(p, PERM_ALL, MARKER_NONE);
     CallerJob c1 = {.port = p, .op = OP_ECHO};
     Worker *w1 = WorkerStart(CallOnce, &c1);
     CheckEq(FormatToPortWait(WaitOn(p, 2000)).status, ZUZU_OK, "receive a call on the first port");
     Ticket old = 0;
     CheckEq(Hold(&old), ZUZU_OK, "hold it");
-    HandleClose(p);
+    SysCloseHandle(p);
 
-    Handle q = CreatePort();
+    Handle q = SysCreatePort();
     CheckEq(HANDLE_INDEX_OF(q), HANDLE_INDEX_OF(p), "a new port lands in the freed slot");
     CallerJob c2 = {.port = q, .op = OP_ECHO};
     Worker *w2 = WorkerStart(CallOnce, &c2);
@@ -4424,29 +4431,29 @@ static void TestStaleTicketHandle(void)
     CheckEq(ReplyTo(fresh, 0, -1), ZUZU_OK, "the new port's call was not answered by it");
     CheckEq(WorkerJoin(w2), ZUZU_OK, "its caller completes");
 
-    HandleClose((Handle)keep.r1);
+    SysCloseHandle((Handle)keep.r1);
     CheckEq(WorkerJoin(w1), ERR_DEAD, "the first caller dies with its port");
-    HandleClose(q);
+    SysCloseHandle(q);
 }
 
 static int32_t MaxSliceSelfThread(void *arg)
 {
     (void)arg;
     int32_t bad = 0;
-    if (TaskSetMaxTimeSlice(-1, 20000) != ZUZU_OK)
+    if (SetTaskMaxTimeSlice(-1, 20000) != ZUZU_OK)
         bad |= 1;
-    if (TaskSetTimeSlice(-1, 30000) != ERR_NOPERM)
+    if (SetTaskTimeSlice(-1, 30000) != ERR_NOPERM)
         bad |= 2;
-    if (TaskSetTimeSlice(-1, 20000) != ZUZU_OK)
+    if (SetTaskTimeSlice(-1, 20000) != ZUZU_OK)
         bad |= 4;
-    if (TaskSetMaxTimeSlice(-1, 40000) != ERR_NOPERM)
+    if (SetTaskMaxTimeSlice(-1, 40000) != ERR_NOPERM)
         bad |= 8;
     Handle child = CreateTask(-1);
-    if (TaskSetTimeSlice(child, 30000) != ERR_NOPERM)
+    if (SetTaskTimeSlice(child, 30000) != ERR_NOPERM)
         bad |= 16;
-    if (TaskSetMaxTimeSlice(child, 30000) != ERR_NOPERM)
+    if (SetTaskMaxTimeSlice(child, 30000) != ERR_NOPERM)
         bad |= 32;
-    HandleClose(child);
+    SysCloseHandle(child);
     return bad;
 }
 
@@ -4455,13 +4462,14 @@ static void TestTimeSliceCap(void)
     BeginSection("timeslice ceiling");
 
     Handle t = CreateTask(-1);
-    CheckEq(TaskSetMaxTimeSlice(t, 10000), ZUZU_OK, "cap another task's timeslice");
-    CheckEq(TaskSetTimeSlice(t, 10001), ERR_NOPERM, "a timeslice above the cap -> NOPERM");
-    CheckEq(TaskSetTimeSlice(t, 10000), ZUZU_OK, "a timeslice at the cap works");
-    CheckEq(TaskSetTimeSlice(t, 5000), ZUZU_OK, "and one below it");
-    CheckEq(TaskSetMaxTimeSlice(t, 50), ERR_BADARG, "a cap below TIMESLICE_MIN_US -> BADARG");
-    CheckEq(TaskSetMaxTimeSlice(t, TIMESLICE_MAX_US), ZUZU_OK, "the creator can lift the cap again");
-    HandleClose(t);
+    CheckEq(SetTaskMaxTimeSlice(t, 10000), ZUZU_OK, "cap another task's timeslice");
+    CheckEq(SetTaskTimeSlice(t, 10001), ERR_NOPERM, "a timeslice above the cap -> NOPERM");
+    CheckEq(SetTaskTimeSlice(t, 10000), ZUZU_OK, "a timeslice at the cap works");
+    CheckEq(SetTaskTimeSlice(t, 5000), ZUZU_OK, "and one below it");
+    CheckEq(SetTaskMaxTimeSlice(t, 50), ERR_BADARG, "a cap below TIMESLICE_MIN_US -> BADARG");
+    CheckEq(SetTaskMaxTimeSlice(t, TIMESLICE_MAX_US), ZUZU_OK,
+            "the creator can lift the cap again");
+    SysCloseHandle(t);
 
     Worker *w = WorkerStart(MaxSliceSelfThread, NULL);
     CheckEq(WorkerJoin(w), 0, "a task cannot raise its own cap, and its children inherit it");
@@ -4489,7 +4497,7 @@ static int32_t PipeProducer(void *arg)
         size_t n = j->total - sent < j->chunk ? j->total - sent : j->chunk;
         for (size_t i = 0; i < n; i++)
             buf[i] = PipePattern(sent + i);
-        int rc = PipeWrite(j->end, buf, n, TIMEOUT_INFINITE);
+        int rc = WritePipe(j->end, buf, n, TIMEOUT_INFINITE);
         if (rc != (int)n)
             return rc < 0 ? rc : 1;
         sent += n;
@@ -4502,7 +4510,7 @@ static int32_t PipeBlockedReader(void *arg)
 {
     PipeJob *j = arg;
     uint8_t buf[64];
-    return PipeRead(j->end, buf, sizeof(buf), TIMEOUT_INFINITE);
+    return ReadPipe(j->end, buf, sizeof(buf), TIMEOUT_INFINITE);
 }
 
 static int32_t PipeBlockedWriter(void *arg)
@@ -4511,7 +4519,7 @@ static int32_t PipeBlockedWriter(void *arg)
     static uint8_t block[512];
     int total = 0;
     for (;;) {
-        int rc = PipeWrite(j->end, block, sizeof(block), TIMEOUT_INFINITE);
+        int rc = WritePipe(j->end, block, sizeof(block), TIMEOUT_INFINITE);
         if (rc < 0)
             return rc;
         total += rc;
@@ -4532,32 +4540,35 @@ static void TestPipes(void)
     CheckEq(CreatePipe(PIPE_TEST_SIZE, NULL, &r), ERR_BADARG, "CreatePipe(NULL writer) -> BADARG");
 
     CheckEq(CreatePipe(PIPE_TEST_SIZE, &w, &r), ZUZU_OK, "CreatePipe(4096)");
-    CheckEq((int32_t)PipeAvail(&r), 0, "a new pipe has nothing to read");
-    CheckEq((int32_t)PipeFree(&w), (int32_t)PIPE_TEST_SIZE, "and all of it free");
-    Check(!PipePeerClosed(&w) && !PipePeerClosed(&r), "neither end sees the peer closed");
+    CheckEq((int32_t)GetPipeAvail(&r), 0, "a new pipe has nothing to read");
+    CheckEq((int32_t)GetPipeFree(&w), (int32_t)PIPE_TEST_SIZE, "and all of it free");
+    Check(!IsPipePeerClosed(&w) && !IsPipePeerClosed(&r), "neither end sees the peer closed");
 
     uint8_t out[256], in[256];
     for (size_t i = 0; i < sizeof(out); i++)
         out[i] = PipePattern(i);
-    CheckEq(PipeRead(&r, in, sizeof(in), TIMEOUT_POLL), ERR_TIMEOUT, "polling an empty pipe -> TIMEOUT");
+    CheckEq(ReadPipe(&r, in, sizeof(in), TIMEOUT_POLL), ERR_TIMEOUT,
+            "polling an empty pipe -> TIMEOUT");
     uint64_t t0 = NowMs();
-    CheckEq(PipeRead(&r, in, sizeof(in), 40), ERR_TIMEOUT, "a timed read of an empty pipe -> TIMEOUT");
+    CheckEq(ReadPipe(&r, in, sizeof(in), 40), ERR_TIMEOUT,
+            "a timed read of an empty pipe -> TIMEOUT");
     Check(NowMs() - t0 + TickMs() >= 40, "and it waited the timeout");
 
-    CheckEq(PipeWrite(&w, out, sizeof(out), TIMEOUT_POLL), (int32_t)sizeof(out), "write 256 bytes");
-    CheckEq((int32_t)PipeAvail(&r), (int32_t)sizeof(out), "the reader sees them");
-    CheckEq((int32_t)PipeFree(&w), (int32_t)(PIPE_TEST_SIZE - sizeof(out)), "the writer's room shrank");
+    CheckEq(WritePipe(&w, out, sizeof(out), TIMEOUT_POLL), (int32_t)sizeof(out), "write 256 bytes");
+    CheckEq((int32_t)GetPipeAvail(&r), (int32_t)sizeof(out), "the reader sees them");
+    CheckEq((int32_t)GetPipeFree(&w), (int32_t)(PIPE_TEST_SIZE - sizeof(out)),
+            "the writer's room shrank");
     memset(in, 0, sizeof(in));
-    CheckEq(PipeRead(&r, in, 100, TIMEOUT_POLL), 100, "read 100 of them");
-    CheckEq(PipeRead(&r, in + 100, sizeof(in) - 100, TIMEOUT_POLL), (int32_t)sizeof(in) - 100,
+    CheckEq(ReadPipe(&r, in, 100, TIMEOUT_POLL), 100, "read 100 of them");
+    CheckEq(ReadPipe(&r, in + 100, sizeof(in) - 100, TIMEOUT_POLL), (int32_t)sizeof(in) - 100,
             "read the rest");
     Check(memcmp(in, out, sizeof(in)) == 0, "the bytes arrive intact and in order");
 
-    CheckEq(PipeWrite(&w, out, 0, TIMEOUT_POLL), 0, "writing 0 bytes -> 0");
-    CheckEq(PipeRead(&r, in, 0, TIMEOUT_POLL), 0, "reading into 0 bytes -> 0");
-    CheckEq(PipeRead(&w, in, 1, TIMEOUT_POLL), ERR_BADARG, "reading from the writer end -> BADARG");
-    CheckEq(PipeWrite(&r, out, 1, TIMEOUT_POLL), ERR_BADARG, "writing to the reader end -> BADARG");
-    CheckEq(PipeWrite(&w, NULL, 4, TIMEOUT_POLL), ERR_BADARG, "writing from NULL -> BADARG");
+    CheckEq(WritePipe(&w, out, 0, TIMEOUT_POLL), 0, "writing 0 bytes -> 0");
+    CheckEq(ReadPipe(&r, in, 0, TIMEOUT_POLL), 0, "reading into 0 bytes -> 0");
+    CheckEq(ReadPipe(&w, in, 1, TIMEOUT_POLL), ERR_BADARG, "reading from the writer end -> BADARG");
+    CheckEq(WritePipe(&r, out, 1, TIMEOUT_POLL), ERR_BADARG, "writing to the reader end -> BADARG");
+    CheckEq(WritePipe(&w, NULL, 4, TIMEOUT_POLL), ERR_BADARG, "writing from NULL -> BADARG");
 
     /* Wrap-around: odd-sized transfers walk head and tail across the ring boundary many times. */
     bool wrap_ok = true;
@@ -4567,10 +4578,10 @@ static void TestPipes(void)
         uint8_t tmp[300];
         for (size_t i = 0; i < n; i++)
             tmp[i] = PipePattern(pos + i);
-        wrap_ok = PipeWrite(&w, tmp, n, TIMEOUT_POLL) == (int)n;
+        wrap_ok = WritePipe(&w, tmp, n, TIMEOUT_POLL) == (int)n;
         pos += n;
         uint8_t got[300];
-        wrap_ok = wrap_ok && PipeRead(&r, got, n, TIMEOUT_POLL) == (int)n;
+        wrap_ok = wrap_ok && ReadPipe(&r, got, n, TIMEOUT_POLL) == (int)n;
         for (size_t i = 0; wrap_ok && i < n; i++)
             wrap_ok = got[i] == PipePattern(rpos + i);
         rpos += n;
@@ -4581,37 +4592,40 @@ static void TestPipes(void)
     /* Full ring. */
     static uint8_t fill[PIPE_TEST_SIZE + 512];
     memset(fill, 0xAB, sizeof(fill));
-    CheckEq(PipeWrite(&w, fill, sizeof(fill), TIMEOUT_POLL), (int32_t)PIPE_TEST_SIZE,
+    CheckEq(WritePipe(&w, fill, sizeof(fill), TIMEOUT_POLL), (int32_t)PIPE_TEST_SIZE,
             "a polled write stops when the ring is full");
-    CheckEq((int32_t)PipeFree(&w), 0, "no room left");
-    CheckEq(PipeWrite(&w, fill, 1, TIMEOUT_POLL), ERR_TIMEOUT, "a polled write to a full ring -> TIMEOUT");
-    CheckEq(PipeWrite(&w, fill, 1, 30), ERR_TIMEOUT, "a timed write to a full ring -> TIMEOUT");
-    CheckEq(PipeTryWriteAll(&w, fill, 1), ERR_BUFFULL, "TryWriteAll on a full ring -> BUFFULL");
-    CheckEq((int32_t)PipeDropped(&w), 1, "and the drop is counted");
-    CheckEq(PipeTryWriteAll(&w, fill, PIPE_TEST_SIZE + 1), ERR_OVERFLOW, "TryWriteAll bigger than the ring -> OVERFLOW");
-    CheckEq(PipeRead(&r, fill, 1000, TIMEOUT_POLL), 1000, "drain 1000");
-    CheckEq(PipeTryWriteAll(&w, fill, 1000), ZUZU_OK, "TryWriteAll fits again");
-    CheckEq(PipeTryWriteAll(&w, fill, 1001), ERR_BUFFULL, "TryWriteAll is all or nothing");
-    CheckEq((int32_t)PipeDropped(&r), 2, "the reader sees the drop count too");
-    CheckEq(PipeRead(&r, fill, sizeof(fill), TIMEOUT_POLL), (int32_t)PIPE_TEST_SIZE, "drain the rest");
+    CheckEq((int32_t)GetPipeFree(&w), 0, "no room left");
+    CheckEq(WritePipe(&w, fill, 1, TIMEOUT_POLL), ERR_TIMEOUT,
+            "a polled write to a full ring -> TIMEOUT");
+    CheckEq(WritePipe(&w, fill, 1, 30), ERR_TIMEOUT, "a timed write to a full ring -> TIMEOUT");
+    CheckEq(TryWritePipe(&w, fill, 1), ERR_BUFFULL, "TryWriteAll on a full ring -> BUFFULL");
+    CheckEq((int32_t)GetPipeDropped(&w), 1, "and the drop is counted");
+    CheckEq(TryWritePipe(&w, fill, PIPE_TEST_SIZE + 1), ERR_OVERFLOW,
+            "TryWriteAll bigger than the ring -> OVERFLOW");
+    CheckEq(ReadPipe(&r, fill, 1000, TIMEOUT_POLL), 1000, "drain 1000");
+    CheckEq(TryWritePipe(&w, fill, 1000), ZUZU_OK, "TryWriteAll fits again");
+    CheckEq(TryWritePipe(&w, fill, 1001), ERR_BUFFULL, "TryWriteAll is all or nothing");
+    CheckEq((int32_t)GetPipeDropped(&r), 2, "the reader sees the drop count too");
+    CheckEq(ReadPipe(&r, fill, sizeof(fill), TIMEOUT_POLL), (int32_t)PIPE_TEST_SIZE,
+            "drain the rest");
 
     /* EOF: the reader gets what was written, then 0. */
-    CheckEq(PipeWrite(&w, out, 50, TIMEOUT_POLL), 50, "write 50, then close the writer");
+    CheckEq(WritePipe(&w, out, 50, TIMEOUT_POLL), 50, "write 50, then close the writer");
     ClosePipe(&w);
-    Check(PipePeerClosed(&r), "the reader sees the writer gone");
-    CheckEq(PipeRead(&r, in, sizeof(in), TIMEOUT_POLL), 50, "buffered bytes survive the close");
-    CheckEq(PipeRead(&r, in, sizeof(in), TIMEOUT_POLL), 0, "then EOF");
-    CheckEq(PipeRead(&r, in, sizeof(in), TIMEOUT_INFINITE), 0, "EOF does not block");
+    Check(IsPipePeerClosed(&r), "the reader sees the writer gone");
+    CheckEq(ReadPipe(&r, in, sizeof(in), TIMEOUT_POLL), 50, "buffered bytes survive the close");
+    CheckEq(ReadPipe(&r, in, sizeof(in), TIMEOUT_POLL), 0, "then EOF");
+    CheckEq(ReadPipe(&r, in, sizeof(in), TIMEOUT_INFINITE), 0, "EOF does not block");
     ClosePipe(&r);
 
     /* Broken pipe. */
     CreatePipe(PIPE_TEST_SIZE, &w, &r);
     ClosePipe(&r);
-    Check(PipePeerClosed(&w), "the writer sees the reader gone");
-    CheckEq(PipeWrite(&w, out, 10, TIMEOUT_POLL), ERR_DEAD, "writing to a closed reader -> DEAD");
-    CheckEq(PipeTryWriteAll(&w, out, 10), ERR_DEAD, "TryWriteAll to a closed reader -> DEAD");
+    Check(IsPipePeerClosed(&w), "the writer sees the reader gone");
+    CheckEq(WritePipe(&w, out, 10, TIMEOUT_POLL), ERR_DEAD, "writing to a closed reader -> DEAD");
+    CheckEq(TryWritePipe(&w, out, 10), ERR_DEAD, "TryWriteAll to a closed reader -> DEAD");
     ClosePipe(&w);
-    CheckEq(PipeWrite(&w, out, 1, TIMEOUT_POLL), ERR_BADARG, "a closed end is unusable");
+    CheckEq(WritePipe(&w, out, 1, TIMEOUT_POLL), ERR_BADARG, "a closed end is unusable");
 
     /* A producer thread pushes 64 KiB through a 4 KiB ring while we read. */
     CreatePipe(PIPE_TEST_SIZE, &w, &r);
@@ -4621,7 +4635,7 @@ static void TestPipes(void)
     bool stream_ok = true;
     uint8_t buf[500];
     for (;;) {
-        int n = PipeRead(&r, buf, sizeof(buf), 2000);
+        int n = ReadPipe(&r, buf, sizeof(buf), 2000);
         if (n <= 0) {
             stream_ok = stream_ok && n == 0;
             break;
@@ -4640,7 +4654,7 @@ static void TestPipes(void)
     PipeJob rj = {.end = &r};
     Worker *bw = WorkerStart(PipeBlockedReader, &rj);
     Sleep(30);
-    PipeWrite(&w, out, 5, TIMEOUT_POLL);
+    WritePipe(&w, out, 5, TIMEOUT_POLL);
     CheckEq(WorkerJoin(bw), 5, "a blocked reader wakes when bytes arrive");
 
     /* A blocked reader wakes on EOF. */
@@ -4655,7 +4669,7 @@ static void TestPipes(void)
     PipeJob wj = {.end = &w};
     bw = WorkerStart(PipeBlockedWriter, &wj);
     Sleep(50);
-    CheckEq((int32_t)PipeFree(&w), 0, "the writer thread fills the ring and blocks");
+    CheckEq((int32_t)GetPipeFree(&w), 0, "the writer thread fills the ring and blocks");
     ClosePipe(&r);
     int32_t wres = WorkerJoin(bw);
     Check(wres == ERR_DEAD || wres <= -1000, "a blocked writer wakes when the reader closes");
@@ -4664,23 +4678,24 @@ static void TestPipes(void)
     /* A blocked writer wakes when the reader makes room. */
     CreatePipe(PIPE_TEST_SIZE, &w, &r);
     memset(fill, 0, PIPE_TEST_SIZE);
-    PipeWrite(&w, fill, PIPE_TEST_SIZE, TIMEOUT_POLL);
+    WritePipe(&w, fill, PIPE_TEST_SIZE, TIMEOUT_POLL);
     job = (PipeJob){.end = &w, .total = 100, .chunk = 100};
     Worker *rw = WorkerStart(PipeProducer, &job);
     Sleep(30);
-    CheckEq(PipeRead(&r, fill, 100, TIMEOUT_POLL), 100, "make room for a blocked writer");
+    CheckEq(ReadPipe(&r, fill, 100, TIMEOUT_POLL), 100, "make room for a blocked writer");
     CheckEq(WorkerJoin(rw), 0, "it wakes and finishes");
     ClosePipe(&r);
 
     /* Handing an end on: duplicate the handles and open a second reader. */
     CreatePipe(PIPE_TEST_SIZE, &w, &r);
     Handle dm = -1, de = -1;
-    CheckEq(PipeDupHandles(&r, PERM_SEND | PERM_WAIT, &dm, &de), ZUZU_OK, "PipeDupHandles");
+    CheckEq(DuplicatePipeHandles(&r, PERM_SEND | PERM_WAIT, &dm, &de), ZUZU_OK,
+            "DuplicatePipeHandles");
     PipeEnd r2;
     CheckEq(OpenPipe(&r2, PIPE_READER, dm, de, 0, 1), ZUZU_OK, "OpenPipe on the duplicates");
     CheckEq((int32_t)r2.size, (int32_t)PIPE_TEST_SIZE, "it reads the ring size from the page");
-    PipeWrite(&w, out, 20, TIMEOUT_POLL);
-    CheckEq(PipeRead(&r2, in, sizeof(in), TIMEOUT_POLL), 20, "the second reader sees the bytes");
+    WritePipe(&w, out, 20, TIMEOUT_POLL);
+    CheckEq(ReadPipe(&r2, in, sizeof(in), TIMEOUT_POLL), 20, "the second reader sees the bytes");
     Check(memcmp(in, out, 20) == 0, "intact");
     ClosePipe(&r2);
     ClosePipe(&r);
@@ -4688,14 +4703,14 @@ static void TestPipes(void)
 
     PipeEnd bad;
     Handle small = CreateMem(1, 0);
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     CheckEq(OpenPipe(&bad, PIPE_READER, small, ev, 0, 1), ERR_BADARG, "OpenPipe on a header-only page -> BADARG");
     CheckEq(OpenPipe(&bad, PIPE_READER, -1, ev, 0, 1), ERR_BADARG, "OpenPipe(no memory) -> BADARG");
     CheckEq(OpenPipe(&bad, (PipeRole)0, small, ev, 0, 1), ERR_BADARG, "OpenPipe(bad role) -> BADARG");
     CheckEq(OpenPipe(&bad, PIPE_READER, small, ev, 3, 3), ERR_BADARG, "OpenPipe(same bit twice) -> BADARG");
     CheckEq(OpenPipe(&bad, PIPE_READER, small, ev, 31, 1), ERR_BADARG, "OpenPipe(bit 31) -> BADARG");
-    HandleClose(small);
-    HandleClose(ev);
+    SysCloseHandle(small);
+    SysCloseHandle(ev);
 
     /* No leaks across create/use/close rounds. */
     for (int round = 0; round < 25; round++) {
@@ -4705,8 +4720,8 @@ static void TestPipes(void)
         }
         PipeEnd lw, lr;
         CreatePipe(PIPE_SIZE_DEFAULT, &lw, &lr);
-        PipeWrite(&lw, out, 64, TIMEOUT_POLL);
-        PipeRead(&lr, in, 64, TIMEOUT_POLL);
+        WritePipe(&lw, out, 64, TIMEOUT_POLL);
+        ReadPipe(&lr, in, 64, TIMEOUT_POLL);
         ClosePipe(&lw);
         ClosePipe(&lr);
     }
@@ -4716,14 +4731,6 @@ static void TestPipes(void)
 
 /* logsvc: other services log through it too, so every check looks only at records tagged "zzlog". */
 #define ZZ_TAG "zzlog"
-
-static Err LogStats(Handle port, LogStatsReply *rep)
-{
-    LogIndexRequest req = {.cmd = LOG_STATS};
-    Err rc = LogCall(port, &req, sizeof(req), -1, NULL);
-    memcpy(rep, GetMessageBox(), sizeof(*rep));
-    return rc;
-}
 
 /* What a reader of one source saw. */
 typedef struct {
@@ -4737,12 +4744,13 @@ typedef struct {
     uint8_t min_seen;/**< Lowest level seen. */
 } LogSeen;
 
-static LogSeen LogReadAll(Handle port, uint32_t from, uint8_t min_level, const char *src)
+static LogSeen LogReadAll(uint32_t from, uint8_t min_level, const char *src)
 {
     LogSeen seen = {.ordered = true, .intact = true, .first_n = -1, .last_n = -1,
                     .counted_up = true, .min_seen = 0xFF};
     LogReader rd;
-    if (LogReaderOpen(port, from, min_level, src, 0, &rd) != ZUZU_OK) {
+    LogReaderSpec spec = {.from_seq = from, .min_level = min_level, .source = src};
+    if (OpenLogReader(&rd, &spec) != ZUZU_OK) {
         seen.intact = false;
         seen.count = -1;
         return seen;
@@ -4751,7 +4759,7 @@ static LogSeen LogReadAll(Handle port, uint32_t from, uint8_t min_level, const c
     for (;;) {
         LogEntryHdr h;
         char msg[LOG_MSG_MAX + 1];
-        int rc = LogReaderNext(&rd, &h, msg, 3000);
+        int rc = ReadLogRecord(&rd, &h, msg, 3000);
         if (rc == 0)
             break;
         if (rc < 0) {
@@ -4776,7 +4784,7 @@ static LogSeen LogReadAll(Handle port, uint32_t from, uint8_t min_level, const c
         }
         seen.count++;
     }
-    LogReaderClose(&rd);
+    CloseLogReader(&rd);
     return seen;
 }
 
@@ -4784,93 +4792,87 @@ static void TestLogsvc(void)
 {
     BeginSection("logsvc");
 
-    Handle port = LookupService("/svc/log");
-    Check(port >= 0, "/svc/log is registered");
+    Handle port;
+    Check(FindService(LOG_SERVICE, TIMEOUT_POLL, &port) == ZUZU_OK, "/svc/log is registered");
     if (port < 0)
         return;
 
     LogStatsReply st0;
-    CheckEq(LogStats(port, &st0), ZUZU_OK, "LOG_STATS answers");
+    CheckEq(GetLogStats(&st0), ZUZU_OK, "LOG_STATS answers");
 
-    CheckEq(LogCall(port, &(uint32_t){99}, sizeof(uint32_t), -1, NULL), ERR_NOSYS,
+    CheckEq(CallService(port, &(uint32_t){99}, sizeof(uint32_t), NULL, 0), ERR_NOSYS,
             "an unknown command -> NOSYS");
-    CheckEq(LogCall(port, &(uint32_t){LOG_ATTACH}, 2, -1, NULL), ERR_BADARG,
+    CheckEq(CallService(port, &(uint32_t){LOG_STATS}, 2, NULL, 0), ERR_BADARG,
             "a short request -> BADARG");
-    LogAttachRequest noshare = {.cmd = LOG_ATTACH, .kind = LOG_KIND_WRITER};
-    CheckEq(LogCall(port, &noshare, sizeof(noshare), -1, NULL), ERR_BADARG,
-            "LOG_ATTACH without a page -> BADARG");
+    CheckEq(CallService(port, &(uint32_t){SESSION_OPEN}, sizeof(uint32_t), NULL, 0), ERR_BADARG,
+            "SESSION_OPEN without a port -> BADARG");
 
-    /* The public handle may only attach, claim and read stats. */
-    LogIndexRequest bogus = {.cmd = LOG_CLOSE, .index = 0};
-    CheckEq(LogCall(port, &bogus, sizeof(bogus), -1, NULL), ERR_NOPERM,
-            "LOG_CLOSE on the public handle -> NOPERM");
-    LogCrashRequest cr = {.cmd = LOG_CRASH, .level = LOG_LEVEL_ERROR, .length = 0};
-    CheckEq(LogCall(port, &cr, sizeof(cr), -1, NULL), ERR_NOPERM, "LOG_CRASH on the public handle -> NOPERM");
-    LogLevelRequest anysrc = {.cmd = LOG_SETLEVEL, .level = LOG_LEVEL_FATAL + 1};
-    CheckEq(LogCall(port, &anysrc, sizeof(anysrc), -1, NULL), ERR_NOPERM,
-            "an empty-source level on the public handle -> NOPERM");
+    /* The public port may only open sessions, claim and read stats. */
+    CheckEq(CallService(port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0), ERR_NOTCONN,
+            "SESSION_CLOSE on the public port -> NOTCONN");
+    LogCrashRequest cr = {.op = LOG_CRASH, .level = LOG_LEVEL_ERROR};
+    CheckEq(CallService(port, &cr, sizeof(cr), NULL, 0), ERR_NOSYS,
+            "LOG_CRASH on the public port -> NOSYS");
+    LogLevelRequest anysrc = {.op = LOG_SETLEVEL, .level = LOG_LEVEL_FATAL};
+    CheckEq(CallService(port, &anysrc, sizeof(anysrc), NULL, 0), ERR_NOTCONN,
+            "LOG_SETLEVEL on the public port -> NOTCONN");
     Handle admin = -1;
-    CheckEq(LogAdminClaim(port, &admin), ERR_BUSY, "the admin handle is already claimed (by rootsvc)");
+    CheckEq(ClaimLogAdmin(&admin), ERR_BUSY, "the admin port is already claimed (by rootsvc)");
 
-    LogConn c;
-    CheckEq(LogClientConnect(port, ZZ_TAG, &c), ZUZU_OK, "open a writer session");
-    CheckEq(LogCall(c.port, &cr, sizeof(cr), -1, NULL), ERR_NOPERM, "LOG_CRASH on a session handle -> NOPERM");
-    CheckEq(LogCall(c.port, &anysrc, sizeof(anysrc), -1, NULL), ERR_NOPERM,
-            "an empty-source level on a session handle -> NOPERM");
-    CheckEq(LogCall(c.port, &(LogAttachRequest){.cmd = LOG_ATTACH, .kind = LOG_KIND_WRITER},
-                    sizeof(LogAttachRequest), -1, NULL),
-            ERR_NOPERM, "LOG_ATTACH on a session handle -> NOPERM");
+    LogWriter c;
+    CheckEq(OpenLogWriter(&c, ZZ_TAG), ZUZU_OK, "open a writer session");
+    CheckEq(CallService(c.conn.port, &cr, sizeof(cr), NULL, 0), ERR_NOSYS,
+            "LOG_CRASH on a session -> NOSYS");
+    CheckEq(CallService(c.conn.port, &anysrc, sizeof(anysrc), NULL, 0), ERR_NOPERM,
+            "an empty-source level on a session -> NOPERM");
+    CheckEq(CallService(c.conn.port, &(uint32_t){SESSION_OPEN}, sizeof(uint32_t), NULL, 0),
+            ERR_DUPLICATE, "SESSION_OPEN on a session -> DUPLICATE");
 
-    /* Sessions are told apart by handle, not by the index in the request. */
-    LogConn a, b;
-    CheckEq(LogClientConnect(port, "zza", &a), ZUZU_OK, "open session A");
-    CheckEq(LogClientConnect(port, "zzb", &b), ZUZU_OK, "open session B");
-    Handle a_handle = a.port;
-    LogIndexRequest forge = {.cmd = LOG_CLOSE, .index = b.index};
-    CheckEq(LogCall(a.port, &forge, sizeof(forge), -1, NULL), ZUZU_OK,
-            "A names B's index in LOG_CLOSE: A's own session ends");
-    CheckEq(LogCall(a.port, &forge, sizeof(forge), -1, NULL), ERR_NOPERM,
-            "A's handle no longer works");
-    CheckEq(LogClientWrite(&b, LOG_LEVEL_INFO, NULL, "rec b", 5), ZUZU_OK, "B is untouched");
+    /* Sessions are told apart by handle. */
+    LogWriter a, b;
+    CheckEq(OpenLogWriter(&a, "zza"), ZUZU_OK, "open session A");
+    CheckEq(OpenLogWriter(&b, "zzb"), ZUZU_OK, "open session B");
+    CheckEq(CallService(a.conn.port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0),
+            ZUZU_OK, "end session A");
+    CheckEq(CallService(a.conn.port, &(uint32_t){SESSION_CLOSE}, sizeof(uint32_t), NULL, 0),
+            ERR_NOTCONN, "A's handle no longer works");
+    CheckEq(PutLogRecord(&b, LOG_LEVEL_INFO, NULL, "rec b", 5), ZUZU_OK, "B is untouched");
     Sleep(50);
-    LogSeen bseen = LogReadAll(port, 0, 0, "zzb");
+    LogSeen bseen = LogReadAll(0, 0, "zzb");
     CheckEq(bseen.count, 1, "and B's record was stored");
-    LogConn a2;
-    CheckEq(LogClientConnect(port, "zza2", &a2), ZUZU_OK, "open another session in A's freed slot");
-    CheckEq(LogCall(a_handle, &forge, sizeof(forge), -1, NULL), ERR_NOPERM,
-            "A's old handle does not reach the session that reused its slot");
-    CheckEq(LogClientWrite(&a2, LOG_LEVEL_INFO, NULL, "rec a2", 6), ZUZU_OK, "which still works");
-    ClosePipe(&a.w);
-    LogClientClose(&a2);
-    LogClientClose(&b);
+    CloseLogWriter(&a);
+    CloseLogWriter(&b);
 
     /* Garbage in the pipe is thrown away and counted; later records still arrive. */
     uint8_t bad_level[16] = {9, 0, 3, 0};
     uint8_t bad_len[16] = {2, 0, 0xFF, 0xEA};
     uint8_t short_body[16] = {2, 0, 100, 0};
-    CheckEq(PipeTryWriteAll(&c.w, bad_level, sizeof(bad_level)), ZUZU_OK, "write a record with a bad level");
+    CheckEq(TryWritePipe(&c.pipe, bad_level, sizeof(bad_level)), ZUZU_OK,
+            "write a record with a bad level");
     Sleep(40);
-    CheckEq(PipeTryWriteAll(&c.w, bad_len, sizeof(bad_len)), ZUZU_OK, "write a record with a huge length");
+    CheckEq(TryWritePipe(&c.pipe, bad_len, sizeof(bad_len)), ZUZU_OK,
+            "write a record with a huge length");
     Sleep(40);
-    CheckEq(PipeTryWriteAll(&c.w, short_body, sizeof(short_body)), ZUZU_OK, "write a record cut short");
+    CheckEq(TryWritePipe(&c.pipe, short_body, sizeof(short_body)), ZUZU_OK,
+            "write a record cut short");
     Sleep(40);
     LogStatsReply st1;
-    CheckEq(LogStats(port, &st1), ZUZU_OK, "stats after garbage");
+    CheckEq(GetLogStats(&st1), ZUZU_OK, "stats after garbage");
     CheckEq((int32_t)(st1.malformed - st0.malformed), 3, "three malformed records counted");
-    CheckEq(LogClientWrite(&c, LOG_LEVEL_INFO, NULL, "rec 0000", 8), ZUZU_OK,
+    CheckEq(PutLogRecord(&c, LOG_LEVEL_INFO, NULL, "rec 0000", 8), ZUZU_OK,
             "a good record after garbage is accepted");
 
     /* A burst bigger than the pipe: whatever does not fit is dropped and counted, never blocks. */
     int burst_lost = 0;
     for (int i = 0; i < 6000; i++) {
-        if (LogClientWrite(&c, LOG_LEVEL_TRACE, "zzburst", "burst", 5) != ZUZU_OK)
+        if (PutLogRecord(&c, LOG_LEVEL_TRACE, "zzburst", "burst", 5) != ZUZU_OK)
             burst_lost++;
     }
     Sleep(300);
     Check(burst_lost > 0, "a burst larger than the pipe loses some records");
-    CheckEq((int32_t)PipeDropped(&c.w), burst_lost, "the pipe counted every drop");
+    CheckEq((int32_t)GetPipeDropped(&c.pipe), burst_lost, "the pipe counted every drop");
     LogStatsReply st2;
-    CheckEq(LogStats(port, &st2), ZUZU_OK, "stats after the burst");
+    CheckEq(GetLogStats(&st2), ZUZU_OK, "stats after the burst");
     Check(st2.dropped >= (uint32_t)burst_lost, "logsvc reports the drops");
 
     /* Paced flood: no drops, and it wraps the 64 KiB history. */
@@ -4878,8 +4880,8 @@ static void TestLogsvc(void)
     for (int i = 1; i <= 8000; i++) {
         char m[32];
         int n = snprintf(m, sizeof(m), "rec %04d %s", i, (i % 3) ? "aa" : "bbbbbbbbb");
-        if (LogClientWrite(&c, (i % 2000 == 0) ? LOG_LEVEL_ERROR : LOG_LEVEL_DEBUG, NULL, m,
-                           (uint16_t)n) != ZUZU_OK)
+        if (PutLogRecord(&c, (i % 2000 == 0) ? LOG_LEVEL_ERROR : LOG_LEVEL_DEBUG, NULL, m,
+                         (uint16_t)n) != ZUZU_OK)
             lost++;
         if (i % 400 == 0)
             Sleep(60);
@@ -4887,76 +4889,74 @@ static void TestLogsvc(void)
     Sleep(300);
     CheckEq(lost, 0, "a paced flood loses nothing");
 
-    LogSeen all = LogReadAll(port, 0, 0, ZZ_TAG);
+    LogSeen all = LogReadAll(0, 0, ZZ_TAG);
     Check(all.intact && all.ordered, "the history comes back whole and in order");
     Check(all.counted_up, "no record is missing from the middle");
     CheckEq(all.last_n, 8000, "the newest record is the last one written");
     Check(all.first_n > 1, "the oldest records were evicted");
     Check(all.count > 500 && all.count < 8000, "the history holds a bounded number of records");
 
-    LogSeen errs = LogReadAll(port, 0, LOG_LEVEL_ERROR, ZZ_TAG);
+    LogSeen errs = LogReadAll(0, LOG_LEVEL_ERROR, ZZ_TAG);
     Check(errs.count > 0 && errs.min_seen >= LOG_LEVEL_ERROR && errs.intact,
           "a reader can ask for one level and up");
 
     LogStatsReply st3;
-    CheckEq(LogStats(port, &st3), ZUZU_OK, "stats before reading past the end");
-    LogSeen none = LogReadAll(port, st3.next_seq + 1000, 0, ZZ_TAG);
+    CheckEq(GetLogStats(&st3), ZUZU_OK, "stats before reading past the end");
+    LogSeen none = LogReadAll(st3.next_seq + 1000, 0, ZZ_TAG);
     CheckEq(none.count, 0, "reading from a sequence number past the end gives nothing");
 
     /* Follow mode delivers new records as they arrive. */
     LogReader rd;
-    CheckEq(LogReaderOpen(port, 0, 0, "zzfollow", LOG_READ_FOLLOW, &rd), ZUZU_OK, "open a following reader");
+    CheckEq(OpenLogReader(&rd, &(LogReaderSpec){.source = "zzfollow", .flags = LOG_READ_FOLLOW}),
+            ZUZU_OK, "open a following reader");
     LogEntryHdr h;
     char msg[LOG_MSG_MAX];
-    CheckEq(LogReaderNext(&rd, &h, msg, 100), ERR_TIMEOUT, "a following reader waits when caught up");
-    CheckEq(LogClientWrite(&c, LOG_LEVEL_WARN, "zzfollow", "rec live", 8), ZUZU_OK, "write a new record");
-    CheckEq(LogReaderNext(&rd, &h, msg, 1000), 1, "the following reader gets it");
+    CheckEq(ReadLogRecord(&rd, &h, msg, 100), ERR_TIMEOUT,
+            "a following reader waits when caught up");
+    CheckEq(PutLogRecord(&c, LOG_LEVEL_WARN, "zzfollow", "rec live", 8), ZUZU_OK,
+            "write a new record");
+    CheckEq(ReadLogRecord(&rd, &h, msg, 1000), 1, "the following reader gets it");
     CheckEq(h.length, 8, "whole");
     Check(h.client != 255 && memcmp(h.source, "zzfollow", 8) == 0, "and the source tag is kept");
-    LogReaderClose(&rd);
+    CloseLogReader(&rd);
 
     /* Per-source level: a session may set its own source's, not another's. */
-    LogConn lv;
-    CheckEq(LogClientConnect(port, "zzlvl", &lv), ZUZU_OK, "open a session for the level test");
-    LogLevelRequest lvl = {.cmd = LOG_SETLEVEL, .level = LOG_LEVEL_ERROR};
+    LogWriter lv;
+    CheckEq(OpenLogWriter(&lv, "zzlvl"), ZUZU_OK, "open a session for the level test");
+    LogLevelRequest lvl = {.op = LOG_SETLEVEL, .level = LOG_LEVEL_ERROR};
     memcpy(lvl.source, "zzlog", 6);
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ERR_NOPERM,
+    CheckEq(CallService(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ERR_NOPERM,
             "a session cannot set another source's level");
     memcpy(lvl.source, "zzlvl", 6);
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ZUZU_OK, "it can set its own");
-    LogClientWrite(&lv, LOG_LEVEL_INFO, NULL, "rec 1", 5);
-    LogClientWrite(&lv, LOG_LEVEL_ERROR, NULL, "rec 2", 5);
+    CheckEq(CallService(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ZUZU_OK, "it can set its own");
+    PutLogRecord(&lv, LOG_LEVEL_INFO, NULL, "rec 1", 5);
+    PutLogRecord(&lv, LOG_LEVEL_ERROR, NULL, "rec 2", 5);
     Sleep(50);
-    LogSeen lvs = LogReadAll(port, 0, 0, "zzlvl");
+    LogSeen lvs = LogReadAll(0, 0, "zzlvl");
     CheckEq(lvs.count, 1, "records below a source's minimum are dropped");
     lvl.level = 0;
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ZUZU_OK, "clear it again");
+    CheckEq(CallService(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ZUZU_OK, "clear it again");
     lvl.level = 99;
-    CheckEq(LogCall(lv.port, &lvl, sizeof(lvl), -1, NULL), ERR_BADARG, "a level out of range -> BADARG");
-    LogClientClose(&lv);
+    CheckEq(CallService(lv.conn.port, &lvl, sizeof(lvl), NULL, 0), ERR_BADARG,
+            "a level out of range -> BADARG");
+    CloseLogWriter(&lv);
 
-    /* Session table: a full table makes room by evicting the longest-idle session. */
-    LogConn old;
-    CheckEq(LogClientConnect(port, "zzold", &old), ZUZU_OK, "open a session to leave idle");
-    LogConn extra[LOG_MAX_SESSIONS + 1];
-    int made = 0;
-    for (int i = 0; i < LOG_MAX_SESSIONS + 1; i++) {
-        if (LogClientConnect(port, "zzext", &extra[i]) == ZUZU_OK)
-            made++;
-        Sleep(3);
-    }
-    CheckEq(made, LOG_MAX_SESSIONS + 1, "more connects than slots succeed by evicting idle ones");
-    CheckEq(LogClientWrite(&old, LOG_LEVEL_INFO, NULL, "rec x", 5), ERR_DEAD,
-            "the evicted session sees ERR_DEAD on its next write");
-    ClosePipe(&old.w);
-    HandleClose(old.port);
-    CheckEq(LogClientWrite(&extra[LOG_MAX_SESSIONS], LOG_LEVEL_INFO, NULL, "rec y", 5), ZUZU_OK,
-            "the newest session still works");
-    for (int i = 0; i < LOG_MAX_SESSIONS + 1; i++)
-        LogClientClose(&extra[i]);
+    /* Idle sessions are kept. */
+    enum { EXTRA = 20 };
+    LogWriter extra[EXTRA];
+    int made = 0, wrote = 0;
+    for (int i = 0; i < EXTRA; i++)
+        made += OpenLogWriter(&extra[i], "zzext") == ZUZU_OK;
+    CheckEq(made, EXTRA, "open 20 more sessions");
+    for (int i = 0; i < EXTRA; i++)
+        wrote += PutLogRecord(&extra[i], LOG_LEVEL_INFO, NULL, "rec y", 5) == ZUZU_OK;
+    CheckEq(wrote, EXTRA, "every one of them still works");
+    for (int i = 0; i < EXTRA; i++)
+        CloseLogWriter(&extra[i]);
+    CheckEq(LogReadAll(0, 0, "zzext").count, EXTRA, "records written just before closing are kept");
 
-    LogClientClose(&c);
-    HandleClose(port);
+    CloseLogWriter(&c);
+    SysCloseHandle(port);
 }
 
 static void RunSuite(void)

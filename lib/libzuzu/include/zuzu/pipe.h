@@ -48,7 +48,7 @@ typedef enum {
 /** @brief Control words that travel with a ring: closed flags and the terminal's signals. */
 typedef struct {
     volatile uint32_t flags;    /**< PIPE_F_*. */
-    volatile uint32_t dropped;  /**< PipeTryWriteAll() calls that found no room. */
+    volatile uint32_t dropped;  /**< TryWritePipe() calls that found no room. */
     volatile uint32_t eof_seq;  /**< Bumped by a terminal for each ^D; 0 for a plain pipe. */
     volatile uint32_t eof_ack;  /**< Last eof_seq the reader has handled. */
     volatile uint32_t eof_pos;  /**< Ring position the EOF applies at. */
@@ -65,7 +65,7 @@ _Static_assert(sizeof(PipeShm) <= PIPE_HDR_SIZE, "PipeShm must fit its reserved 
 /**
  * @brief One end of a pipe, as a space holds it.
  *
- * A plain pipe owns a page and shares one event between its two ends. A view (PipeViewInit())
+ * A plain pipe owns a page and shares one event between its two ends. A view (InitPipeView())
  * borrows a ring somebody else owns, such as a terminal session's, and waits on its own event
  * while kicking the peer's.
  */
@@ -122,7 +122,7 @@ Err OpenPipe(PipeEnd *e, PipeRole role, Handle mem, Handle event, size_t data_bi
  * @param[out] event      Receives the event copy.
  * @return ZUZU_OK, or the duplication error.
  */
-Err PipeDupHandles(const PipeEnd *e, HandlePerms event_perms, Handle *mem, Handle *event);
+Err DuplicatePipeHandles(const PipeEnd *e, HandlePerms event_perms, Handle *mem, Handle *event);
 
 /**
  * @brief Writes all @p len bytes, waiting for room.
@@ -135,7 +135,7 @@ Err PipeDupHandles(const PipeEnd *e, HandlePerms event_perms, Handle *mem, Handl
  *         ERR_DEAD if the reader closed (a broken pipe), ERR_TIMEOUT, or ERR_INTR if a terminal
  *         raised ^C while waiting.
  */
-int PipeWrite(PipeEnd *w, const void *buf, size_t len, Duration timeout);
+int WritePipe(PipeEnd *w, const void *buf, size_t len, Duration timeout);
 
 /**
  * @brief Writes all @p len bytes or none, and never blocks. For loggers.
@@ -143,9 +143,9 @@ int PipeWrite(PipeEnd *w, const void *buf, size_t len, Duration timeout);
  * @param[in] w   The writer.
  * @param[in] buf Bytes to send.
  * @param[in] len How many.
- * @return ZUZU_OK, ERR_BUFFULL (counted in PipeDropped()), or ERR_DEAD if the reader closed.
+ * @return ZUZU_OK, ERR_BUFFULL (counted in GetPipeDropped()), or ERR_DEAD if the reader closed.
  */
-Err PipeTryWriteAll(PipeEnd *w, const void *buf, size_t len);
+Err TryWritePipe(PipeEnd *w, const void *buf, size_t len);
 
 /**
  * @brief Reads up to @p cap bytes, waiting for the first one.
@@ -157,7 +157,7 @@ Err PipeTryWriteAll(PipeEnd *w, const void *buf, size_t len);
  * @return Bytes read; 0 at EOF (writer closed and the ring is empty, or a terminal's ^D);
  *         ERR_TIMEOUT if nothing arrived in time; ERR_INTR if a terminal raised ^C while waiting.
  */
-int PipeRead(PipeEnd *r, void *buf, size_t cap, Duration timeout);
+int ReadPipe(PipeEnd *r, void *buf, size_t cap, Duration timeout);
 
 /**
  * @brief Bytes a reader could read now.
@@ -165,28 +165,28 @@ int PipeRead(PipeEnd *r, void *buf, size_t cap, Duration timeout);
  * @param[in] r The reader.
  * @return The count; 0 for a closed end.
  */
-uint32_t PipeAvail(const PipeEnd *r);
+uint32_t GetPipeAvail(const PipeEnd *r);
 /**
  * @brief Bytes a writer could write now.
  *
  * @param[in] w The writer.
  * @return The count; 0 for a closed end.
  */
-uint32_t PipeFree(const PipeEnd *w);
+uint32_t GetPipeFree(const PipeEnd *w);
 /**
- * @brief PipeTryWriteAll() calls that found no room.
+ * @brief TryWritePipe() calls that found no room.
  *
  * @param[in] e Either end.
  * @return The count.
  */
-uint32_t PipeDropped(const PipeEnd *e);
+uint32_t GetPipeDropped(const PipeEnd *e);
 /**
  * @brief Whether the other end has closed, or was marked closed.
  *
  * @param[in] e Either end.
  * @return true if the peer is gone (or @p e is not open).
  */
-bool PipePeerClosed(const PipeEnd *e);
+bool IsPipePeerClosed(const PipeEnd *e);
 
 /**
  * @brief Marks an end closed on its behalf and wakes the peer.
@@ -195,12 +195,12 @@ bool PipePeerClosed(const PipeEnd *e);
  * @param[in] e     Any open end of this pipe.
  * @param[in] which PIPE_WRITER or PIPE_READER: the end that is gone.
  */
-void PipeMarkClosed(PipeEnd *e, PipeRole which);
+void MarkPipeClosed(PipeEnd *e, PipeRole which);
 
 /**
  * @brief Makes an end over a ring that somebody else owns, such as a terminal session's.
  *
- * Nothing is mapped or closed: ClosePipe() and PipeDetach() only forget the end.
+ * Nothing is mapped or closed: ClosePipe() and DetachPipe() only forget the end.
  *
  * @param[out] e          The end.
  * @param[in]  role       PIPE_WRITER or PIPE_READER.
@@ -213,33 +213,33 @@ void PipeMarkClosed(PipeEnd *e, PipeRole which);
  * @param[in]  kick       Event to signal after reading or writing, and on close.
  * @param[in]  kick_mask  Bits to signal on @p kick.
  */
-void PipeViewInit(PipeEnd *e, PipeRole role, ShmRingHdr *ring, PipeCtl *ctl, uint8_t *data,
+void InitPipeView(PipeEnd *e, PipeRole role, ShmRingHdr *ring, PipeCtl *ctl, uint8_t *data,
                   size_t size, Handle event, EventWord wait_mask, Handle kick, EventWord kick_mask);
 
 /**
- * @brief Whether a terminal has raised ^C on this end since PipeAckInterrupt().
+ * @brief Whether a terminal has raised ^C on this end since AckPipeInterrupt().
  *
  * @param[in] e The end.
  * @return true if there is an interrupt to deal with.
  */
-bool PipeInterrupted(const PipeEnd *e);
+bool IsPipeInterrupted(const PipeEnd *e);
 
 /**
  * @brief Records that the caller has dealt with the pending ^C.
  *
  * @param[in,out] e The end.
  */
-void PipeAckInterrupt(PipeEnd *e);
+void AckPipeInterrupt(PipeEnd *e);
 
 /**
  * @brief Lets go of this end without marking it closed: unmaps and closes the handles only.
  *
  * For a space that keeps a pipe's handles on behalf of another, so the peer is not told the end
- * is gone. Use PipeMarkClosed() to tell it.
+ * is gone. Use MarkPipeClosed() to tell it.
  *
  * @param[in] e The end; left unusable.
  */
-void PipeDetach(PipeEnd *e);
+void DetachPipe(PipeEnd *e);
 
 /**
  * @brief Closes this end by setting its closed flag, waking the peer, unmapping and closing the handles.

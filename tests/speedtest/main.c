@@ -67,10 +67,10 @@ static void RunSection(const Section *s)
     OutSection(s->name);
     printf("== %s: %s\n", s->name, s->desc);
     uint32_t khz0 = MeasureKhz(20, 3);
-    uint64_t t0 = UptimeUs();
-    BenchReset();
+    uint64_t t0 = GetUptimeUs();
+    ResetBench();
     s->fn();
-    uint64_t dt = UptimeUs() - t0;
+    uint64_t dt = GetUptimeUs() - t0;
     uint32_t khz1 = MeasureKhz(20, 3);
     uint32_t d0 = khz0 > g_khz ? khz0 - g_khz : g_khz - khz0;
     uint32_t d1 = khz1 > g_khz ? khz1 - g_khz : g_khz - khz1;
@@ -85,7 +85,7 @@ static void RunSection(const Section *s)
     if (g_kstats) {
         printf("-- kernel stats: %s\n", s->name);
         Sleep(250);
-        BenchDump();
+        DumpBench();
         Sleep(250);
     }
 #endif
@@ -164,10 +164,10 @@ int main(int argc, char **argv)
     OutMeta("timer_overhead_cyc", "%u", (unsigned)g_overhead);
     OutMeta("samples", "%u", (unsigned)g_n);
     OutMeta("warmup", "%u", (unsigned)g_warmup);
-    OutMeta("uptime_ms", "%llu", (unsigned long long)UptimeMs());
+    OutMeta("uptime_ms", "%llu", (unsigned long long)GetUptimeMs());
     OutMeta("raw", "%u", raw ? 1u : 0u);
 
-    uint64_t t0 = UptimeUs();
+    uint64_t t0 = GetUptimeUs();
     for (uint32_t k = 0; k < ARRAY_LEN(kSections); k++) {
         const Section *s = &kSections[k];
         if (only && !InList(only, s->name))
@@ -177,8 +177,8 @@ int main(int argc, char **argv)
         RunSection(s);
     }
     OutSection("end");
-    OutMeta("total_ms", "%llu", (unsigned long long)((UptimeUs() - t0) / 1000));
-    printf("speedtest: done in %llu ms\n", (unsigned long long)((UptimeUs() - t0) / 1000));
+    OutMeta("total_ms", "%llu", (unsigned long long)((GetUptimeUs() - t0) / 1000));
+    printf("speedtest: done in %llu ms\n", (unsigned long long)((GetUptimeUs() - t0) / 1000));
     OutClose();
     return 0;
 }

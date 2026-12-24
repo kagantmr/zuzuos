@@ -1,5 +1,6 @@
 #include "udp/port.h"
 #include "base/globals.h"
+#include "base/netrand.h"
 #include <stdint.h>
 
 /* Sized to the demux table: every held port ends up bound there too. */
@@ -12,7 +13,8 @@ __attribute__((cold)) void PortInit(void)
 {
     for (int i = 0; i < PORT_MAX_HELD; i++)
         held[i] = 0;
-    next_ephemeral = PORT_EPHEMERAL_MIN;
+    next_ephemeral = (NetPort)(PORT_EPHEMERAL_MIN +
+                               NetRandU32() % (PORT_EPHEMERAL_MAX - PORT_EPHEMERAL_MIN + 1));
 }
 
 static bool IsHeld(NetPort port)

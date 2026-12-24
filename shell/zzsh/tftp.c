@@ -49,7 +49,7 @@ static void send_ack(int sock, uint32_t ip, uint16_t port, uint16_t block)
     uint8_t ack[4];
     put16(ack, OP_ACK);
     put16(ack + 2, block);
-    SockSendTo(sock, ip, port, ack, sizeof(ack));
+    SendSocketTo(sock, ip, port, ack, sizeof(ack));
 }
 
 static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file, const char *dest)
@@ -74,26 +74,27 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
     uint32_t total = 0;
     int tries = 0;
     int result = -1;
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
 
-    SockSendTo(sock, server, TFTP_PORT, rrq, rrq_len);
+    SendSocketTo(sock, server, TFTP_PORT, rrq, rrq_len);
     for (;;) {
         uint32_t ip;
         uint16_t port;
-        int n = SockRecvFrom(sock, pkt, sizeof(pkt), &ip, &port, TFTP_TIMEOUT_MS);
-        if (n == ERR_TIMEOUT) {
+        uint32_t n;
+        rc = RecvSocketFrom(sock, pkt, sizeof(pkt), &n, &ip, &port, TFTP_TIMEOUT_MS);
+        if (rc == ERR_TIMEOUT) {
             if (++tries > TFTP_RETRIES) {
                 ShPrintf(ANSI_RED "tftp: timed out\n" ANSI_RESET);
                 break;
             }
             if (expect == 1)
-                SockSendTo(sock, server, TFTP_PORT, rrq, rrq_len);
+                SendSocketTo(sock, server, TFTP_PORT, rrq, rrq_len);
             else
                 send_ack(sock, server, tid, (uint16_t)(expect - 1));
             continue;
         }
-        if (n < 0) {
-            ShPrintf(ANSI_RED "tftp: recv failed (%s)\n" ANSI_RESET, StrToError(n));
+        if (rc != ZUZU_OK) {
+            ShPrintf(ANSI_RED "tftp: recv failed (%s)\n" ANSI_RESET, StrToError(rc));
             break;
         }
         if (ip != server || n < 4 || (tid && port != tid))
@@ -101,7 +102,7 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
 
         uint16_t op = get16(pkt);
         if (op == OP_ERROR) {
-            pkt[n < (int)sizeof(pkt) ? n : (int)sizeof(pkt) - 1] = 0;
+            pkt[n < sizeof(pkt) ? n : sizeof(pkt) - 1] = 0;
             ShPrintf(ANSI_RED "tftp: server: %s\n" ANSI_RESET, (char *)pkt + 4);
             break;
         }
@@ -118,7 +119,7 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
         }
 
         if (!open) {
-            rc = FsdOpen(fsd, dest, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
+            rc = OpenFile(fsd, dest, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
             if (rc != ZUZU_OK) {
                 ShPrintf(ANSI_RED "tftp: %s: open failed (%s)\n" ANSI_RESET, dest, StrToError(rc));
                 break;
@@ -126,10 +127,10 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
             open = true;
         }
 
-        uint32_t len = (uint32_t)n - 4;
+        uint32_t len = n - 4;
         if (len) {
             uint32_t put;
-            rc = FsdWrite(fsd, fd, pkt + 4, len, &put);
+            rc = WriteFile(fsd, fd, pkt + 4, len, &put);
             if (rc != ZUZU_OK || put != len) {
                 ShPrintf(ANSI_RED "tftp: write failed (%s)\n" ANSI_RESET, StrToError(rc));
                 break;
@@ -141,7 +142,7 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
         expect++;
 
         if (len < TFTP_BLOCK) {
-            uint64_t ms = UptimeMs() - start;
+            uint64_t ms = GetUptimeMs() - start;
             ShPrintf("%s: %u bytes in %u ms\n", dest, total, (unsigned)ms);
             result = 0;
             break;
@@ -149,9 +150,9 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
     }
 
     if (open) {
-        FsdClose(fsd, fd);
+        CloseFile(fsd, fd);
         if (result != 0)
-            FsdUnlink(fsd, dest);
+            DeleteFile(fsd, dest);
     }
     return result;
 }
@@ -164,19 +165,20 @@ int TftpGet(FsdConn *fsd, const char *server, const char *file, const char *dest
         return -1;
     }
 
-    int sock = SockOpen(SOCK_KIND_UDP);
-    if (sock < 0) {
-        ShPrintf(ANSI_RED "tftp: socket failed (%s)\n" ANSI_RESET, StrToError(sock));
+    int sock;
+    Err rc = OpenSocket(SOCK_KIND_UDP, &sock);
+    if (rc != ZUZU_OK) {
+        ShPrintf(ANSI_RED "tftp: socket failed (%s)\n" ANSI_RESET, StrToError(rc));
         return -1;
     }
-    Err rc = SockBind(sock, 0);
+    rc = BindSocket(sock, 0);
     if (rc != ZUZU_OK) {
         ShPrintf(ANSI_RED "tftp: bind failed (%s)\n" ANSI_RESET, StrToError(rc));
-        SockClose(sock);
+        CloseSocket(sock);
         return -1;
     }
 
     int result = tftp_fetch(fsd, sock, ip, file, dest);
-    SockClose(sock);
+    CloseSocket(sock);
     return result;
 }

@@ -25,6 +25,7 @@
 #define FRAME_TIMEOUT_MS 50U
 #define INPUT_BATCH 16U
 #define QUEUE_LEN 64U
+#define WIN_BIT (1U << 0)
 #define WIN_MIN_W 320
 #define WIN_MIN_H 240
 #define DESKTOP_MARGIN 64
@@ -135,7 +136,7 @@ static void Drain(ZuzuSurface *s)
 {
     InputEvent in[INPUT_BATCH];
     uint32_t n;
-    while ((n = WinReadInput(&s->win, in, INPUT_BATCH)) > 0) {
+    while ((n = ReadWindowInput(&s->win, in, INPUT_BATCH)) > 0) {
         for (uint32_t i = 0; i < n; i++) {
             nsfb_event_t ev = {0};
             switch (in[i].type) {
@@ -208,8 +209,8 @@ static int ZuzuInitialise(nsfb_t *nsfb)
     ZuzuSurface *s = calloc(1, sizeof(*s));
     if (!s)
         return -1;
-    s->event = CreateEvent();
-    if (s->event < 0 || WinConnect(&s->conn, CONNECT_WAIT_MS) != ZUZU_OK) {
+    s->event = SysCreateEvent();
+    if (s->event < 0 || ConnectWm(&s->conn, CONNECT_WAIT_MS) != ZUZU_OK) {
         free(s);
         return -1;
     }
@@ -227,7 +228,7 @@ static int ZuzuInitialise(nsfb_t *nsfb)
         .layer = WM_LAYER_NORMAL,
         .title = "NetSurf",
     };
-    if (WinCreate(&s->conn, &spec, s->event, 0, &s->win) != ZUZU_OK) {
+    if (CreateWindow(&s->conn, &spec, s->event, WIN_BIT, &s->win) != ZUZU_OK) {
         free(s);
         return -1;
     }
@@ -249,7 +250,7 @@ static int ZuzuFinalise(nsfb_t *nsfb)
     if (!s)
         return 0;
     if (s->open)
-        WinClose(&s->win);
+        CloseWindow(&s->win);
     nsfb->surface_priv = NULL;
     nsfb->ptr = NULL;
     free(s);
@@ -266,8 +267,8 @@ static bool ZuzuInput(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         return true;
 
     Duration wait = timeout < 0 ? TIMEOUT_INFINITE : (Duration)timeout;
-    EventWaitResult w = WaitOnEvent(s->event, wait, WM_EVT_INPUT | WM_EVT_CLOSE, false);
-    if (w.status == ZUZU_OK && (w.bits & WM_EVT_CLOSE)) {
+    (void)WaitOnEvent(s->event, wait, WIN_BIT, false);
+    if (GetWindowEvents(&s->win) & WM_EVT_CLOSE) {
         event->type = NSFB_EVENT_CONTROL;
         event->value.controlcode = NSFB_CONTROL_QUIT;
         return true;
@@ -287,9 +288,8 @@ static int ZuzuUpdate(nsfb_t *nsfb, nsfb_bbox_t *box)
     int y1 = box->y1 > nsfb->height ? nsfb->height : box->y1;
     if (x1 <= x0 || y1 <= y0)
         return 0;
-    WaitOnEvent(s->event, TIMEOUT_POLL, WM_EVT_FRAME, false);
-    if (WinDamage(&s->win, x0, y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)) == ZUZU_OK)
-        WaitOnEvent(s->event, FRAME_TIMEOUT_MS, WM_EVT_FRAME, false);
+    (void)PresentWindow(&s->win, x0, y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                        FRAME_TIMEOUT_MS);
     return 0;
 }
 

@@ -20,21 +20,21 @@ static const uint8_t k_ansi16[16][3] = {
 /** @brief Channel levels of the 6x6x6 color cube in the 256-color palette. */
 static const uint8_t k_cube[6] = {0, 95, 135, 175, 215, 255};
 
-uint16_t VTermRgb(uint8_t r, uint8_t g, uint8_t b)
+uint16_t GetVTermRgb(uint8_t r, uint8_t g, uint8_t b)
 {
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
-uint16_t VTermPaletteColor(uint8_t index)
+uint16_t GetVTermPaletteColor(uint8_t index)
 {
     if (index < 16)
-        return VTermRgb(k_ansi16[index][0], k_ansi16[index][1], k_ansi16[index][2]);
+        return GetVTermRgb(k_ansi16[index][0], k_ansi16[index][1], k_ansi16[index][2]);
     if (index < 232) {
         uint8_t v = index - 16;
-        return VTermRgb(k_cube[v / 36], k_cube[(v / 6) % 6], k_cube[v % 6]);
+        return GetVTermRgb(k_cube[v / 36], k_cube[(v / 6) % 6], k_cube[v % 6]);
     }
     uint8_t level = 8 + ((index - 232) * 10);
-    return VTermRgb(level, level, level);
+    return GetVTermRgb(level, level, level);
 }
 
 /**
@@ -70,8 +70,8 @@ static uint16_t ResolveFg(const VTerm *t)
 {
     switch (t->pen_fg.kind) {
     case VTERM_PEN_INDEX:
-        return VTermPaletteColor((t->bold && t->pen_fg.index < 8) ? t->pen_fg.index + 8U
-                                                                  : t->pen_fg.index);
+        return GetVTermPaletteColor((t->bold && t->pen_fg.index < 8) ? t->pen_fg.index + 8U
+                                                                     : t->pen_fg.index);
     case VTERM_PEN_RGB:
         return t->pen_fg.rgb;
     case VTERM_PEN_DEFAULT:
@@ -90,7 +90,7 @@ static uint16_t ResolveBg(const VTerm *t)
 {
     switch (t->pen_bg.kind) {
     case VTERM_PEN_INDEX:
-        return VTermPaletteColor(t->pen_bg.index);
+        return GetVTermPaletteColor(t->pen_bg.index);
     case VTERM_PEN_RGB:
         return t->pen_bg.rgb;
     case VTERM_PEN_DEFAULT:
@@ -320,8 +320,9 @@ static uint32_t ExtendedColor(VTermPen *pen, const uint32_t *p, uint32_t n, uint
         return i + 2;
     }
     if (i + 1 < n && p[i + 1] == 2 && i + 4 < n) {
-        *pen = (VTermPen){.kind = VTERM_PEN_RGB,
-                          .rgb = VTermRgb((uint8_t)p[i + 2], (uint8_t)p[i + 3], (uint8_t)p[i + 4])};
+        *pen =
+            (VTermPen){.kind = VTERM_PEN_RGB,
+                       .rgb = GetVTermRgb((uint8_t)p[i + 2], (uint8_t)p[i + 3], (uint8_t)p[i + 4])};
         return i + 4;
     }
     return n;
@@ -423,7 +424,7 @@ static void OnCsi(void *ctx, char prefix, char final, const uint32_t *p, uint32_
 /** @brief Parser callbacks into the terminal. */
 static const AnsiHandlers g_handlers = {.print = OnPrint, .control = OnControl, .csi = OnCsi};
 
-void VTermInit(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t rows, uint16_t fg,
+void InitVTerm(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t rows, uint16_t fg,
                uint16_t bg)
 {
     t->ops = ops;
@@ -436,13 +437,13 @@ void VTermInit(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t
     t->default_fg = fg;
     t->default_bg = bg;
     PenReset(t);
-    AnsiInit(&t->ansi, &g_handlers, t);
+    InitAnsiParser(&t->ansi, &g_handlers, t);
     EraseDisplay(t, 2);
 }
 
-void VTermFeed(VTerm *t, uint8_t b) { AnsiFeed(&t->ansi, b); }
+void FeedVTerm(VTerm *t, uint8_t b) { FeedAnsiParser(&t->ansi, b); }
 
-void VTermShowCursor(VTerm *t, bool on)
+void ShowVTermCursor(VTerm *t, bool on)
 {
     uint16_t fg = t->fg[t->cy][t->cx];
     uint16_t bg = t->bg[t->cy][t->cx];
@@ -452,7 +453,7 @@ void VTermShowCursor(VTerm *t, bool on)
         t->ops->draw_cell(t->ctx, t->cx, t->cy, t->cells[t->cy][t->cx], fg, bg);
 }
 
-void VTermRepaint(VTerm *t, bool cursor)
+void RepaintVTerm(VTerm *t, bool cursor)
 {
     for (uint32_t row = 0; row < t->rows; row++) {
         for (uint32_t col = 0; col < t->cols; col++)
@@ -460,5 +461,5 @@ void VTermRepaint(VTerm *t, bool cursor)
                               t->bg[row][col]);
     }
     if (cursor)
-        VTermShowCursor(t, true);
+        ShowVTermCursor(t, true);
 }

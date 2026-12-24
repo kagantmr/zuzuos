@@ -25,7 +25,7 @@ typedef struct {
  * @param[in] z Pointer to a zone object to initialize.
  * @return ZUZU_OK on success, negative error code if the Event object couldn't be created.
  */
-Err ZoneInit(Zone *z);
+Err InitZone(Zone *z);
 
 /**
  * @brief Destroy a Zone.
@@ -33,7 +33,7 @@ Err ZoneInit(Zone *z);
  * @param[in] z Pointer to a zone object to destroy.
  * @return ZUZU_OK on success, negative error code if the Event object couldn't be destroyed.
  */
-Err ZoneDestroy(Zone *z);
+Err DestroyZone(Zone *z);
 
 /**
  * @brief Try entering a Zone and block if it is occupied.
@@ -41,14 +41,14 @@ Err ZoneDestroy(Zone *z);
  * @param[in] z The zone to enter to.
  * @return ZUZU_OK on success.
  */
-Err ZoneEnter(Zone *z);
+Err EnterZone(Zone *z);
 
 /**
  * @brief Exit a Zone.
  * 
  * @param[in] z The zone to exit from.
  */
-void ZoneExit(Zone *z);
+void ExitZone(Zone *z);
 
 /**
  * @brief Try entering a Zone and return with an error if occupied.
@@ -56,7 +56,7 @@ void ZoneExit(Zone *z);
  * @param[in] z The zone to enter to.
  * @return ZUZU_OK on success, ERR_BUSY if the zone is occupied.
  */
-Err ZoneTryEnter(Zone *z);
+Err TryEnterZone(Zone *z);
 
 /** 
  * @brief Helper for IN_ZONE macro.
@@ -66,14 +66,14 @@ Err ZoneTryEnter(Zone *z);
 static inline void _ZoneCleanup(Zone **zp)
 {
     if (*zp)
-        ZoneExit(*zp);
+        ExitZone(*zp);
 }
 
 /**
  * @brief Zone enter and exit wrapper.
  */
 #define IN_ZONE(zptr)                                                                              \
-    for (Zone * _zone_guard __attribute__((cleanup(_ZoneCleanup))) = (ZoneEnter(zptr), (zptr)),    \
+    for (Zone * _zone_guard __attribute__((cleanup(_ZoneCleanup))) = (EnterZone(zptr), (zptr)),    \
                             *_zone_once = _zone_guard;                                             \
          _zone_once; _zone_once = NULL)
 

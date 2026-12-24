@@ -38,7 +38,7 @@ typedef uint8_t MacAddr[MAC_ADDR_LEN];
  * @param[out] buf The string holding the IP address
  *
  */
-void Ipv4ToStr(Ipv4Addr ip, char *buf);
+void FormatIpv4(Ipv4Addr ip, char *buf);
 
 /**
  * @brief Parse @p into @p out
@@ -48,27 +48,27 @@ void Ipv4ToStr(Ipv4Addr ip, char *buf);
  * 
  * @return bool
  */
-bool Ipv4ToBytes(const char *s, Ipv4Addr *out);
+bool ParseIpv4(const char *s, Ipv4Addr *out);
 
 /**
- * @brief Subnet mask with the first @p prefix_len bits set, in Ipv4ToBytes byte order.
+ * @brief Subnet mask with the first @p prefix_len bits set, in ParseIpv4 byte order.
  *
  * @param[in] prefix_len Number of leading one bits, 0 to 32.
  *
  * @return The mask.
  */
-Ipv4Addr Ipv4PrefixMask(uint32_t prefix_len);
+Ipv4Addr GetIpv4PrefixMask(uint32_t prefix_len);
 
 /**
  * @brief Parse "a.b.c.d/n" into @p ip and @p prefix_len.
  *
  * @param[in] s The string to parse.
- * @param[out] ip The address, in Ipv4ToBytes byte order.
+ * @param[out] ip The address, in ParseIpv4 byte order.
  * @param[out] prefix_len The prefix length, 0 to 32.
  *
  * @return true on success, false if @p s is malformed.
  */
-bool Ipv4ParseCidr(const char *s, Ipv4Addr *ip, uint32_t *prefix_len);
+bool ParseIpv4Cidr(const char *s, Ipv4Addr *ip, uint32_t *prefix_len);
 
 #ifdef __cplusplus
 }

@@ -20,30 +20,64 @@ foreach(_libc zlibc newlib)
   endif()
 endforeach()
 
-file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
-zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include)
-
 file(GLOB_RECURSE _dev_src CONFIGURE_DEPENDS libdev/src/*.c)
 zuzu_add_library(dev SOURCES ${_dev_src} INCLUDE libdev/include)
 
+file(GLOB _loop_src CONFIGURE_DEPENDS libloop/src/*.c)
+zuzu_add_library(loop SOURCES ${_loop_src} INCLUDE libloop/include)
+
+file(GLOB _msg_src CONFIGURE_DEPENDS libmsg/src/*.c)
+zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include DEPS loop)
+
+file(GLOB _tty_src CONFIGURE_DEPENDS libtty/src/*.c)
+zuzu_add_library(tty SOURCES ${_tty_src} INCLUDE libtty/include DEPS msg)
+
+file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
+zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include DEPS tty)
+
+file(GLOB _log_src CONFIGURE_DEPENDS liblog/src/*.c)
+zuzu_add_library(log SOURCES ${_log_src} INCLUDE liblog/include DEPS msg)
+
+file(GLOB _rnd_src CONFIGURE_DEPENDS librnd/src/*.c)
+zuzu_add_library(rnd SOURCES ${_rnd_src} INCLUDE librnd/include DEPS msg)
+
+file(GLOB _time_src CONFIGURE_DEPENDS libtime/src/*.c)
+zuzu_add_library(time SOURCES ${_time_src} INCLUDE libtime/include DEPS msg)
+
+file(GLOB _mbox_src CONFIGURE_DEPENDS libmbox/src/*.c)
+zuzu_add_library(mbox SOURCES ${_mbox_src} INCLUDE libmbox/include DEPS msg)
+
+file(GLOB _block_src CONFIGURE_DEPENDS libblock/src/*.c)
+zuzu_add_library(block SOURCES ${_block_src} INCLUDE libblock/include DEPS msg)
+
+file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
+zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS msg)
+
 file(GLOB_RECURSE _util_src CONFIGURE_DEPENDS libutil/src/*.c)
-zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev
+zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev log
   NEWLIB_EXCLUDE libutil/src/spawn.c)
 
 file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)
-zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include)
+zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include DEPS msg)
 
 file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
-zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
+zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include DEPS msg)
 
 file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
 zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
 
+file(GLOB _gfx_src CONFIGURE_DEPENDS libgfx/src/*.c)
+zuzu_add_library(gfx SOURCES ${_gfx_src} INCLUDE libgfx/include DEPS msg)
+
 file(GLOB _zgfx_src CONFIGURE_DEPENDS libzgfx/src/*.c)
-zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs)
+zuzu_add_library(zgfx SOURCES ${_zgfx_src} INCLUDE libzgfx/include DEPS dev fs gfx)
 
 file(GLOB _posix_src CONFIGURE_DEPENDS libposix/src/*.c)
-zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs util)
+zuzu_add_library(posix LIBC newlib SOURCES ${_posix_src} INCLUDE libposix/include DEPS fs time tty util)
+
+zuzu_add_library(monocypher NOINSTALL
+  SOURCES ${CMAKE_SOURCE_DIR}/vendor/monocypher/monocypher.c
+  INCLUDE ${CMAKE_SOURCE_DIR}/vendor/monocypher)
 
 # LVGL builds only for a program that links it. lv_conf.h and the OS glue are ours.
 set(_lvgl ${CMAKE_SOURCE_DIR}/vendor/lvgl)

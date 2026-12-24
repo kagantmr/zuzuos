@@ -1,277 +1,56 @@
-#include <dev/log.h>
-#include <util/log.h>
+/**
+ * @file
+ * @brief The log service: collects records from every program, keeps the newest and hands them out.
+ */
+
+#include "ring.h"
+#include <msg/session.h>
 #include <string.h>
-#include <zuzu/err.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
+#include <zuzu/pipe.h>
 #include <zuzu/uptime.h>
-#include <zuzu/zuzu.h>
 
-#define MAX_SESSIONS LOG_MAX_SESSIONS /* doorbell bits 1..15; bit 0 is the port */
-
-#define PORT_BIT 0
-/** @brief Parent event bit that means "session @p slot's pipe changed". */
-#define DOORBELL_BIT(slot) ((uint32_t)(slot) + 1U)
-/** @brief Mask for one event bit. */
-#define MASK(bit) (1U << (bit))
-/** @brief Both bits a pipe's event can raise: data written, room made. */
-#define PIPE_BITS (MASK(PIPE_DEFAULT_DATA_BIT) | MASK(PIPE_DEFAULT_SPACE_BIT))
-
-/** @brief Client id stored on records that arrive through LOG_CRASH. */
-#define CLIENT_CRASH 0xFFU
-/** @brief Marker on the admin handle. Slot byte 0xFF is never a session. */
-#define MARKER_ADMIN 0xFFU
-/** @brief Marker on a session handle: a generation, then the slot. Never zero or MARKER_ADMIN. */
-#define SESSION_MARKER(gen, slot) ((((gen) & 0xFFFFFFU) << 8) | ((uint32_t)(slot) & 0xFFU))
-/** @brief Slot a session marker names. */
-#define MARKER_SLOT(m) ((m) & 0xFFU)
-/** @brief Sources with their own minimum level. */
+/** @brief Most writers and readers at once. */
+#define MAX_SESSIONS 64u
+/** @brief Largest pipe a session may bring, header included. */
+#define MAX_PIPE_SHM (PIPE_HDR_SIZE + 65536u)
+/** @brief Bytes of history. */
+#define HISTORY_SIZE 65536u
+/** @brief Bytes of crash history. */
+#define CRASH_SIZE 8192u
+/** @brief Sources with their own least level. */
 #define MAX_SOURCE_LEVELS 8
 
-/** @brief A byte ring that holds whole records and evicts the oldest first. */
+/** @brief A session's state. */
 typedef struct {
-    uint8_t *buf;   /**< Storage. */
-    uint32_t size;  /**< Bytes in @c buf. */
-    uint32_t start; /**< Offset in @c buf of the oldest record. */
-    uint32_t used;  /**< Bytes taken by records. */
-    uint32_t count; /**< Records held. */
-    uint64_t base;  /**< Absolute position of the oldest record; grows as records are evicted. */
-} Ring;
-
-/** @brief A session: a writer's pipe logsvc reads, or a reader's pipe logsvc writes. */
-typedef struct {
-    bool in_use;                 /**< The slot is taken. */
-    bool open;                   /**< @c p is open (the event has arrived). */
-    uint8_t kind;                /**< LOG_KIND_WRITER or LOG_KIND_READER. */
-    Marker marker;               /**< Marker on this session's handle. */
-    Handle mem;                  /**< The pipe's page until OpenPipe() takes it, else -1. */
-    PipeEnd p;                   /**< Our end of the pipe. */
-    uint64_t last_us;            /**< When the session last did something. */
-    char source[LOG_SOURCE_MAX]; /**< Writer: default tag from LOG_ATTACH. */
-    bool reading;                /**< Reader: LOG_READ has been received. */
-    bool finished;               /**< Reader: everything wanted was sent, or the pipe is gone. */
-    bool follow;                 /**< Reader: keep going when caught up. */
-    bool filter_source;          /**< Reader: only records from @c filter. */
+    PipeEnd pipe;                /**< Our end of its pipe. */
+    uint32_t kind;               /**< LOG_KIND_WRITER or LOG_KIND_READER. */
+    char source[LOG_SOURCE_MAX]; /**< Writer: tag of untagged records. Reader: the tag it wants. */
     uint8_t min_level;           /**< Reader: skip records below this. */
+    bool follow;                 /**< Reader: wait for new records after the last. */
+    bool finished;               /**< Reader: it gets nothing more. */
     uint32_t cursor;             /**< Reader: next sequence number wanted. */
     uint64_t hist_pos;           /**< Reader: where to resume in the history. */
     uint64_t crash_pos;          /**< Reader: where to resume in the crash history. */
-    char filter[LOG_SOURCE_MAX]; /**< Reader: the source it wants. */
 } Client;
 
-/** @brief A source's own minimum level. */
+/** @brief A source's own least level. */
 typedef struct {
     bool used;                   /**< The entry is in use. */
     uint8_t level;               /**< Records from the source below this are dropped. */
     char source[LOG_SOURCE_MAX]; /**< The source. */
 } SourceLevel;
 
-/** @brief A record found in a ring. */
-typedef struct {
-    bool ok;       /**< A record was found. */
-    uint64_t pos;  /**< Its absolute position in the ring. */
-    LogEntryHdr h; /**< Its header. */
-} Found;
-
-static Handle g_port = -1, g_event = -1;
-static Client g_clients[MAX_SESSIONS];
-static uint8_t g_hist_buf[LOG_HISTORY_SIZE];
-static uint8_t g_crash_buf[LOG_CRASH_SIZE];
+static uint8_t g_hist_buf[HISTORY_SIZE];
+static uint8_t g_crash_buf[CRASH_SIZE];
 static Ring g_hist = {.buf = g_hist_buf, .size = sizeof(g_hist_buf)};
 static Ring g_crash = {.buf = g_crash_buf, .size = sizeof(g_crash_buf)};
-static SourceLevel g_src_levels[MAX_SOURCE_LEVELS];
-static uint32_t g_gen[MAX_SESSIONS];
+static SourceLevel g_levels[MAX_SOURCE_LEVELS];
+static Server g_server; /* the public service */
+static Server g_admin;  /* unnamed; LOG_CLAIM hands out its port */
 static bool g_admin_claimed;
 static uint32_t g_seq;
 static uint32_t g_malformed;
-static uint32_t g_dropped_closed;
-
-/** @brief Reply with just a status word. */
-static void ReplyStatus(Err status)
-{
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Reply(sizeof(status), -1);
-}
-
-/**
- * @brief Whether sequence number @p a comes before @p b, allowing for wraparound.
- * @param[in] a A sequence number.
- * @param[in] b Another.
- * @return true if @p a is earlier.
- */
-static bool SeqLess(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
-
-/* ---- rings ---- */
-
-/**
- * @brief Copy bytes into a ring, wrapping.
- * @param[in] r   The ring.
- * @param[in] off Offset from the oldest record.
- * @param[in] src Bytes to copy.
- * @param[in] n   How many.
- */
-static void RingPut(const Ring *r, uint32_t off, const void *src, uint32_t n)
-{
-    uint32_t at = (r->start + off) % r->size;
-    uint32_t first = r->size - at < n ? r->size - at : n;
-    memcpy(r->buf + at, src, first);
-    memcpy(r->buf, (const uint8_t *)src + first, n - first);
-}
-
-/**
- * @brief Copy bytes out of a ring, wrapping.
- * @param[in]  r   The ring.
- * @param[in]  off Offset from the oldest record.
- * @param[out] dst Destination.
- * @param[in]  n   How many.
- */
-static void RingGet(const Ring *r, uint32_t off, void *dst, uint32_t n)
-{
-    uint32_t at = (r->start + off) % r->size;
-    uint32_t first = r->size - at < n ? r->size - at : n;
-    memcpy(dst, r->buf + at, first);
-    memcpy((uint8_t *)dst + first, r->buf, n - first);
-}
-
-/**
- * @brief Drop the oldest record of a ring.
- * @param[in] r The ring, not empty.
- */
-static void RingEvict(Ring *r)
-{
-    LogEntryHdr h;
-    RingGet(r, 0, &h, sizeof(h));
-    uint32_t size = (uint32_t)LOG_ENTRY_SIZE(h.length);
-    r->start = (r->start + size) % r->size;
-    r->used -= size;
-    r->count--;
-    r->base += size;
-}
-
-/**
- * @brief Store a record, evicting the oldest records until it fits.
- * @param[in] r   The ring.
- * @param[in] h   The record's header.
- * @param[in] msg The message, @p h->length bytes.
- */
-static void RingAppend(Ring *r, const LogEntryHdr *h, const uint8_t *msg)
-{
-    uint32_t size = (uint32_t)LOG_ENTRY_SIZE(h->length);
-    if (size > r->size)
-        return;
-    while (r->size - r->used < size)
-        RingEvict(r);
-
-    static const uint8_t zeros[8];
-    RingPut(r, r->used, h, sizeof(*h));
-    RingPut(r, r->used + (uint32_t)sizeof(*h), msg, h->length);
-    uint32_t tail = size - (uint32_t)sizeof(*h) - h->length;
-    RingPut(r, r->used + (uint32_t)sizeof(*h) + h->length, zeros, tail);
-    r->used += size;
-    r->count++;
-}
-
-/**
- * @brief Find the first record at or after a position whose sequence number is at least @p seq.
- * @param[in]     r   The ring.
- * @param[in,out] pos Where to start; moved past records that are too old.
- * @param[in]     seq First sequence number wanted.
- * @return The record, with ok false if there is none.
- */
-static Found RingFind(const Ring *r, uint64_t *pos, uint32_t seq)
-{
-    Found f = {0};
-    if (*pos < r->base)
-        *pos = r->base;
-    uint32_t off = (uint32_t)(*pos - r->base);
-    while (off < r->used) {
-        RingGet(r, off, &f.h, sizeof(f.h));
-        if (!SeqLess(f.h.seq, seq)) {
-            f.ok = true;
-            f.pos = r->base + off;
-            return f;
-        }
-        off += (uint32_t)LOG_ENTRY_SIZE(f.h.length);
-        *pos = r->base + off;
-    }
-    f.ok = false;
-    return f;
-}
-
-/* ---- sessions ---- */
-
-/**
- * @brief Find the session a handle belongs to, from the marker on the call.
- * @param[in] marker The call's sender marker.
- * @return The session, or NULL if the marker names no live session: a stale handle, or none.
- */
-static Client *ClientFor(Marker marker)
-{
-    uint32_t slot = MARKER_SLOT(marker);
-    if (slot >= MAX_SESSIONS || !g_clients[slot].in_use || g_clients[slot].marker != marker)
-        return NULL;
-    return &g_clients[slot];
-}
-
-/**
- * @brief The slot a session occupies.
- * @param[in] c A session.
- * @return Its index in the table.
- */
-static int SlotOf(const Client *c) { return (int)(c - g_clients); }
-
-/**
- * @brief Free a session and everything it holds.
- * @param[in] slot Session slot.
- */
-static void ReleaseClient(int slot)
-{
-    Client *c = &g_clients[slot];
-    if (c->open) {
-        if (c->kind == LOG_KIND_WRITER)
-            g_dropped_closed += PipeDropped(&c->p);
-        ClosePipe(&c->p);
-    } else if (c->mem >= 0) {
-        HandleClose(c->mem);
-    }
-    memset(c, 0, sizeof(*c));
-    c->mem = -1;
-}
-
-/**
- * @brief Whether a session can be thrown out to make room.
- * @param[in] c A session in use.
- * @return true if nothing would be lost but a quiet client's slot.
- */
-static bool Evictable(const Client *c)
-{
-    if (c->kind == LOG_KIND_READER)
-        return c->finished || !c->open || PipePeerClosed(&c->p);
-    return !c->open || PipeAvail(&c->p) == 0;
-}
-
-/**
- * @brief Find a free slot, evicting the longest-idle session if the table is full.
- *
- * Without a handle to a client's space there is no way to see it die, so its slot would leak. An
- * evicted writer finds out on its next write (ERR_DEAD) and connects again.
- *
- * @return A free slot, or -1 if every session is busy.
- */
-static int AllocSlot(void)
-{
-    int victim = -1;
-    for (int i = 0; i < MAX_SESSIONS; i++) {
-        if (!g_clients[i].in_use)
-            return i;
-        if (Evictable(&g_clients[i]) &&
-            (victim < 0 || g_clients[i].last_us < g_clients[victim].last_us))
-            victim = i;
-    }
-    if (victim >= 0)
-        ReleaseClient(victim);
-    return victim;
-}
+static uint32_t g_dropped; /* by sessions that have closed */
 
 /* ---- records ---- */
 
@@ -302,22 +81,23 @@ static void CleanSource(char dst[LOG_SOURCE_MAX], const char src[LOG_SOURCE_MAX]
 static uint8_t SourceMin(const char source[LOG_SOURCE_MAX])
 {
     for (int i = 0; i < MAX_SOURCE_LEVELS; i++) {
-        if (g_src_levels[i].used && memcmp(g_src_levels[i].source, source, LOG_SOURCE_MAX) == 0)
-            return g_src_levels[i].level;
+        if (g_levels[i].used && memcmp(g_levels[i].source, source, LOG_SOURCE_MAX) == 0)
+            return g_levels[i].level;
     }
     return 0;
 }
 
 /**
- * @brief Stamp a validated record and store it.
- * @param[in] client Session the bytes came from, or CLIENT_CRASH.
+ * @brief Stamps a valid record and stores it.
+ *
+ * @param[in] client What to put in LogEntryHdr.client.
  * @param[in] h      The client's header.
  * @param[in] msg    The message, @p h->length bytes.
  * @param[in] ring   Where to keep it.
  */
 static void Store(uint8_t client, const LogWireHdr *h, const uint8_t *msg, Ring *ring)
 {
-    LogEntryHdr e = {.timestamp_us = UptimeUs(),
+    LogEntryHdr e = {.timestamp_us = GetUptimeUs(),
                      .seq = g_seq,
                      .length = h->length,
                      .level = h->level,
@@ -340,7 +120,7 @@ static bool ReadExact(PipeEnd *r, void *dst, size_t n)
 {
     uint8_t *p = dst;
     while (n > 0) {
-        int got = PipeRead(r, p, n, TIMEOUT_POLL);
+        int got = ReadPipe(r, p, n, TIMEOUT_POLL);
         if (got <= 0)
             return false;
         p += got;
@@ -350,83 +130,69 @@ static bool ReadExact(PipeEnd *r, void *dst, size_t n)
 }
 
 /**
- * @brief Throw away everything pending in a session's ring.
- * @param[in] c The session.
+ * @brief Reads and stores one record.
+ *
+ * @param[in] s     A writer's session.
+ * @param[in] avail Bytes in its pipe, not 0.
+ * @return false if the pipe holds garbage.
  */
-static void DiscardPending(Client *c)
+static bool TakeRecord(Session *s, uint32_t avail)
 {
-    uint8_t scratch[64];
-    while (PipeAvail(&c->p) > 0) {
-        if (PipeRead(&c->p, scratch, sizeof(scratch), TIMEOUT_POLL) <= 0)
-            break;
+    Client *c = s->state;
+    LogWireHdr h;
+    if (avail < sizeof(h) || !ReadExact(&c->pipe, &h, sizeof(h)))
+        return false;
+    if (h.level > LOG_LEVEL_LAST || h.length > LOG_MSG_MAX)
+        return false;
+    uint8_t msg[LOG_WIRE_SIZE(LOG_MSG_MAX) - sizeof(LogWireHdr)];
+    size_t body = LOG_WIRE_SIZE(h.length) - sizeof(h);
+    if (avail < sizeof(h) + body || !ReadExact(&c->pipe, msg, body))
+        return false;
+    if (h.source[0] == '\0')
+        memcpy(h.source, c->source, LOG_SOURCE_MAX);
+    Store((uint8_t)(s->id % LOG_CLIENT_CRASH), &h, msg, &g_hist);
+    return true;
+}
+
+/**
+ * @brief Stores every record a writer has sent.
+ *
+ * A writer publishes whole records, so if one is bad there is no telling where the next one starts:
+ * everything in the pipe is thrown away.
+ *
+ * @param[in] s A writer's session.
+ */
+static void Drain(Session *s)
+{
+    Client *c = s->state;
+    uint32_t avail;
+    while ((avail = GetPipeAvail(&c->pipe)) > 0) {
+        if (TakeRecord(s, avail))
+            continue;
+        g_malformed++;
+        uint8_t scratch[64];
+        while (ReadPipe(&c->pipe, scratch, sizeof(scratch), TIMEOUT_POLL) > 0)
+            ;
+        return;
     }
 }
 
 /**
- * @brief Read and validate every record a client has published.
+ * @brief Sends a reader every record it still wants that fits in its pipe.
  *
- * A published record is whole, so a bad header or a short body means the stream is out of sync or
- * hostile: everything pending is discarded and counted as one malformed event.
- *
- * @param[in] slot Session slot.
+ * @param[in] c A reader.
  */
-static void DrainClient(int slot)
+static void Feed(Client *c)
 {
-    Client *c = &g_clients[slot];
-    if (!c->in_use || !c->open || c->kind != LOG_KIND_WRITER)
-        return;
-
-    for (;;) {
-        uint32_t avail = PipeAvail(&c->p);
-        if (avail == 0)
-            return;
-        c->last_us = UptimeUs();
-
-        LogWireHdr h;
-        if (avail < sizeof(h) || !ReadExact(&c->p, &h, sizeof(h)))
-            goto bad;
-        if (h.level > LOG_LEVEL_FATAL || h.length > LOG_MSG_MAX)
-            goto bad;
-
-        size_t body = LOG_WIRE_SIZE(h.length) - sizeof(h);
-        if (PipeAvail(&c->p) < body)
-            goto bad;
-        uint8_t buf[LOG_WIRE_SIZE(LOG_MSG_MAX) - sizeof(LogWireHdr)];
-        if (!ReadExact(&c->p, buf, body))
-            goto bad;
-
-        if (h.source[0] == '\0')
-            memcpy(h.source, c->source, LOG_SOURCE_MAX);
-        Store((uint8_t)slot, &h, buf, &g_hist);
-    }
-
-bad:
-    g_malformed++;
-    DiscardPending(c);
-}
-
-/**
- * @brief Send a reader every record it still wants that fits in its pipe.
- * @param[in] slot Session slot of a reader.
- */
-static void ServeReader(int slot)
-{
-    Client *c = &g_clients[slot];
-    if (!c->in_use || !c->open || c->kind != LOG_KIND_READER || !c->reading || c->finished)
-        return;
-
-    for (;;) {
+    while (!c->finished) {
         Found a = RingFind(&g_hist, &c->hist_pos, c->cursor);
         Found b = RingFind(&g_crash, &c->crash_pos, c->cursor);
-        bool use_crash = b.ok && (!a.ok || SeqLess(b.h.seq, a.h.seq));
-        Found *f = use_crash ? &b : &a;
-        const Ring *ring = use_crash ? &g_crash : &g_hist;
-        uint64_t *pos = use_crash ? &c->crash_pos : &c->hist_pos;
-
+        bool crash = b.ok && (!a.ok || SeqLess(b.h.seq, a.h.seq));
+        const Found *f = crash ? &b : &a;
+        const Ring *ring = crash ? &g_crash : &g_hist;
         if (!f->ok) {
             if (!c->follow) {
-                ClosePipe(&c->p);
-                c->open = false;
+                MarkPipeClosed(&c->pipe, PIPE_WRITER);
                 c->finished = true;
             }
             return;
@@ -434,409 +200,192 @@ static void ServeReader(int slot)
 
         uint32_t size = (uint32_t)LOG_ENTRY_SIZE(f->h.length);
         bool wanted = f->h.level >= c->min_level &&
-                      (!c->filter_source || memcmp(f->h.source, c->filter, LOG_SOURCE_MAX) == 0);
+                      (c->source[0] == '\0' || memcmp(f->h.source, c->source, LOG_SOURCE_MAX) == 0);
         if (wanted) {
-            if (PipeFree(&c->p) < size)
+            if (GetPipeFree(&c->pipe) < size)
                 return;
             uint8_t buf[LOG_ENTRY_SIZE(LOG_MSG_MAX)];
             RingGet(ring, (uint32_t)(f->pos - ring->base), buf, size);
-            Err rc = PipeTryWriteAll(&c->p, buf, size);
-            if (rc == ERR_DEAD) {
+            if (TryWritePipe(&c->pipe, buf, size) != ZUZU_OK) {
                 c->finished = true;
                 return;
             }
-            if (rc != ZUZU_OK)
-                return;
         }
         c->cursor = f->h.seq + 1;
-        *pos = f->pos + size;
+        *(crash ? &c->crash_pos : &c->hist_pos) = f->pos + size;
     }
 }
 
-/**
- * @brief Drain every writer and serve every reader. Clears each pipe's own event first so its
- * doorbell can fire again.
- */
-static void ServiceAll(void)
+/* ---- sessions ---- */
+
+static Err OnStart(Request *r, const void *msg)
 {
-    for (int i = 0; i < MAX_SESSIONS; i++) {
-        Client *c = &g_clients[i];
-        if (c->in_use && c->open)
-            WaitOnEvent(c->p.event, TIMEOUT_POLL, PIPE_BITS, false);
-    }
-    for (int i = 0; i < MAX_SESSIONS; i++)
-        DrainClient(i);
-    for (int i = 0; i < MAX_SESSIONS; i++)
-        ServeReader(i);
-}
+    const LogStartRequest *req = msg;
+    Session *s = r->session;
+    Client *c = s->state;
+    size_t ring = s->shm.size - PIPE_HDR_SIZE;
+    if ((ring & (ring - 1)) != 0 || req->min_level > LOG_LEVEL_LAST ||
+        (req->flags & ~LOG_READ_FOLLOW) ||
+        (req->kind != LOG_KIND_WRITER && req->kind != LOG_KIND_READER))
+        return ERR_BADARG;
 
-/* ---- requests ---- */
-
-/**
- * @brief Handle LOG_ATTACH: take the pipe's page into a free slot.
- * @param[in] r The call.
- */
-static void HandleAttach(const PortWaitResult *r)
-{
-    LogAttachRequest req;
-    if (r->granted < 0 || r->xlen < sizeof(req)) {
-        if (r->granted >= 0)
-            HandleClose(r->granted);
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&req, GetMessageBox(), sizeof(req));
-    if (req.kind != LOG_KIND_WRITER && req.kind != LOG_KIND_READER) {
-        HandleClose(r->granted);
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-
-    int slot = AllocSlot();
-    if (slot < 0) {
-        HandleClose(r->granted);
-        ReplyStatus(ERR_BUSY);
-        return;
-    }
-
-    g_gen[slot] = (g_gen[slot] + 1) & 0xFFFFFFU;
-    if (g_gen[slot] == 0)
-        g_gen[slot] = 1;
-
-    Client *c = &g_clients[slot];
-    memset(c, 0, sizeof(*c));
-    c->in_use = true;
-    c->kind = (uint8_t)req.kind;
-    c->mem = r->granted;
-    c->marker = SESSION_MARKER(g_gen[slot], slot);
-    c->last_us = UptimeUs();
-    CleanSource(c->source, req.source);
-
-    SvcResult dup = HandleDuplicate(g_port, PERM_SEND | PERM_TXFR, c->marker);
-    if (dup.r0 != ZUZU_OK) {
-        ReleaseClient(slot);
-        ReplyStatus(dup.r0);
-        return;
-    }
-
-    LogAttachReply rep = {.status = ZUZU_OK, .index = (uint32_t)slot};
-    memcpy(GetMessageBox(), &rep, sizeof(rep));
-    Err rc = Reply(sizeof(rep), (Handle)dup.r1);
-    HandleClose((Handle)dup.r1);
-    if (rc != ZUZU_OK)
-        ReleaseClient(slot);
+    c->kind = req->kind;
+    c->follow = (req->flags & LOG_READ_FOLLOW) != 0;
+    c->min_level = (uint8_t)req->min_level;
+    c->cursor = req->from_seq;
+    CleanSource(c->source, req->source);
+    PipeShm *shm = s->shm.ptr;
+    InitPipeView(&c->pipe, c->kind == LOG_KIND_WRITER ? PIPE_READER : PIPE_WRITER, &shm->ring,
+                 &shm->ctl, (uint8_t *)shm + PIPE_HDR_SIZE, ring, HANDLE_NONE, 0, s->bell,
+                 s->bell_bits);
+    return ZUZU_OK;
 }
 
 /**
- * @brief Handle LOG_EVENT: open the pipe and bind its event to this session's doorbell bit.
- * @param[in] c The session whose handle was used.
- * @param[in] r The call.
+ * @brief A client has written or read.
+ *
+ * @param[in] s Its session.
  */
-static void HandleEvent(Client *c, const PortWaitResult *r)
+static void OnBell(Session *s)
 {
-    int slot = SlotOf(c);
-    if (c->open || c->mem < 0 || r->granted < 0) {
-        if (r->granted >= 0)
-            HandleClose(r->granted);
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-
-    PipeRole role = c->kind == LOG_KIND_READER ? PIPE_WRITER : PIPE_READER;
-    Err rc = OpenPipe(&c->p, role, c->mem, r->granted, PIPE_DEFAULT_DATA_BIT,
-                      PIPE_DEFAULT_SPACE_BIT);
-    if (rc != ZUZU_OK) {
-        HandleClose(r->granted);
-        ReleaseClient(slot);
-        ReplyStatus(rc);
-        return;
-    }
-    c->mem = -1;
-    c->open = true;
-
-    rc = Bind(EVENT_EVENT, g_event, c->p.event, DOORBELL_BIT(slot));
-    if (rc != ZUZU_OK) {
-        ReleaseClient(slot);
-        ReplyStatus(rc);
-        return;
-    }
-    ReplyStatus(ZUZU_OK);
+    const Client *c = s->state;
+    if (c->kind == LOG_KIND_WRITER)
+        Drain(s);
 }
 
 /**
- * @brief Handle LOG_CLOSE.
- * @param[in] c The session whose handle was used.
+ * @brief A client is gone: keep what it wrote last.
+ *
+ * @param[in] s Its session.
  */
-static void HandleCloseSession(Client *c)
+static void OnGone(Session *s)
 {
-    DrainClient(SlotOf(c));
-    ReleaseClient(SlotOf(c));
-    ReplyStatus(ZUZU_OK);
+    Client *c = s->state;
+    if (c->kind == LOG_KIND_WRITER) {
+        Drain(s);
+        g_dropped += GetPipeDropped(&c->pipe);
+    }
+    MarkPipeClosed(&c->pipe, c->pipe.role);
 }
 
 /**
- * @brief Handle LOG_READ: say what a reader wants.
- * @param[in] c The session whose handle was used.
- * @param[in] r The call.
+ * @brief After each pass of the loop: pass new records on to the readers.
+ *
+ * @param[in] ctx Unused.
  */
-static void HandleRead(Client *c, const PortWaitResult *r)
+static void FeedAll(void *ctx)
 {
-    LogReadRequest req;
-    if (r->xlen < sizeof(req)) {
-        ReplyStatus(ERR_BADARG);
-        return;
+    (void)ctx;
+    for (Session *s = g_server.sessions; s; s = s->next) {
+        Client *c = s->state;
+        if (s->started && !s->ended && c->kind == LOG_KIND_READER)
+            Feed(c);
     }
-    memcpy(&req, GetMessageBox(), sizeof(req));
-    if (!c->open || c->kind != LOG_KIND_READER || c->reading || req.min_level > LOG_LEVEL_FATAL ||
-        (req.flags & ~LOG_READ_FOLLOW)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    c->reading = true;
-    c->cursor = req.from_seq;
-    c->min_level = req.min_level;
-    c->follow = (req.flags & LOG_READ_FOLLOW) != 0;
-    CleanSource(c->filter, req.source);
-    c->filter_source = c->filter[0] != '\0';
-    ReplyStatus(ZUZU_OK);
 }
 
-/**
- * @brief Handle LOG_SETLEVEL: one source's minimum level.
- * @param[in] c The session whose handle was used, or NULL for the admin handle.
- * @param[in] r The call.
- */
-static void HandleSetLevel(const Client *c, const PortWaitResult *r)
+/* ---- ops ---- */
+
+static Err OnSetLevel(Request *r, const void *msg)
 {
-    LogLevelRequest req;
-    if (r->xlen < sizeof(req)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&req, GetMessageBox(), sizeof(req));
-    if (req.level > LOG_LEVEL_FATAL + 1) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
+    const LogLevelRequest *req = msg;
     char src[LOG_SOURCE_MAX];
-    CleanSource(src, req.source);
-    if (src[0] == '\0') {
-        if (c) {
-            ReplyStatus(ERR_NOPERM);
-            return;
-        }
-        ReplyStatus(ERR_BADARG);
-        return;
+    CleanSource(src, req->source);
+    if (r->session) {
+        const Client *c = r->session->state;
+        if (memcmp(src, c->source, LOG_SOURCE_MAX) != 0)
+            return ERR_NOPERM;
     }
-    if (c && memcmp(src, c->source, LOG_SOURCE_MAX) != 0) {
-        ReplyStatus(ERR_NOPERM);
-        return;
-    }
-    if (req.level > LOG_LEVEL_FATAL) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
+    if (src[0] == '\0' || req->level > LOG_LEVEL_LAST)
+        return ERR_BADARG;
 
-    SourceLevel *slot = NULL;
+    SourceLevel *entry = NULL;
     for (int i = 0; i < MAX_SOURCE_LEVELS; i++) {
-        SourceLevel *s = &g_src_levels[i];
-        if (s->used && memcmp(s->source, src, LOG_SOURCE_MAX) == 0) {
-            slot = s;
+        SourceLevel *l = &g_levels[i];
+        if (l->used && memcmp(l->source, src, LOG_SOURCE_MAX) == 0) {
+            entry = l;
             break;
         }
-        if (!s->used && !slot)
-            slot = s;
+        if (!l->used && !entry)
+            entry = l;
     }
-    if (!slot) {
-        ReplyStatus(ERR_NOMEM);
-        return;
-    }
-    slot->used = req.level != 0;
-    slot->level = (uint8_t)req.level;
-    memcpy(slot->source, src, LOG_SOURCE_MAX);
-    ReplyStatus(ZUZU_OK);
+    if (!entry)
+        return ERR_NOMEM;
+    entry->used = req->level != 0;
+    entry->level = (uint8_t)req->level;
+    memcpy(entry->source, src, LOG_SOURCE_MAX);
+    return ZUZU_OK;
 }
 
-/** @brief Handle LOG_STATS. */
-static void HandleStats(void)
+static Err OnStats(Request *r, const void *msg)
 {
-    LogStatsReply rep = {.status = ZUZU_OK,
+    (void)msg;
+    LogStatsReply rep = {.sessions = g_server.open,
                          .next_seq = g_seq,
                          .records = g_hist.count + g_crash.count,
-                         .dropped = g_dropped_closed,
+                         .dropped = g_dropped,
                          .malformed = g_malformed};
-    for (int i = 0; i < MAX_SESSIONS; i++) {
-        const Client *c = &g_clients[i];
-        if (!c->in_use)
-            continue;
-        rep.sessions++;
-        if (c->open && c->kind == LOG_KIND_WRITER)
-            rep.dropped += PipeDropped(&c->p);
+    for (const Session *s = g_server.sessions; s; s = s->next) {
+        const Client *c = s->state;
+        if (s->started && c->kind == LOG_KIND_WRITER)
+            rep.dropped += GetPipeDropped(&c->pipe);
     }
-    memcpy(GetMessageBox(), &rep, sizeof(rep));
-    Reply(sizeof(rep), -1);
+    return ReplyMessage(r, &rep, sizeof(rep));
 }
 
-/**
- * @brief Handle LOG_CRASH: keep a record where debug output cannot evict it.
- * @param[in] r The call.
- */
-static void HandleCrash(const PortWaitResult *r)
+static Err OnClaim(Request *r, const void *msg)
 {
-    LogCrashRequest req;
-    if (r->xlen < sizeof(req)) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&req, GetMessageBox(), sizeof(req));
-    if (req.level > LOG_LEVEL_FATAL || req.length > LOG_CRASH_MSG_MAX ||
-        r->xlen < sizeof(req) + req.length) {
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    LogWireHdr h = {.level = req.level, .length = req.length};
-    memcpy(h.source, req.source, LOG_SOURCE_MAX);
-    uint8_t msg[LOG_CRASH_MSG_MAX];
-    memcpy(msg, (const uint8_t *)GetMessageBox() + sizeof(req), req.length);
-    Store(CLIENT_CRASH, &h, msg, &g_crash);
-    ReplyStatus(ZUZU_OK);
+    (void)msg;
+    if (g_admin_claimed)
+        return ERR_BUSY;
+    TRY(ReplyWithHandle(r, NULL, 0, g_admin.port, PERM_SEND));
+    g_admin_claimed = true;
+    return ZUZU_OK;
 }
 
-/** @brief Handle LOG_CLAIM: give the first caller the admin handle. */
-static void HandleClaim(void)
+static Err OnCrash(Request *r, const void *msg)
 {
-    if (g_admin_claimed) {
-        ReplyStatus(ERR_BUSY);
-        return;
-    }
-    SvcResult dup = HandleDuplicate(g_port, PERM_SEND | PERM_TXFR, MARKER_ADMIN);
-    if (dup.r0 != ZUZU_OK) {
-        ReplyStatus(dup.r0);
-        return;
-    }
-    Err status = ZUZU_OK;
-    memcpy(GetMessageBox(), &status, sizeof(status));
-    Err rc = Reply(sizeof(status), (Handle)dup.r1);
-    HandleClose((Handle)dup.r1);
-    if (rc == ZUZU_OK)
-        g_admin_claimed = true;
+    const LogCrashRequest *req = msg;
+    if (req->level > LOG_LEVEL_LAST || req->length > LOG_CRASH_MSG_MAX ||
+        r->len < offsetof(LogCrashRequest, msg) + req->length)
+        return ERR_BADARG;
+    LogWireHdr h = {.level = req->level, .length = req->length};
+    memcpy(h.source, req->source, LOG_SOURCE_MAX);
+    Store(LOG_CLIENT_CRASH, &h, (const uint8_t *)req->msg, &g_crash);
+    return ZUZU_OK;
 }
 
-/**
- * @brief Dispatch one request, by what the handle it came through allows.
- * @param[in] r The call.
- */
-static void HandleRequest(const PortWaitResult *r)
-{
-    uint32_t cmd = 0;
-    if (r->xlen < sizeof(cmd)) {
-        if (r->granted >= 0)
-            HandleClose(r->granted);
-        ReplyStatus(ERR_BADARG);
-        return;
-    }
-    memcpy(&cmd, GetMessageBox(), sizeof(cmd));
+static const Op kOps[] = {
+    {LOG_SETLEVEL, sizeof(LogLevelRequest), OP_SESSION, OnSetLevel},
+    {LOG_STATS, sizeof(ProtoRequest), 0, OnStats},
+    {LOG_CLAIM, sizeof(ProtoRequest), 0, OnClaim},
+};
 
-    bool is_public = r->sender == MARKER_NONE;
-    bool is_admin = r->sender == MARKER_ADMIN;
-    Client *c = (is_public || is_admin) ? NULL : ClientFor(r->sender);
+static const Op kAdminOps[] = {
+    {LOG_SETLEVEL, sizeof(LogLevelRequest), 0, OnSetLevel},
+    {LOG_CRASH, offsetof(LogCrashRequest, msg), 0, OnCrash},
+};
 
-    bool known = cmd == LOG_ATTACH || cmd == LOG_EVENT || cmd == LOG_CLOSE || cmd == LOG_READ ||
-                 cmd == LOG_SETLEVEL || cmd == LOG_STATS || cmd == LOG_CRASH || cmd == LOG_CLAIM;
-    bool allowed = false;
-    switch (cmd) {
-    case LOG_ATTACH:
-    case LOG_CLAIM:
-        allowed = is_public;
-        break;
-    case LOG_EVENT:
-    case LOG_CLOSE:
-    case LOG_READ:
-        allowed = c != NULL;
-        break;
-    case LOG_SETLEVEL:
-        allowed = c != NULL || is_admin;
-        break;
-    case LOG_CRASH:
-        allowed = is_admin;
-        break;
-    case LOG_STATS:
-        allowed = true;
-        break;
-    default:
-        break;
-    }
-    if (!known || !allowed) {
-        if (r->granted >= 0)
-            HandleClose(r->granted);
-        ReplyStatus(known ? ERR_NOPERM : ERR_NOSYS);
-        return;
-    }
-
-    switch (cmd) {
-    case LOG_ATTACH:
-        HandleAttach(r);
-        return;
-    case LOG_EVENT:
-        HandleEvent(c, r);
-        return;
-    default:
-        break;
-    }
-    if (r->granted >= 0)
-        HandleClose(r->granted);
-    switch (cmd) {
-    case LOG_CLOSE:
-        HandleCloseSession(c);
-        return;
-    case LOG_READ:
-        HandleRead(c, r);
-        return;
-    case LOG_SETLEVEL:
-        HandleSetLevel(c, r);
-        return;
-    case LOG_STATS:
-        HandleStats();
-        return;
-    case LOG_CRASH:
-        HandleCrash(r);
-        return;
-    case LOG_CLAIM:
-        HandleClaim();
-        return;
-    default:
-        ReplyStatus(ERR_NOSYS);
-        return;
-    }
-}
+static const SessionClass kSessions = {
+    .state_size = sizeof(Client),
+    .max = MAX_SESSIONS,
+    .shm_min = PIPE_HDR_SIZE + PIPE_SIZE_MIN,
+    .shm_max = MAX_PIPE_SHM,
+    .start_min_len = sizeof(LogStartRequest),
+    .on_start = OnStart,
+    .on_bell = OnBell,
+    .on_close = OnGone,
+};
 
 int main(void)
 {
-    for (int i = 0; i < MAX_SESSIONS; i++)
-        g_clients[i].mem = -1;
-
-    g_port = CreatePort();
-    g_event = CreateEvent();
-    if (g_port < 0 || g_event < 0)
-        return ERR_NOMEM;
-    Err rc = Bind(EVENT_PORT, g_event, g_port, PORT_BIT);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    rc = RegisterService("/svc/log", g_port);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    for (;;) {
-        (void)WaitOnEvent(g_event, TIMEOUT_INFINITE, 0, false);
-
-        for (;;) {
-            PortWaitResult r = WaitOnPort(g_port, TIMEOUT_POLL);
-            if (r.status != ZUZU_OK)
-                break;
-            HandleRequest(&r);
-        }
-
-        ServiceAll();
-    }
+    static Loop loop;
+    TRY(InitLoop(&loop));
+    SetLoopPassHandler(&loop, FeedAll, NULL);
+    TRY(StartServer(&g_admin, &loop,
+                    &(ServerSpec){.ops = kAdminOps, .op_count = OP_COUNT(kAdminOps)}));
+    TRY(StartServer(
+        &g_server, &loop,
+        &(ServerSpec){
+            .name = LOG_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps), .sessions = &kSessions}));
+    return RunLoop(&loop);
 }

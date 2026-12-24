@@ -1,5 +1,5 @@
 zuzu_add_program(fbcons
-  LIBS zuzu::dev zuzu::util
+  LIBS zuzu::tty zuzu::dev zuzu::gfx zuzu::util
   SOURCES
     display.c
     main.c)

@@ -95,53 +95,56 @@ static const Theme k_themes[] = {
     },
 };
 
-uint32_t ThemeCount(void) { return (uint32_t)(sizeof(k_themes) / sizeof(k_themes[0])); }
+uint32_t GetThemeCount(void) { return (uint32_t)(sizeof(k_themes) / sizeof(k_themes[0])); }
 
-const Theme *ThemeAt(uint32_t index) { return index < ThemeCount() ? &k_themes[index] : NULL; }
-
-const Theme *ThemeFind(const char *name)
+const Theme *GetThemeAt(uint32_t index)
 {
-    for (uint32_t i = 0; i < ThemeCount(); i++) {
+    return index < GetThemeCount() ? &k_themes[index] : NULL;
+}
+
+const Theme *FindTheme(const char *name)
+{
+    for (uint32_t i = 0; i < GetThemeCount(); i++) {
         if (strcmp(k_themes[i].name, name) == 0)
             return &k_themes[i];
     }
     return NULL;
 }
 
-Err ThemeSave(const char *name)
+Err SaveTheme(const char *name)
 {
     FsdConn fsd = {0};
-    Err rc = FsdConnect(&fsd, FSD_SHM_DEFAULT);
+    Err rc = ConnectFs(&fsd, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK)
         return rc;
     uint32_t fd;
-    rc = FsdOpen(&fsd, THEME_SETTING_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
+    rc = OpenFile(&fsd, THEME_SETTING_PATH, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
     if (rc == ZUZU_OK) {
         uint32_t put = 0;
-        rc = FsdWrite(&fsd, fd, name, (uint32_t)strlen(name), &put);
-        FsdClose(&fsd, fd);
+        rc = WriteFile(&fsd, fd, name, (uint32_t)strlen(name), &put);
+        CloseFile(&fsd, fd);
     }
-    FsdDetach(&fsd);
+    DisconnectFs(&fsd);
     return rc;
 }
 
-Err ThemeLoadSaved(char *name, uint32_t size)
+Err LoadSavedTheme(char *name, uint32_t size)
 {
     name[0] = '\0';
     if (size < 2)
         return ERR_BADARG;
     FsdConn fsd = {0};
-    Err rc = FsdConnect(&fsd, FSD_SHM_DEFAULT);
+    Err rc = ConnectFs(&fsd, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK)
         return rc;
     uint32_t fd;
     uint32_t got = 0;
-    rc = FsdOpen(&fsd, THEME_SETTING_PATH, FSD_MODE_READ, &fd);
+    rc = OpenFile(&fsd, THEME_SETTING_PATH, FSD_MODE_READ, &fd);
     if (rc == ZUZU_OK) {
-        rc = FsdRead(&fsd, fd, name, size - 1U, &got);
-        FsdClose(&fsd, fd);
+        rc = ReadFile(&fsd, fd, name, size - 1U, &got);
+        CloseFile(&fsd, fd);
     }
-    FsdDetach(&fsd);
+    DisconnectFs(&fsd);
     name[rc == ZUZU_OK ? got : 0] = '\0';
     for (char *p = name; *p; p++) {
         if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {

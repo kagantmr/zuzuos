@@ -7,13 +7,9 @@
 #include <string.h>
 #include <strings.h>
 
-#include <net/nettypes.h>
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <net/socket.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
-#include <zuzu/zuzu.h>
 
 #include "zuzu_netsurf.h"
 
@@ -53,17 +49,14 @@ static bool Server(void)
 {
     if (g_server)
         return true;
-    Handle netd = LookupService("/svc/netd");
-    if (netd < 0)
+    Handle netd;
+    if (FindService(NET_SERVICE, TIMEOUT_POLL, &netd) != ZUZU_OK)
         return false;
-    uint8_t op = NETD_GET_NETIF;
-    uint32_t got = 0;
-    MsgWrite(&op, sizeof(op));
-    Err rc = CallPort(netd, sizeof(op), -1, &got, NULL);
-    NetdNetif nif;
-    if (rc != ZUZU_OK || got < sizeof(nif))
+    NetIf nif;
+    Err rc = GetNetInterface(netd, 0, &nif);
+    CloseHandle(&netd);
+    if (rc != ZUZU_OK)
         return false;
-    MsgRead(&nif, sizeof(nif));
     g_server = nif.dns ? nif.dns : nif.gateway;
     return g_server != 0;
 }
@@ -71,11 +64,10 @@ static bool Server(void)
 static bool Send(Entry *e)
 {
     if (g_sock < 0) {
-        g_sock = SockOpen(SOCK_KIND_UDP);
-        if (g_sock < 0)
+        if (OpenSocket(SOCK_KIND_UDP, &g_sock) != ZUZU_OK)
             return false;
-        if (SockBind(g_sock, 0) != ZUZU_OK) {
-            SockClose(g_sock);
+        if (BindSocket(g_sock, 0) != ZUZU_OK) {
+            CloseSocket(g_sock);
             g_sock = -1;
             return false;
         }
@@ -111,8 +103,8 @@ static bool Send(Entry *e)
     pkt[n++] = CLASS_IN;
 
     e->tries++;
-    e->sent_at = UptimeMs();
-    return SockSendTo(g_sock, g_server, DNS_PORT, pkt, (uint16_t)n) == ZUZU_OK;
+    e->sent_at = GetUptimeMs();
+    return SendSocketTo(g_sock, g_server, DNS_PORT, pkt, (uint16_t)n) == ZUZU_OK;
 }
 
 static uint32_t SkipName(const uint8_t *p, uint32_t len, uint32_t off)
@@ -160,8 +152,8 @@ static void Answer(const uint8_t *p, uint32_t len)
         if (off + rdlen > len)
             break;
         if (type == TYPE_A && rdlen == 4) {
-            e->ip = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
-                    ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
+            e->ip = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) | ((uint32_t)p[off + 2] << 16) |
+                    ((uint32_t)p[off + 3] << 24);
             e->state = ENTRY_DONE;
             return;
         }
@@ -174,11 +166,11 @@ void ResolverPoll(void)
 {
     if (g_sock >= 0) {
         uint8_t pkt[PACKET_MAX];
-        int n;
-        while ((n = SockRecvFrom(g_sock, pkt, sizeof(pkt), NULL, NULL, TIMEOUT_POLL)) > 0)
-            Answer(pkt, (uint32_t)n);
+        uint32_t n;
+        while (RecvSocketFrom(g_sock, pkt, sizeof(pkt), &n, NULL, NULL, TIMEOUT_POLL) == ZUZU_OK)
+            Answer(pkt, n);
     }
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     for (uint32_t i = 0; i < CACHE_N; i++) {
         Entry *e = &g_cache[i];
         if (e->state != ENTRY_PENDING || now - e->sent_at < RETRY_MS)
@@ -206,7 +198,7 @@ static ResolveStatus Query(Entry *e, const char *host)
     strcpy(e->name, host);
     e->state = ENTRY_PENDING;
     e->id = g_next_id++;
-    e->used_at = UptimeMs();
+    e->used_at = GetUptimeMs();
     if (!Send(e)) {
         e->state = ENTRY_FAILED;
         return RESOLVE_FAILED;
@@ -216,7 +208,7 @@ static ResolveStatus Query(Entry *e, const char *host)
 
 ResolveStatus ResolverLookup(const char *host, uint32_t *ip)
 {
-    if (Ipv4ToBytes(host, ip))
+    if (ParseIpv4(host, ip))
         return RESOLVE_DONE;
     if (strlen(host) >= NAME_MAX_LEN)
         return RESOLVE_FAILED;
@@ -225,7 +217,7 @@ ResolveStatus ResolverLookup(const char *host, uint32_t *ip)
         Entry *e = &g_cache[i];
         if (e->state == ENTRY_FREE || strcasecmp(e->name, host) != 0)
             continue;
-        e->used_at = UptimeMs();
+        e->used_at = GetUptimeMs();
         if (e->state == ENTRY_DONE) {
             *ip = e->ip;
             return RESOLVE_DONE;

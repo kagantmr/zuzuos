@@ -1,81 +1,18 @@
 #include "lan9118.h"
-#include <dev/devm.h>
-#include <net/packetring.h>
-#include <net/protocols/nic.h>
-#include <net/protocols/netd.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <driver/device.h>
+#include <net/nic.h>
 #include <string.h>
-#include <zuzu/types.h>
-#include <zuzu/msg.h>
-#include <util/devices.h>
 #include <util/log.h>
-#include <zuzu/service.h>
-#include <zuzu/syspage.h>
-#include <zuzu/zuzu.h>
 
 #define LOG_TAG "lan9118drv"
 
-#define IRQ_BIT (2)
-
-#define IRQ_MASK (1u << IRQ_BIT)
-
-#define TX_DOORBELL_MASK NIC_DOORBELL_TX
-
 static volatile Lan9118Mmio *nic;
-static uint8_t mac[6];
-static char ifname[16];
-static Handle shm_tx_handle = -1, shm_rx_handle = -1;
-static Handle dev_handle = -1;
-static Handle g_doorbell_ev = -1;
-static Handle g_netd_bell = -1;
-static void *shm_tx, *shm_rx;
-static NicRing *rx_ring, *tx_ring;
-
-static uint16_t tx_tag = 0;
+static uint8_t mac[NIC_MAC_LEN];
+static uint16_t tx_tag;
+static NicDrv g_netd;
 static volatile uint32_t *nic_stats;
 
-static Err InitPacketRings(void)
-{
-
-    shm_tx_handle = CreateMem(NIC_SHM_BYTES / 4096, 0); // packet size = 1536, ring_size = 16
-    if (shm_tx_handle < 0) {
-        LOG_ERROR(LOG_TAG, "CreateMem failed: %s", StrToError(shm_tx_handle));
-        return shm_tx_handle;
-    }
-    shm_tx = MemMap(shm_tx_handle, 0, PROT_RW);
-    if (PtrIsErr(shm_tx)) {
-        LOG_ERROR(LOG_TAG, "MemMap on shm_tx failed: %s", StrToError((Err)shm_tx));
-        return (Err)shm_tx;
-    }
-
-    shm_rx_handle = CreateMem(NIC_SHM_BYTES / 4096, 0); // packet size = 1536, ring_size = 16
-    if (shm_rx_handle < 0) {
-        LOG_ERROR(LOG_TAG, "CreateMem failed: %s", StrToError(shm_rx_handle));
-        return shm_rx_handle;
-    }
-    shm_rx = MemMap(shm_rx_handle, 0, PROT_RW);
-    if (PtrIsErr(shm_rx)) {
-        LOG_ERROR(LOG_TAG, "MemMap on shm_rx failed: %s", StrToError((Err)shm_rx));
-        return (Err)shm_rx;
-    }
-
-    // create two offsets
-    rx_ring = (NicRing *)shm_rx;
-    tx_ring = (NicRing *)shm_tx;
-
-    nic_stats = ((NicStatsBlock *)((uint8_t *)shm_rx + NIC_STATS_OFFSET))->stat;
-    memset((void *)nic_stats, 0, sizeof(NicStatsBlock));
-
-    tx_ring->head = 0;
-    tx_ring->tail = 0;
-    rx_ring->head = 0;
-    rx_ring->tail = 0;
-
-    return ZUZU_OK;
-}
-
-static void NicTxFrame(NicFrame *f)
+static void NicTxFrame(const NicFrame *f)
 {
     if ((nic->tx_fifo_inf & 0xFFFFU) < (f->len + 8U)) { // +8 for the two command words
         nic_stats[NIC_STAT_TX_DROPS]++;
@@ -88,7 +25,7 @@ static void NicTxFrame(NicFrame *f)
     nic->tx_data_fifo_port = cmd_a;
     nic->tx_data_fifo_port = cmd_b;
     for (size_t i = 0; i < ((size_t)(f->len + 3) / 4); i++) {
-        nic->tx_data_fifo_port = ((uint32_t *)f->data)[i];
+        nic->tx_data_fifo_port = ((const uint32_t *)f->data)[i];
     }
     nic_stats[NIC_STAT_TX_PACKETS]++;
 }
@@ -119,28 +56,8 @@ static inline void MacCsrWrite(uint8_t index, uint32_t value)
         ;
 }
 
-static Err GetNicHandle(void)
-{
-    static const char *const nic_compat[] = {"smsc,lan9118"};
-    uint32_t matched;
-    dev_handle = RequestDevice(WaitForService("/svc/devsvc"), nic_compat, 1, &matched);
-    if (dev_handle < 0) {
-        LOG_ERROR(LOG_TAG, "RequestDevice failed: %s", StrToError(dev_handle));
-        return dev_handle;
-    }
-
-    nic = (volatile Lan9118Mmio *)MemMap(dev_handle, 0, PROT_RW);
-    if (PtrIsErr((const void *)nic)) {
-        LOG_ERROR(LOG_TAG, "MemMap failed on MMIO: %s", StrToError((Err)nic));
-        return ERR_SYSDOWN;
-    }
-
-    return ZUZU_OK;
-}
-
 static Err Lan9118Setup(void)
 {
-
     if (nic->byte_test != BYTE_TEST_VALUE) {
         LOG_ERROR(LOG_TAG, "byte test failed (0x%08X instead of 0x%08x)", nic->byte_test,
                   BYTE_TEST_VALUE);
@@ -178,203 +95,87 @@ static Err Lan9118Setup(void)
     uint32_t mac_cr = MacCsrRead(MAC_CSR_MAC_CR);
     MacCsrWrite(MAC_CSR_MAC_CR, mac_cr | MAC_CR_RXEN | MAC_CR_TXEN);
 
-    nic->irq_cfg = IRQ_CFG_IRQ_EN | IRQ_CFG_IRQ_POL | IRQ_CFG_IRQ_TYPE;
-    nic->int_en = INT_RSFL;
-
     LOG_INFO(LOG_TAG, "NIC setup OK");
 
     return ZUZU_OK;
 }
 
-static Err InitLan9118Svcs(void)
+/** @brief Throws away the @p len byte packet at the head of the rx FIFO. */
+static void SkipPacket(uint32_t len)
 {
-    Err rc;
-
-    g_doorbell_ev = CreateEvent();
-    if (g_doorbell_ev < 0) {
-        LOG_ERROR(LOG_TAG, "doorbell creation failed: %s", StrToError(g_doorbell_ev));
-        return g_doorbell_ev;
-    }
-
-    rc = BindIrq(g_doorbell_ev, dev_handle, IRQ_BIT);
-    if (rc < 0) {
-        LOG_ERROR(LOG_TAG, "BindIrq failed: %s", StrToError(rc));
-        return rc;
-    }
-
-    return ZUZU_OK;
+    for (uint32_t i = 0; i < (len + 3) / 4; i++)
+        (void)nic->rx_data_fifo_port;
 }
 
-void ServiceIrq(void)
+static void OnIrq(Device *dev, void *ctx)
 {
-
+    (void)dev;
+    (void)ctx;
     nic_stats[NIC_STAT_IRQ]++;
     uint32_t sts = nic->int_sts;
     nic->int_sts = sts; // write back to clear R/WC bits
-    if (sts & INT_RSFL) {
-        /* drain RX FIFO */
-        while ((nic->rx_fifo_inf >> 16) & 0xFF) {
-            uint32_t rx_sts = nic->rx_status_fifo_port;
-            size_t pkt_len = (rx_sts >> 16) & 0x3FFF;
-            if (rx_sts & (1U << 15)) {
-                nic_stats[NIC_STAT_RX_ERRORS]++;
-                uint32_t dwords = (pkt_len + 3) / 4;
-                for (uint32_t i = 0; i < dwords; i++)
-                    (void)nic->rx_data_fifo_port;
-            } else {
-                static _Alignas(4) uint8_t buf[NIC_FRAME_SIZE];
-                if (pkt_len > NIC_FRAME_SIZE) {
-                    nic_stats[NIC_STAT_RX_OVERSIZE]++;
-                    uint32_t dwords = (pkt_len + 3) / 4;
-                    for (uint32_t i = 0; i < dwords; i++)
-                        (void)nic->rx_data_fifo_port;
-                    continue;
-                }
-                uint32_t dwords = (pkt_len + 3) / 4;
-                for (uint32_t i = 0; i < dwords; i++)
-                    ((uint32_t *)buf)[i] = nic->rx_data_fifo_port;
-                int push_rc = PacketRingPush(rx_ring, buf, pkt_len);
-                if (push_rc < 0) {
-                    nic_stats[NIC_STAT_RX_RING_FULL]++;
-                    continue;
-                }
-                nic_stats[NIC_STAT_RX_PACKETS]++;
-                Signal(g_netd_bell, NIC_NETD_DOORBELL, false);
-            }
+    if (!(sts & INT_RSFL))
+        return;
+
+    while ((nic->rx_fifo_inf >> 16) & 0xFF) {
+        static _Alignas(4) uint8_t buf[NIC_FRAME_SIZE];
+        uint32_t rx_sts = nic->rx_status_fifo_port;
+        uint32_t len = (rx_sts >> 16) & 0x3FFF;
+        if (rx_sts & (1U << 15)) {
+            nic_stats[NIC_STAT_RX_ERRORS]++;
+            SkipPacket(len);
+        } else if (len > sizeof(buf)) {
+            nic_stats[NIC_STAT_RX_OVERSIZE]++;
+            SkipPacket(len);
+        } else {
+            for (uint32_t i = 0; i < (len + 3) / 4; i++)
+                ((uint32_t *)buf)[i] = nic->rx_data_fifo_port;
+            PushNicFrame(&g_netd, buf, len);
         }
     }
-
-    IrqRearm(dev_handle);
+    FlushNicFrames(&g_netd);
 }
 
-static void ServiceTx(void)
+static void OnNetd(void *ctx)
 {
-    NicFrame *f;
-    while ((f = PacketRingPeek(tx_ring)) != NULL) {
+    (void)ctx;
+    const NicFrame *f;
+    while ((f = PeekPacket(&g_netd.shm->tx)) != NULL) {
         NicTxFrame(f);
-        PacketRingConsume(tx_ring);
+        ConsumePacket(&g_netd.shm->tx);
     }
 
     while ((nic->tx_fifo_inf >> 16) & 0xFF)
         (void)nic->tx_status_fifo_port;
 }
 
-static Err NetdGrant(Handle netd_port, const MsgWriter *w, Handle h, HandlePerms perms,
-                     SvcResult *out)
+static Err Start(Loop *loop, Device *dev)
 {
-    if (w->ovf)
-        return ERR_OVERFLOW;
+    static const char *const compat[] = {"smsc,lan9118"};
+    TRY(InitLoop(loop));
+    TRY(OpenDevice(dev, compat, 1));
+    nic = dev->regs;
+    TRY(Lan9118Setup());
 
-    SvcResult dup = HandleDuplicate(h, perms | PERM_TXFR, MARKER_NONE);
-    if (dup.r0 != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "duplicate failed (handle %d): %s", h, StrToError((Err)dup.r0));
-        return (Err)dup.r0;
-    }
+    NicDrvSpec spec = {.type = NIC_TYPE_ETH, .loop = loop, .on_bell = OnNetd};
+    memcpy(spec.mac, mac, sizeof(spec.mac));
+    TRY(OpenNicDriver(&g_netd, &spec));
+    nic_stats = g_netd.shm->stats.stat;
+    LOG_INFO(LOG_TAG, "registered with netd as %s", g_netd.name);
 
-    SvcResult r = Call(netd_port, w->off, (Handle)dup.r1);
-    HandleClose((Handle)dup.r1);
-    if (r.r0 != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "handshake call failed: %s", StrToError((Err)r.r0));
-        return (Err)r.r0;
-    }
-
-    Err status;
-    if ((uint32_t)r.r1 < sizeof(status))
-        return ERR_MALFORMED;
-    memcpy(&status, GetMessageBox(), sizeof(status));
-    if (status != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "netd rejected handshake: %s", StrToError(status));
-        return status;
-    }
-
-    if (out)
-        *out = r;
-    return ZUZU_OK;
-}
-
-static Err NetdHandshake(void)
-{
-    Handle netd_port = WaitForService("/svc/netd");
-    if (netd_port < 0) {
-        printf("Couldn't find netd");
-        return ERR_SYSDOWN;
-    }
-
-    uint32_t mac_lo = 0, mac_hi = 0;
-    memcpy(&mac_lo, &mac[0], 4);
-    memcpy(&mac_hi, &mac[4], 2);
-
-    MsgWriter w;
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_INIT);
-    MsgPutU32(&w, mac_lo);
-    MsgPutU32(&w, mac_hi);
-    MsgPutU64(&w, 0);
-    MsgPutByte(&w, NETD_IFTYPE_ETH);
-    Err rc = NetdGrant(netd_port, &w, g_doorbell_ev, PERM_WAIT | PERM_SEND, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE2);
-    rc = NetdGrant(netd_port, &w, shm_tx_handle, PERM_MAP | PERM_WRITE, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    SvcResult reply;
-    MsgWriterInit(&w);
-    MsgPutByte(&w, NETD_DRVHANDSHAKE_STAGE3);
-    rc = NetdGrant(netd_port, &w, shm_rx_handle, PERM_MAP | PERM_WRITE, &reply);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    uint32_t len = (uint32_t)reply.r1 - sizeof(Err);
-    if (len == 0 || len > sizeof(ifname))
-        return ERR_MALFORMED;
-    memcpy(ifname, (const char *)GetMessageBox() + sizeof(Err), len);
-    if (ifname[len - 1] != '\0')
-        return ERR_MALFORMED;
-    g_netd_bell = (Handle)reply.r3;
-    if (g_netd_bell < 0)
-        return ERR_MALFORMED;
-
-    LOG_INFO(LOG_TAG, "registered with netd as %s", ifname);
+    TRY(SetDeviceIrqHandler(dev, loop, OnIrq, NULL));
+    nic->irq_cfg = IRQ_CFG_IRQ_EN | IRQ_CFG_IRQ_POL | IRQ_CFG_IRQ_TYPE;
+    nic->int_en = INT_RSFL;
     return ZUZU_OK;
 }
 
 int main(void)
 {
-    Err retval;
-    retval = GetNicHandle();
-    if (retval != 0)
-        return retval;
-
-    retval = Lan9118Setup();
-    if (retval != 0)
-        return retval;
-
-    retval = InitPacketRings();
-    if (retval != ZUZU_OK)
-        return retval;
-
-    retval = InitLan9118Svcs();
-    if (retval != ZUZU_OK)
-        return retval;
-
-    retval = NetdHandshake();
-    if (retval != ZUZU_OK)
-        return retval;
-
-    for (;;) {
-        EventWaitResult res =
-            WaitOnEvent(g_doorbell_ev, TIMEOUT_INFINITE, IRQ_MASK | TX_DOORBELL_MASK, false);
-        if (res.status != ZUZU_OK)
-            continue;
-        if (res.bits & IRQ_MASK)
-            ServiceIrq();
-        if (res.bits & TX_DOORBELL_MASK)
-            ServiceTx();
-    }
-
-    return 0;
+    static Loop loop;
+    static Device dev;
+    Err rc = Start(&loop, &dev);
+    if (rc == ZUZU_OK)
+        rc = RunLoop(&loop);
+    LOG_ERROR(LOG_TAG, "stopped: %s", StrToError(rc));
+    return rc;
 }

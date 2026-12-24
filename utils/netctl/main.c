@@ -1,48 +1,22 @@
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
-#include <zuzu/zuzu.h>
 
 #define USAGE                                                                                      \
-    "usage: netctl [-S netd-service] route [add a.b.c.d/n|default [via a.b.c.d] dev ifname\n"     \
-    "                                      [metric n] | del a.b.c.d/n|default]\n"         \
+    "usage: netctl [-S netd-service] route [add a.b.c.d/n|default [via a.b.c.d] dev ifname\n"      \
+    "                                      [metric n] | del a.b.c.d/n|default]\n"                  \
     "       netctl [-S netd-service] nat\n"
 
 /** @brief Interface names by slot; lo sits at the slot after the last real one. */
 static char if_names[8][8];
 
-/** @brief Send the @p len byte request in the message box; copy a reply of @p want bytes to
- * @p out, or return netd's Err. */
-static Err NetdCall(Handle netd, uint32_t len, void *out, uint32_t want)
-{
-    uint32_t got = 0;
-    Err rc = CallPort(netd, len, -1, &got, NULL);
-    if (rc != ZUZU_OK)
-        return rc;
-    if (out && got >= want) {
-        memcpy(out, GetMessageBox(), want);
-        return ZUZU_OK;
-    }
-    if (got < sizeof(rc))
-        return ERR_MALFORMED;
-    memcpy(&rc, GetMessageBox(), sizeof(rc));
-    return out && rc == ZUZU_OK ? ERR_MALFORMED : rc;
-}
-
 /** @brief Fill if_names from netd's interface walk. */
 static Err LoadNames(Handle netd)
 {
-    NetdNetif nif;
+    NetIf nif;
     Err rc;
-    for (unsigned i = 0;; i = nif.index + 1) {
-        NetdGetNetif req = {.op = NETD_GET_NETIF, .index = (uint8_t)i};
-        MsgWrite(&req, sizeof(req));
-        rc = NetdCall(netd, sizeof(req), &nif, sizeof(nif));
-        if (rc != ZUZU_OK)
-            break;
+    for (uint32_t i = 0; (rc = GetNetInterface(netd, i, &nif)) == ZUZU_OK; i = nif.index + 1) {
         if (nif.index < sizeof(if_names) / sizeof(if_names[0]))
             memcpy(if_names[nif.index], nif.name, sizeof(if_names[0]) - 1);
     }
@@ -66,33 +40,28 @@ static bool ParseDst(const char *s, Ipv4Addr *dst, uint32_t *prefix_len)
         *prefix_len = 0;
         return true;
     }
-    return Ipv4ParseCidr(s, dst, prefix_len);
+    return ParseIpv4Cidr(s, dst, prefix_len);
 }
 
 /** @brief Print the route table in lookup order. */
 static Err ListRoutes(Handle netd)
 {
     static const char *const origins[] = {"connected", "dhcp", "static", "loopback"};
-    NetdRoute r;
+    NetRoute r;
     Err rc;
-    for (unsigned i = 0;; i++) {
-        NetdGetRoute req = {.op = NETD_ROUTE_GET, .index = (uint8_t)i};
-        MsgWrite(&req, sizeof(req));
-        rc = NetdCall(netd, sizeof(req), &r, sizeof(r));
-        if (rc != ZUZU_OK)
-            break;
+    for (uint32_t i = 0; (rc = GetNetRoute(netd, i, &r)) == ZUZU_OK; i++) {
         if (r.prefix_len == 0)
             printf("default");
         else
             printf("%u.%u.%u.%u/%u", IP4(r.dst), r.prefix_len);
         if (r.gateway)
             printf(" via %u.%u.%u.%u", IP4(r.gateway));
-        const char *dev = r.ifindex < sizeof(if_names) / sizeof(if_names[0]) && if_names[r.ifindex][0]
-                              ? if_names[r.ifindex]
-                              : "?";
+        const char *dev =
+            r.ifindex < sizeof(if_names) / sizeof(if_names[0]) && if_names[r.ifindex][0]
+                ? if_names[r.ifindex]
+                : "?";
         printf(" dev %s proto %s metric %u\n", dev,
-               r.origin < sizeof(origins) / sizeof(origins[0]) ? origins[r.origin] : "?",
-               r.metric);
+               r.origin < sizeof(origins) / sizeof(origins[0]) ? origins[r.origin] : "?", r.metric);
     }
     return rc == ERR_NOENT ? ZUZU_OK : rc;
 }
@@ -101,30 +70,26 @@ static Err ListRoutes(Handle netd)
 static Err ListNat(Handle netd)
 {
     static const char *const states[] = {"new", "established", "closing"};
-    NetdNatStats st;
-    uint8_t op = NETD_NAT_STATS;
-    MsgWrite(&op, sizeof(op));
-    Err rc = NetdCall(netd, sizeof(op), &st, sizeof(st));
+    NetNatStats st;
+    Err rc = GetNatStats(netd, &st);
     if (rc != ZUZU_OK)
         return rc;
     printf("out %u  in %u  filtered %u  no_port %u  full %u\n", st.out, st.in, st.filtered,
            st.no_port, st.full);
     printf("sessions %u  mappings %u\n", st.sessions, st.mappings);
 
-    NetdNatEntry e;
-    for (uint32_t i = 0;; i = e.index + 1) {
-        NetdGetNat req = {.op = NETD_NAT_GET, .index = i};
-        MsgWrite(&req, sizeof(req));
-        rc = NetdCall(netd, sizeof(req), &e, sizeof(e));
-        if (rc != ZUZU_OK)
-            break;
-        const char *proto = e.proto == 1 ? "icmp" : e.proto == 6 ? "tcp" : e.proto == 17 ? "udp" : "?";
+    NetNatEntry e;
+    for (uint32_t i = 0; (rc = GetNatEntry(netd, i, &e)) == ZUZU_OK; i = e.index + 1) {
+        const char *proto = e.proto == 1    ? "icmp"
+                            : e.proto == 6  ? "tcp"
+                            : e.proto == 17 ? "udp"
+                                            : "?";
         printf("%-4s %u.%u.%u.%u:%u ext %u -> %u.%u.%u.%u", proto, IP4(e.lan_ip), e.lan_port,
                e.ext_port, IP4(e.rem_ip));
         if (e.proto != 1)
             printf(":%u", e.rem_port);
         printf(" %s%s %us\n", e.state < 3 ? states[e.state] : "?",
-               e.origin == NETD_NAT_RULE ? " rule" : "", (e.expires_ms + 999) / 1000);
+               e.origin == NET_NAT_RULE ? " rule" : "", (e.expires_ms + 999) / 1000);
     }
     return rc == ERR_NOENT ? ZUZU_OK : rc;
 }
@@ -137,8 +102,8 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
         printf(USAGE);
         return ERR_BADARG;
     }
-    NetdRouteReq req = {.op = add ? NETD_ROUTE_ADD : NETD_ROUTE_DEL};
-    if (!ParseDst(argv[1], &req.dst, &req.prefix_len)) {
+    NetRoute route = {0};
+    if (!ParseDst(argv[1], &route.dst, &route.prefix_len)) {
         printf("netctl: bad destination %s\n", argv[1]);
         return ERR_BADARG;
     }
@@ -154,7 +119,7 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
             return ERR_BADARG;
         }
         if (!strcmp(argv[i], "via")) {
-            if (!Ipv4ToBytes(argv[i + 1], &req.gateway)) {
+            if (!ParseIpv4(argv[i + 1], &route.gateway)) {
                 printf("netctl: bad gateway %s\n", argv[i + 1]);
                 return ERR_BADARG;
             }
@@ -165,7 +130,7 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
             }
         } else if (!strcmp(argv[i], "metric")) {
             char *end;
-            req.metric = (uint32_t)strtoul(argv[i + 1], &end, 10);
+            route.metric = (uint32_t)strtoul(argv[i + 1], &end, 10);
             if (*end) {
                 printf("netctl: bad metric %s\n", argv[i + 1]);
                 return ERR_BADARG;
@@ -179,10 +144,9 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
         printf(USAGE);
         return ERR_BADARG;
     }
-    req.ifindex = add ? (uint8_t)ifindex : 0;
+    route.ifindex = (uint32_t)ifindex;
 
-    MsgWrite(&req, sizeof(req));
-    Err rc = NetdCall(netd, sizeof(req), NULL, 0);
+    Err rc = add ? AddNetRoute(netd, &route) : DeleteNetRoute(netd, route.dst, route.prefix_len);
     if (rc != ZUZU_OK)
         printf("netctl: cannot %s route: %s\n", argv[0], StrToError(rc));
     return rc;
@@ -190,7 +154,7 @@ static Err ChangeRoute(Handle netd, int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    const char *service = "/svc/netd";
+    const char *service = NET_SERVICE;
     if (argc >= 3 && !strcmp(argv[1], "-S")) {
         service = argv[2];
         argc -= 2;
@@ -201,18 +165,19 @@ int main(int argc, char **argv)
         printf(USAGE);
         return ERR_BADARG;
     }
-    Handle netd = LookupService(service);
-    if (netd < 0) {
-        printf("netctl: can't find %s (%d)\n", service, netd);
-        return ERR_SYSDOWN;
+    Handle netd;
+    Err rc = FindService(service, TIMEOUT_POLL, &netd);
+    if (rc != ZUZU_OK) {
+        printf("netctl: can't find %s: %s\n", service, StrToError(rc));
+        return rc;
     }
     if (nat) {
-        Err rc = ListNat(netd);
+        rc = ListNat(netd);
         if (rc != ZUZU_OK)
             printf("netctl: netd call failed: %s\n", StrToError(rc));
         return rc;
     }
-    Err rc = LoadNames(netd);
+    rc = LoadNames(netd);
     if (rc == ZUZU_OK && argc > 2)
         return ChangeRoute(netd, argc - 2, argv + 2);
     if (rc == ZUZU_OK)

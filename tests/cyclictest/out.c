@@ -20,7 +20,7 @@ FsdConn *FsConn(void)
 {
     if (!g_fsd_tried) {
         g_fsd_tried = true;
-        if (FsdConnect(&g_fsd, FSD_SHM_DEFAULT) != ZUZU_OK)
+        if (ConnectFs(&g_fsd, FSD_SHM_DEFAULT) != ZUZU_OK)
             printf("cyclictest: fsd unavailable\n");
     }
     return g_fsd.ready ? &g_fsd : NULL;
@@ -31,15 +31,15 @@ int OutOpen(const char *path)
     FsdConn *c = FsConn();
     if (!c)
         return -1;
-    void *buf = MemMapAnon(OUT_BUF_SIZE, 0, PROT_RW);
-    if (PtrIsErr(buf)) {
+    void *buf = MapAnonMem(OUT_BUF_SIZE, 0, PROT_RW);
+    if (IsErrPtr(buf)) {
         printf("cyclictest: no memory for output buffer\n");
         return -1;
     }
-    Err rc = FsdOpen(c, path, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &g_fd);
+    Err rc = OpenFile(c, path, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &g_fd);
     if (rc != ZUZU_OK) {
         printf("cyclictest: cannot create %s: %d\n", path, (int)rc);
-        MemUnmap(buf);
+        UnmapMem(buf);
         return -1;
     }
     g_buf = buf;
@@ -61,7 +61,7 @@ void OutFlush(void)
     uint32_t done = 0;
     while (done < g_len) {
         uint32_t put = 0;
-        Err rc = FsdWrite(&g_fsd, g_fd, g_buf + done, g_len - done, &put);
+        Err rc = WriteFile(&g_fsd, g_fd, g_buf + done, g_len - done, &put);
         if (rc != ZUZU_OK || put == 0) {
             printf("cyclictest: write failed (%d), output disabled\n", (int)rc);
             g_enabled = false;
@@ -120,9 +120,9 @@ void OutClose(void)
     if (!g_enabled)
         return;
     OutFlush();
-    FsdClose(&g_fsd, g_fd);
+    CloseFile(&g_fsd, g_fd);
     printf("cyclictest: wrote %llu bytes\n", (unsigned long long)g_written);
     g_enabled = false;
-    MemUnmap(g_buf);
+    UnmapMem(g_buf);
     g_buf = NULL;
 }

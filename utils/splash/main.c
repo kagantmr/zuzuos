@@ -17,13 +17,13 @@ int main(int argc, char **argv)
     if (argc < 2)
         return Usage();
     WinConn conn;
-    Err rc = WinConnect(&conn, CONNECT_WAIT_MS);
+    Err rc = ConnectWm(&conn, CONNECT_WAIT_MS);
     if (rc != ZUZU_OK) {
         printf("splash: no window manager: %s\n", StrToError(rc));
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "done") == 0) {
-        rc = WinBootDone(&conn);
+        rc = FinishBoot(&conn);
     } else {
         char text[TEXT_MAX] = "";
         size_t len = 0;
@@ -33,7 +33,7 @@ int main(int argc, char **argv)
                 break;
             len += (size_t)n;
         }
-        rc = WinBootStatus(&conn, text);
+        rc = SetBootStatus(&conn, text);
     }
     if (rc != ZUZU_OK) {
         printf("splash: %s\n", StrToError(rc));

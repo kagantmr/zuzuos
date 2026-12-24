@@ -18,13 +18,13 @@ lv_result_t lv_thread_init(lv_thread_t *thread, const char *const name, lv_threa
     LV_UNUSED(prio);
     thread->callback = callback;
     thread->user_data = user_data;
-    thread->task = ZTaskSpawn(GenericCallback, thread, stack_size);
-    return PtrIsErr(thread->task) ? LV_RESULT_INVALID : LV_RESULT_OK;
+    thread->task = SpawnZTask(GenericCallback, thread, stack_size);
+    return IsErrPtr(thread->task) ? LV_RESULT_INVALID : LV_RESULT_OK;
 }
 
 lv_result_t lv_thread_delete(lv_thread_t *thread)
 {
-    return ZTaskJoin(thread->task, TIMEOUT_INFINITE, NULL) == ZUZU_OK ? LV_RESULT_OK
+    return JoinZTask(thread->task, TIMEOUT_INFINITE, NULL) == ZUZU_OK ? LV_RESULT_OK
                                                                       : LV_RESULT_INVALID;
 }
 
@@ -32,7 +32,7 @@ lv_result_t lv_mutex_init(lv_mutex_t *mutex)
 {
     mutex->owner = 0;
     mutex->depth = 0;
-    return ZoneInit(&mutex->zone) == ZUZU_OK ? LV_RESULT_OK : LV_RESULT_INVALID;
+    return InitZone(&mutex->zone) == ZUZU_OK ? LV_RESULT_OK : LV_RESULT_INVALID;
 }
 
 lv_result_t lv_mutex_lock(lv_mutex_t *mutex)
@@ -42,7 +42,7 @@ lv_result_t lv_mutex_lock(lv_mutex_t *mutex)
         mutex->depth++;
         return LV_RESULT_OK;
     }
-    if (ZoneEnter(&mutex->zone) != ZUZU_OK)
+    if (EnterZone(&mutex->zone) != ZUZU_OK)
         return LV_RESULT_INVALID;
     mutex->owner = self;
     mutex->depth = 1;
@@ -57,23 +57,23 @@ lv_result_t lv_mutex_unlock(lv_mutex_t *mutex)
         return LV_RESULT_INVALID;
     if (--mutex->depth == 0) {
         mutex->owner = 0;
-        ZoneExit(&mutex->zone);
+        ExitZone(&mutex->zone);
     }
     return LV_RESULT_OK;
 }
 
 lv_result_t lv_mutex_delete(lv_mutex_t *mutex)
 {
-    return ZoneDestroy(&mutex->zone) == ZUZU_OK ? LV_RESULT_OK : LV_RESULT_INVALID;
+    return DestroyZone(&mutex->zone) == ZUZU_OK ? LV_RESULT_OK : LV_RESULT_INVALID;
 }
 
 lv_result_t lv_thread_sync_init(lv_thread_sync_t *sync)
 {
     sync->v = false;
-    if (ZoneInit(&sync->zone) != ZUZU_OK)
+    if (InitZone(&sync->zone) != ZUZU_OK)
         return LV_RESULT_INVALID;
-    if (CondVarInit(&sync->cv) != ZUZU_OK) {
-        ZoneDestroy(&sync->zone);
+    if (InitCondVar(&sync->cv) != ZUZU_OK) {
+        DestroyZone(&sync->zone);
         return LV_RESULT_INVALID;
     }
     return LV_RESULT_OK;
@@ -81,20 +81,20 @@ lv_result_t lv_thread_sync_init(lv_thread_sync_t *sync)
 
 lv_result_t lv_thread_sync_wait(lv_thread_sync_t *sync)
 {
-    ZoneEnter(&sync->zone);
+    EnterZone(&sync->zone);
     while (!sync->v)
-        CondVarWait(&sync->cv, &sync->zone);
+        WaitCondVar(&sync->cv, &sync->zone);
     sync->v = false;
-    ZoneExit(&sync->zone);
+    ExitZone(&sync->zone);
     return LV_RESULT_OK;
 }
 
 lv_result_t lv_thread_sync_signal(lv_thread_sync_t *sync)
 {
-    ZoneEnter(&sync->zone);
+    EnterZone(&sync->zone);
     sync->v = true;
-    CondVarSignal(&sync->cv);
-    ZoneExit(&sync->zone);
+    SignalCondVar(&sync->cv);
+    ExitZone(&sync->zone);
     return LV_RESULT_OK;
 }
 
@@ -105,8 +105,8 @@ lv_result_t lv_thread_sync_signal_isr(lv_thread_sync_t *sync)
 
 lv_result_t lv_thread_sync_delete(lv_thread_sync_t *sync)
 {
-    CondVarDestroy(&sync->cv);
-    ZoneDestroy(&sync->zone);
+    DestroyCondVar(&sync->cv);
+    DestroyZone(&sync->zone);
     return LV_RESULT_OK;
 }
 

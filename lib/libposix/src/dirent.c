@@ -19,17 +19,17 @@ struct DIR {
 
 static FsdConn g_dir_conn;
 
-void DirentDetach(void) { FsdDetach(&g_dir_conn); }
+void DirentDetach(void) { DisconnectFs(&g_dir_conn); }
 
 DIR *opendir(const char *path)
 {
-    if (!g_dir_conn.ready && FsdConnect(&g_dir_conn, FSD_SHM_DEFAULT) != ZUZU_OK) {
+    if (!g_dir_conn.ready && ConnectFs(&g_dir_conn, FSD_SHM_DEFAULT) != ZUZU_OK) {
         errno = ENODEV;
         return NULL;
     }
 
     char abs[PATH_MAX_LEN];
-    if (!path || !PathResolve(getenv("PWD"), path, abs, sizeof(abs))) {
+    if (!path || !ResolvePath(getenv("PWD"), path, abs, sizeof(abs))) {
         errno = path ? ENAMETOOLONG : EFAULT;
         return NULL;
     }
@@ -60,7 +60,7 @@ struct dirent *readdir(DIR *d)
 
     if (d->index >= d->count) {
         uint32_t got = 0;
-        if (FsdReadDir(&g_dir_conn, d->path, d->start, d->entries, DIR_BATCH, &got) != ZUZU_OK)
+        if (ReadDirectory(&g_dir_conn, d->path, d->start, d->entries, DIR_BATCH, &got) != ZUZU_OK)
             return NULL;
         if (got == 0)
             return NULL;

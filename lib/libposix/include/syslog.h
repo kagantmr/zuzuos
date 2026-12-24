@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief POSIX system log, backed by logsvc through LogWrite().
+ * @brief POSIX system log, backed by logsvc through WriteLog().
  *
  * Do not include this together with <util/log.h>: both define LOG_DEBUG.
  */

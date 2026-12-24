@@ -10,27 +10,27 @@
 #include <zuzu/tls.h>
 #include <zuzu/zuzu.h>
 
-Err ZoneInit(Zone *z)
+Err InitZone(Zone *z)
 {
     z->locked = 0;
     z->owner = 0;
-    z->event = CreateEvent();
+    z->event = SysCreateEvent();
     if (z->event < 0) {
         return z->event;
     }
     return ZUZU_OK;
 }
 
-Err ZoneDestroy(Zone *z)
+Err DestroyZone(Zone *z)
 {
-    if (HandleDestroy(z->event) != ZUZU_OK)
+    if (DestroyHandle(z->event) != ZUZU_OK)
         return ERR_BUSY;
     z->locked = 0;
     z->owner = 0;
     return ZUZU_OK;
 }
 
-Err ZoneEnter(Zone *z)
+Err EnterZone(Zone *z)
 {
     int c = 0;
     if (atomic_compare_exchange_strong(&z->locked, &c, 1))
@@ -47,14 +47,14 @@ acquired:
     return ZUZU_OK;
 }
 
-void ZoneExit(Zone *z)
+void ExitZone(Zone *z)
 {
     z->owner = 0;
     if (atomic_exchange(&z->locked, 0) == 2)    /* only signal if someone may wait */
         Signal(z->event, 1, false);
 }
 
-Err ZoneTryEnter(Zone *z)
+Err TryEnterZone(Zone *z)
 {
     int c = 0;
     if (!atomic_compare_exchange_strong(&z->locked, &c, 1))

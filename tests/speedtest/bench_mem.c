@@ -82,12 +82,12 @@ static bool MemSetup(void)
     if (g_a)
         return true;
     for (g_cap = MEM_MAX; g_cap >= 256u * 1024u; g_cap /= 2) {
-        void *a = MemMapAnon(g_cap, 0, PROT_RW);
-        if (PtrIsErr(a))
+        void *a = MapAnonMem(g_cap, 0, PROT_RW);
+        if (IsErrPtr(a))
             continue;
-        void *b = MemMapAnon(g_cap, 0, PROT_RW);
-        if (PtrIsErr(b)) {
-            MemUnmap(a);
+        void *b = MapAnonMem(g_cap, 0, PROT_RW);
+        if (IsErrPtr(b)) {
+            UnmapMem(a);
             continue;
         }
         g_a = a;
@@ -107,8 +107,8 @@ static void MemTeardown(void)
 {
     if (!g_a)
         return;
-    MemUnmap(g_a);
-    MemUnmap(g_b);
+    UnmapMem(g_a);
+    UnmapMem(g_b);
     g_a = g_b = NULL;
 }
 

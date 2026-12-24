@@ -2,10 +2,11 @@
  * @file
  * @brief Runs an LVGL program in a wm window (built into liblvgl, lib/lvgl/lv_win.c).
  *
- * LvWinOpen() connects to wm, opens one window, starts LVGL with a display that renders straight
+ * OpenLvWin() connects to wm, opens one window, starts LVGL with a display that renders straight
  * into the window's surface, and adds a pointer and a keypad (the keypad feeds the default group).
- * LvWinRun() runs LVGL until the user closes the window. Event bits 0 to WM_EVT_BITS - 1 belong
- * to the window; a program may wait on bits from LVWIN_FIRST_USER_BIT up with LvWinOnWake().
+ * RunLvWin() runs LVGL until the user closes the window. Event bits below
+ * LVWIN_FIRST_USER_BIT belong to the window; a program may wait on bits from LVWIN_FIRST_USER_BIT
+ * up with SetLvWinWakeHandler().
  */
 
 #ifndef ZGFX_LV_WIN_H
@@ -22,7 +23,7 @@ extern "C" {
 /** @brief First event bit a program may use for its own wake-ups. */
 #define LVWIN_FIRST_USER_BIT 8u
 
-/** @brief Called from LvWinRun() when an event bit fires. */
+/** @brief Called from RunLvWin() when an event bit fires. */
 typedef void (*LvWinWake)(void);
 
 /**
@@ -34,46 +35,47 @@ typedef void (*LvWinWake)(void);
  * @param[in] spec Size, layer, position and title of the window.
  * @return ZUZU_OK or an error.
  */
-Err LvWinOpen(const WinSpec *spec);
+Err OpenLvWin(const WinSpec *spec);
 
 /**
- * @brief Calls @p fn from LvWinRun() whenever event bit @p bit fires.
+ * @brief Calls @p fn from RunLvWin() whenever event bit @p bit fires.
  *
  * @param[in] bit Event bit, LVWIN_FIRST_USER_BIT to 31.
  * @param[in] fn  Function to call, or NULL to stop.
  */
-void LvWinOnWake(uint32_t bit, LvWinWake fn);
+void SetLvWinWakeHandler(uint32_t bit, LvWinWake fn);
 
 /**
  * @brief Calls @p fn whenever wm reports the window list changed.
  *
  * @param[in] fn Function to call, or NULL to stop.
  */
-void LvWinOnWindows(LvWinWake fn);
+void SetLvWinWindowsHandler(LvWinWake fn);
 
 /**
  * @brief Calls @p fn after the program's widgets have switched to a new theme.
  *
  * @param[in] fn Function to call, or NULL to stop.
  */
-void LvWinOnTheme(LvWinWake fn);
+void SetLvWinThemeHandler(LvWinWake fn);
 
 /**
  * @brief Runs LVGL until the user closes the window, then closes it.
  */
-void LvWinRun(void);
+void RunLvWin(void);
 
-/** @brief Makes LvWinRun() close the window and return, as if the user had closed it. */
-void LvWinQuit(void);
+/** @brief Makes RunLvWin() close the window and return, as if the user had closed it. */
+void QuitLvWin(void);
 
-/** @brief The event the window and LvWinOnWake() bits are signalled on. @return The event. */
-Handle LvWinEvent(void);
+/** @brief The event the window and SetLvWinWakeHandler() bits are signalled on. @return The event.
+ */
+Handle GetLvWinEvent(void);
 
 /** @brief The connection to wm. @return The connection. */
-WinConn *LvWinConn(void);
+WinConn *GetLvWinConn(void);
 
 /** @brief The open window. @return The window. */
-Win *LvWinWindow(void);
+Win *GetLvWinWindow(void);
 
 #ifdef __cplusplus
 }

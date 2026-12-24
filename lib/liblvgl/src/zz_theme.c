@@ -245,10 +245,10 @@ static void ApplyCb(lv_theme_t *th, lv_obj_t *obj)
         lv_obj_add_style(obj, &s_button_down, LV_STATE_CHECKED);
         lv_obj_add_event_cb(obj, ButtonBevelCb, LV_EVENT_DRAW_MAIN_END, NULL);
     } else if (lv_obj_check_type(obj, &lv_chart_class) || lv_obj_check_type(obj, &lv_table_class)) {
-        ZzSunken(obj);
+        AddZzSunken(obj);
         lv_obj_add_style(obj, &s_indicator, LV_PART_INDICATOR);
     } else if (lv_obj_check_type(obj, &lv_dropdown_class)) {
-        ZzSunken(obj);
+        AddZzSunken(obj);
         lv_dropdown_set_symbol(obj, NULL);
         lv_obj_add_event_cb(obj, DropdownButtonCb, LV_EVENT_DRAW_MAIN_END, NULL);
     } else if (lv_obj_check_type(obj, &lv_dropdownlist_class)) {
@@ -260,7 +260,7 @@ static void ApplyCb(lv_theme_t *th, lv_obj_t *obj)
     }
 }
 
-void ZzThemeInit(lv_display_t *disp, const Theme *theme)
+void InitZzTheme(lv_display_t *disp, const Theme *theme)
 {
     g_disp = disp;
     g_theme = *theme;
@@ -276,7 +276,7 @@ void ZzThemeInit(lv_display_t *disp, const Theme *theme)
     lv_obj_add_style(lv_display_get_screen_active(disp), &s_screen, 0);
 }
 
-void ZzThemeSet(const Theme *theme)
+void SetZzTheme(const Theme *theme)
 {
     g_theme = *theme;
     FillStyles();
@@ -285,21 +285,21 @@ void ZzThemeSet(const Theme *theme)
     lv_obj_report_style_change(NULL);
 }
 
-const Theme *ZzTheme(void) { return &g_theme; }
+const Theme *GetZzTheme(void) { return &g_theme; }
 
-void ZzAddStyle(lv_obj_t *obj, ZzStyle style)
+void AddZzStyle(lv_obj_t *obj, ZzStyle style)
 {
     if (style < ZZ_STYLE_COUNT)
         lv_obj_add_style(obj, &s_extra[style], 0);
 }
 
-void ZzSunken(lv_obj_t *obj)
+void AddZzSunken(lv_obj_t *obj)
 {
     lv_obj_add_style(obj, &s_field, 0);
     lv_obj_add_event_cb(obj, SunkenBevelCb, LV_EVENT_DRAW_MAIN_END, NULL);
 }
 
-lv_obj_t *ZzRoot(void)
+lv_obj_t *CreateZzRoot(void)
 {
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_pad_all(scr, 10, 0);
@@ -307,7 +307,7 @@ lv_obj_t *ZzRoot(void)
     return scr;
 }
 
-lv_obj_t *ZzGroup(lv_obj_t *parent, const char *title)
+lv_obj_t *CreateZzGroup(lv_obj_t *parent, const char *title)
 {
     lv_obj_t *group = lv_obj_create(parent);
     lv_obj_add_style(group, &s_group, 0);
@@ -322,7 +322,7 @@ lv_obj_t *ZzGroup(lv_obj_t *parent, const char *title)
     return group;
 }
 
-lv_obj_t *ZzKeyValue(lv_obj_t *parent, const char *key)
+lv_obj_t *CreateZzKeyValue(lv_obj_t *parent, const char *key)
 {
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_remove_style_all(row);
@@ -330,7 +330,7 @@ lv_obj_t *ZzKeyValue(lv_obj_t *parent, const char *key)
 
     lv_obj_t *k = lv_label_create(row);
     lv_label_set_text(k, key);
-    ZzAddStyle(k, ZZ_STYLE_DIM);
+    AddZzStyle(k, ZZ_STYLE_DIM);
     lv_obj_align(k, LV_ALIGN_LEFT_MID, 0, 0);
 
     lv_obj_t *v = lv_label_create(row);

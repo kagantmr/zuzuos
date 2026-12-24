@@ -28,7 +28,7 @@ void __zcrt_env_init(int argc, char **argv);
  * @param[in] name Variable name.
  * @return Its value, or NULL if it is not set.
  */
-const char *EnvGet(const char *name);
+const char *GetEnv(const char *name);
 
 /**
  * @brief Returns one environment entry.
@@ -36,7 +36,7 @@ const char *EnvGet(const char *name);
  * @param[in] index Entry number, from 0.
  * @return The "NAME=value" string, or NULL past the last entry.
  */
-const char *EnvAt(uint32_t index);
+const char *GetEnvAt(uint32_t index);
 
 #ifdef __cplusplus
 }

@@ -7,7 +7,7 @@
 #include <string.h>
 #include <util/args.h>
 
-int ArgsParse(Args *out, int argc, char **argv, const ArgSpec *spec)
+int ParseArgs(Args *out, int argc, char **argv, const ArgSpec *spec)
 {
     memset(out, 0, sizeof(*out));
     out->argc = argc;
@@ -66,7 +66,7 @@ int ArgsParse(Args *out, int argc, char **argv, const ArgSpec *spec)
     return 0;
 }
 
-int ArgsHas(const Args *args, const char *name)
+int HasArg(const Args *args, const char *name)
 {
     for (int i = 0; i < args->argc; ++i) {
         if (args->argv[i] && strcmp(args->argv[i], name) == 0)
@@ -75,7 +75,7 @@ int ArgsHas(const Args *args, const char *name)
     return 0;
 }
 
-const char *ArgsGet(const Args *args, const char *name)
+const char *GetArg(const Args *args, const char *name)
 {
     for (int i = 0; i < args->argc - 1; ++i) {
         if (args->argv[i] && strcmp(args->argv[i], name) == 0)
@@ -84,7 +84,7 @@ const char *ArgsGet(const Args *args, const char *name)
     return NULL;
 }
 
-void ArgsUsage(const char *progname, const ArgSpec *spec)
+void PrintArgsUsage(const char *progname, const ArgSpec *spec)
 {
     printf("Usage: %s [options]\n", progname);
     const ArgSpec *p = spec;
