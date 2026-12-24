@@ -2,8 +2,8 @@
 #include <zgfx/zz_theme.h>
 
 #include <string.h>
+#include <time/time.h>
 #include <zuzu/syspage.h>
-#include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 #define LOG_TAG "panel"
@@ -58,11 +58,15 @@ static void UpdateTray(lv_timer_t *timer)
 {
     (void)timer;
     const Syspage *sp = (const Syspage *)SYSPAGE;
-    uint32_t secs = (uint32_t)(UptimeMs() / 1000U);
     uint32_t used_mb = (sp->mem_total_kb - sp->mem_free_kb) / 1024U;
-    lv_label_set_text_fmt(g_tray, LV_SYMBOL_SD_CARD " %u MB     %02u:%02u:%02u", (unsigned)used_mb,
-                          (unsigned)(secs / 3600U), (unsigned)(secs / 60U % 60U),
-                          (unsigned)(secs % 60U));
+    char clock[16] = "--:--:--";
+    int64_t now_us;
+    if (TimeRead(&now_us)) {
+        uint32_t secs = (uint32_t)(now_us / 1000000 % 86400);
+        lv_snprintf(clock, sizeof(clock), "%02u:%02u:%02u UTC", (unsigned)(secs / 3600U),
+                    (unsigned)(secs / 60U % 60U), (unsigned)(secs % 60U));
+    }
+    lv_label_set_text_fmt(g_tray, LV_SYMBOL_SD_CARD " %u MB     %s", (unsigned)used_mb, clock);
 }
 
 static void Separator(lv_obj_t *bar)
