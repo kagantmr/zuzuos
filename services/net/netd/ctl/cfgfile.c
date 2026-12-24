@@ -57,14 +57,14 @@ static const char *ParseIf(char **word, int words)
     if (words < 3 || !CopyName(e.name, word[1]))
         return "want: if <name> dhcp|<a.b.c.d/n> [nat] [forward]";
     if (!strcmp(word[2], "dhcp"))
-        e.flags = NETD_IF_F_DHCP;
+        e.flags = NET_IF_F_DHCP;
     else if (!Ipv4ParseCidr(word[2], &e.ip, &e.prefix_len) || !e.ip)
         return "bad address";
     for (int i = 3; i < words; i++) {
         if (!strcmp(word[i], "nat"))
-            e.flags |= NETD_IF_F_NAT;
+            e.flags |= NET_IF_F_NAT;
         else if (!strcmp(word[i], "forward"))
-            e.flags |= NETD_IF_F_FORWARD;
+            e.flags |= NET_IF_F_FORWARD;
         else
             return "unknown option";
     }
@@ -170,7 +170,7 @@ void NetCfgLoad(const char *service)
         LOG_INFO(LOG_TAG, "config from %s", path);
         return;
     }
-    bool defaults = !strcmp(service, NETD_DEFAULT_SERVICE);
+    bool defaults = !strcmp(service, NET_SERVICE);
     if (defaults)
         g_cfg = netcfg_default;
     LOG_INFO(LOG_TAG, "no %s (%s), %s", path, StrToError(rc),

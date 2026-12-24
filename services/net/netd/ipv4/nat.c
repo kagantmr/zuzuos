@@ -2,9 +2,9 @@
 #include "base/globals.h"
 #include "base/netrand.h"
 #include "base/timer.h"
-#include "tcp/tcp.h"
 #include "ipv4/icmp.h"
 #include "ipv4/ip.h"
+#include "tcp/tcp.h"
 #include <convert.h>
 #include <stddef.h>
 #include <string.h>
@@ -554,7 +554,7 @@ NatVerdict NatInbound(uint8_t *pkt, uint16_t len)
     return NAT_FORWARD;
 }
 
-bool NatEntryAt(uint32_t from, NetdNatEntry *out)
+bool NatEntryAt(uint32_t from, NetNatEntry *out)
 {
     uint32_t now = NetNowMs();
     for (uint32_t i = from; i < NAT_SESSIONS; i++) {
@@ -578,7 +578,7 @@ bool NatEntryAt(uint32_t from, NetdNatEntry *out)
     return false;
 }
 
-void NatStatsGet(NetdNatStats *out)
+void NatStatsGet(NetNatStats *out)
 {
     memset(out, 0, sizeof(*out));
     out->out = g_out;

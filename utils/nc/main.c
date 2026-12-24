@@ -50,11 +50,7 @@ static bool NcSend(const uint8_t *buf, uint32_t len)
             buf += chunk;
             len -= chunk;
         } else {
-            int n = SockSend(g_nc.sock, buf, len);
-            if (n <= 0)
-                return false;
-            buf += n;
-            len -= (uint32_t)n;
+            return SockSend(g_nc.sock, buf, len) == ZUZU_OK;
         }
     }
     return true;
@@ -84,12 +80,14 @@ static void SocketWorker(void *arg)
     (void)arg;
     uint8_t buf[2048];
     while (!g_done) {
-        int n = g_nc.udp ? SockRecvFrom(g_nc.sock, buf, sizeof(buf), NULL, NULL, TIMEOUT_INFINITE)
-                         : SockRecv(g_nc.sock, buf, sizeof(buf), TIMEOUT_INFINITE);
-        if (n < 0 || (n == 0 && !g_nc.udp))
+        uint32_t n;
+        Err rc = g_nc.udp
+                     ? SockRecvFrom(g_nc.sock, buf, sizeof(buf), &n, NULL, NULL, TIMEOUT_INFINITE)
+                     : SockRecv(g_nc.sock, buf, sizeof(buf), &n, TIMEOUT_INFINITE);
+        if (rc != ZUZU_OK || (n == 0 && !g_nc.udp))
             break;
         if (n > 0)
-            StdioWrite(1, buf, (size_t)n);
+            StdioWrite(1, buf, n);
     }
     g_done = true;
 }
@@ -129,13 +127,13 @@ int main(int argc, char **argv)
         return ERR_BADARG;
     }
 
-    g_nc.sock = SockOpen(g_nc.udp ? SOCK_KIND_UDP : SOCK_KIND_TCP);
-    if (g_nc.sock < 0) {
-        printf("nc: cannot open a socket: %s\n", StrToError((Err)g_nc.sock));
-        return g_nc.sock;
+    Err rc = SockOpen(g_nc.udp ? SOCK_KIND_UDP : SOCK_KIND_TCP, &g_nc.sock);
+    if (rc != ZUZU_OK) {
+        printf("nc: cannot open a socket: %s\n", StrToError(rc));
+        return rc;
     }
-    Err rc = g_nc.udp ? SockBind(g_nc.sock, 0)
-                      : SockConnect(g_nc.sock, g_nc.ip, g_nc.port, TIMEOUT_INFINITE);
+    rc = g_nc.udp ? SockBind(g_nc.sock, 0)
+                  : SockConnect(g_nc.sock, g_nc.ip, g_nc.port, TIMEOUT_INFINITE);
     if (rc != ZUZU_OK) {
         printf("nc: %s failed: %s\n", g_nc.udp ? "bind" : "connect", StrToError(rc));
         SockClose(g_nc.sock);

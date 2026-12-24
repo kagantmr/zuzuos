@@ -4,13 +4,13 @@
  */
 
 #include <convert.h>
-#include <ztask/ztask.h>
 #include <msg/server.h>
 #include <net/nettypes.h>
 #include <net/socket.h>
 #include <proto/time.h>
 #include <rnd/rnd.h>
 #include <string.h>
+#include <ztask/ztask.h>
 #include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
@@ -49,7 +49,7 @@ typedef struct {
 _Static_assert(sizeof(NtpPacket) == 48, "NtpPacket size");
 
 static Ipv4Addr g_server; /* network byte order */
-static Shm g_shm; /* holds the TimePage */
+static Shm g_shm;         /* holds the TimePage */
 static TimePage *g_page;
 
 /** @brief Publish a new offset between Unix time and uptime. */
@@ -102,11 +102,12 @@ static Err SyncOnce(int sock, Handle rnd)
             return ERR_TIMEOUT;
         uint32_t ip = 0;
         uint16_t port = 0;
-        int n = SockRecvFrom(sock, &rep, sizeof(rep), &ip, &port, (Duration)(deadline - now));
+        uint32_t n;
+        rc = SockRecvFrom(sock, &rep, sizeof(rep), &n, &ip, &port, (Duration)(deadline - now));
         t4 = (int64_t)UptimeUs();
-        if (n < 0)
-            return (Err)n;
-        if (n == (int)sizeof(rep) && ip == g_server && port == NTP_PORT &&
+        if (rc != ZUZU_OK)
+            return rc;
+        if (n == sizeof(rep) && ip == g_server && port == NTP_PORT &&
             memcmp(rep.orig, req.tx, sizeof(rep.orig)) == 0)
             break;
     }
@@ -129,14 +130,15 @@ static void SyncMain(void *arg)
 {
     (void)arg;
     Handle rnd = WaitForService(RND_SERVICE);
-    HandleClose(WaitForService("/svc/netd"));
+    HandleClose(WaitForService(NET_SERVICE));
 
-    int sock = SockOpen(SOCK_KIND_UDP);
-    if (sock < 0) {
-        LOG_ERROR(LOG_TAG, "Couldn't create socket: %s", StrToError(sock));
+    int sock;
+    Err rc = SockOpen(SOCK_KIND_UDP, &sock);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "Couldn't create socket: %s", StrToError(rc));
         return;
     }
-    Err rc = SockBind(sock, 0);
+    rc = SockBind(sock, 0);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "Couldn't bind socket: %s", StrToError(rc));
         SockClose(sock);
@@ -147,7 +149,8 @@ static void SyncMain(void *arg)
     bool synced = false;
     for (;;) {
         if (SyncOnce(sock, rnd) == ZUZU_OK) {
-            if (!synced) LOG_INFO(LOG_TAG, "Synchronized time");
+            if (!synced)
+                LOG_INFO(LOG_TAG, "Synchronized time");
             retry = 2000;
             synced = true;
             Sleep(3600 * 1000); // 1 hour
@@ -175,9 +178,8 @@ static Err Start(Server *server, Loop *loop)
     TRY(ShmCreate(&g_shm, sizeof(TimePage)));
     g_page = g_shm.ptr;
     TRY(LoopInit(loop));
-    TRY(ServerStart(
-        server, loop,
-        &(ServerSpec){.name = TIME_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)}));
+    TRY(ServerStart(server, loop,
+                    &(ServerSpec){.name = TIME_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)}));
     return ZTaskSpawnDetached(SyncMain, NULL, 0);
 }
 

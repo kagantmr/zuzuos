@@ -1,21 +1,22 @@
 #ifndef DRIVERS_GENETV5DRV_NETD_H
 #define DRIVERS_GENETV5DRV_NETD_H
 
-#include <zuzu/types.h>
+#include <loop/loop.h>
+#include <stdbool.h>
 
-/** @brief Create the shared packet rings and register with netd over the shared event. */
-Err ConnectToNetd(void);
-/** @brief Unmap and close the packet rings and netd's doorbell, if they exist. */
-void NetdDisconnect(void);
-/** @brief Move up to the budget received frame into netd's RX ring and ring its doorbell. */
+/** @brief Give the interface to netd; @p on_bell runs when netd has frames or a new filter. */
+Err ConnectToNetd(Loop *loop, LoopFn on_bell);
+/** @brief Hand received frames to netd; true if more are waiting. */
 bool NetdRx(void);
-/** @brief Hand queued frames from netd's TX ring to the hardware; ERR_BUSY if some had to wait. */
+/** @brief Hand queued frames from netd to the hardware; ERR_BUSY if some had to wait. */
 Err NetdTx(void);
-/** @brief Publish g_genet.link_up to netd and ring its link doorbell. */
+/** @brief Tell netd g_genet.link_up. */
 void NetdReportLink(void);
-/** @brief Copy the driver counters into the stats block netd reads. */
+/** @brief Copy the driver counters into the ones netd reads. */
 void NetdSyncStats(void);
-/** @brief Program the MAC address filter and promiscuous mode from netd's control block. */
-void NetdApplyCntl(void);
+/** @brief Program the MAC address filter for broadcasts and our own address only. */
+void NetdInitFilter(void);
+/** @brief Program the MAC address filter if netd changed it. */
+void NetdApplyFilter(void);
 
 #endif /* DRIVERS_GENETV5DRV_NETD_H */

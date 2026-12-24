@@ -1,34 +1,46 @@
+/**
+ * @file session.h
+ *
+ * @brief Handlers for the SOCK_* ops. Each program has one session, which owns its sockets.
+ */
+
 #ifndef NETD_SESSION_H
 #define NETD_SESSION_H
 
-#include <net/socket.h>
-#include <zuzu/types.h>
-#include <zuzu/zuzu.h>
 #include <list.h>
+#include <msg/session.h>
+#include <proto/socket.h>
 
-#define SESSION_MAX 29
+/** @brief Most programs using sockets at once. */
+#define SESSION_MAX 64
+/** @brief Most sockets one program can hold. */
 #define SESSION_SOCKETS_MAX 64
 
+/** @brief What netd keeps in Session.state. */
 typedef struct {
-    bool in_use;
-    ListHead sockets;
-    uint32_t nsockets;
-    Marker owner;
-    Handle live;
-    Handle app_event;
-    uint32_t app_bit;
-    bool dirty;
-} Session;
+    ListHead sockets;  /**< The program's sockets. */
+    uint32_t nsockets; /**< How many there are. */
+} SessionSockets;
 
-Err SessionInit(Handle doorbell_event);
+/** @brief The sockets of session @p s. */
+static inline SessionSockets *SocketsOf(const Session *s) { return s->state; }
 
-/* True when the call was a socket command and has been answered. */
-bool SessionHandle(const PortWaitResult *call);
-void SessionSocketCount(int slot, int delta);
-void SessionKick(int slot);
-bool SessionSocketsFull(int slot);
-ListHead *SessionSockets(int slot);
-void SessionDoorbell(EventWord bits);
-void SessionReapDead(void);
+/** @brief How sessions of programs work. */
+extern const SessionClass session_class;
 
-#endif
+/** @brief SOCK_OPEN. */
+Err OpSockOpen(Request *r, const void *msg);
+/** @brief SOCK_BIND. */
+Err OpSockBind(Request *r, const void *msg);
+/** @brief SOCK_LISTEN. */
+Err OpSockListen(Request *r, const void *msg);
+/** @brief SOCK_CONNECT. */
+Err OpSockConnect(Request *r, const void *msg);
+/** @brief SOCK_ACCEPT. */
+Err OpSockAccept(Request *r, const void *msg);
+/** @brief SOCK_SETOPT. */
+Err OpSockSetOpt(Request *r, const void *msg);
+/** @brief SOCK_CLOSE. */
+Err OpSockClose(Request *r, const void *msg);
+
+#endif /* NETD_SESSION_H */

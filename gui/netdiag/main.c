@@ -1,11 +1,8 @@
 #include <zgfx/lv_win.h>
 #include <zgfx/zz_theme.h>
 
-#include <net/nettypes.h>
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
@@ -48,31 +45,19 @@ static lv_obj_t *g_chart;
 static lv_chart_series_t *g_rx;
 static lv_chart_series_t *g_tx;
 static lv_obj_t *g_table;
-static NetdNetif g_prev;
+static NetIf g_prev;
 static uint64_t g_prev_ms;
 static bool g_have_prev;
 static bool g_bytes;
 
-static Err GetNetif(NetdNetif *nif)
+static Err GetNetif(NetIf *nif)
 {
-    if (g_netd < 0) {
-        g_netd = LookupService("/svc/netd");
-        if (g_netd < 0)
-            return ERR_NOENT;
-    }
-    uint8_t op = NETD_GET_NETIF;
-    MsgWrite(&op, sizeof(op));
-    uint32_t got = 0;
-    Err rc = CallPort(g_netd, sizeof(op), -1, &got, NULL);
-    if (rc != ZUZU_OK) {
-        HandleClose(g_netd);
-        g_netd = -1;
-        return rc;
-    }
-    if (got < sizeof(*nif))
-        return ERR_MALFORMED;
-    memcpy(nif, GetMessageBox(), sizeof(*nif));
-    return ZUZU_OK;
+    if (g_netd < 0)
+        TRY(ServiceFind(NET_SERVICE, TIMEOUT_POLL, &g_netd));
+    Err rc = NetIfGet(g_netd, 0, nif);
+    if (rc == ERR_DEAD)
+        HandleDrop(&g_netd);
+    return rc;
 }
 
 static void SetIp(lv_obj_t *label, Ipv4Addr ip)
@@ -101,7 +86,7 @@ static void Rescale(void)
     lv_chart_set_axis_range(g_chart, LV_CHART_AXIS_PRIMARY_Y, 0, top + top / 5);
 }
 
-static void FillTable(const NetdNetif *n)
+static void FillTable(const NetIf *n)
 {
     uint32_t row = 0;
     for (uint32_t i = 0; i < NIC_STAT_COUNT; i++) {
@@ -116,7 +101,7 @@ static void FillTable(const NetdNetif *n)
 static void Sample(lv_timer_t *timer)
 {
     (void)timer;
-    NetdNetif n;
+    NetIf n;
     if (GetNetif(&n) != ZUZU_OK) {
         lv_label_set_text(g_link, "netd not reachable");
         lv_obj_set_style_text_color(g_link, ZzColor(ZzTheme()->bad), 0);

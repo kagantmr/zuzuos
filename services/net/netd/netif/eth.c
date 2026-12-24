@@ -1,10 +1,10 @@
 #include "netif/eth.h"
 #include "base/globals.h"
-#include "ipv4/ip.h"
 #include "ipv4/arp.h"
-#include <net/protocols/nic.h>
-#include <stdio.h>
+#include "ipv4/ip.h"
 #include "netif/netif.h"
+#include <proto/nic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zuzu/zuzu.h>
@@ -49,7 +49,5 @@ int EthSendFrame(TxFrame *f, MacAddr dst_mac, uint16_t ethertype)
     /* Header lands at slot->data[0], the whole frame is now contiguous. */
     f->slot->len = TxFrameLen(f);
     PacketRingCommit(f->nif->drv.tx_ring);
-    if (f->nif->drv.doorbell < 0)
-        return ZUZU_OK;
-    return Signal(f->nif->drv.doorbell, NIC_DOORBELL_TX, false);
+    return f->nif->drv.session ? SessionRing(f->nif->drv.session) : ZUZU_OK;
 }

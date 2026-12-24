@@ -2,11 +2,8 @@
 #include <zgfx/zz_theme.h>
 
 #include <fs/fsd_client.h>
-#include <net/nettypes.h>
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
 #define SETUP_DONE_PATH "/settings/setup"
@@ -110,17 +107,12 @@ static void NetRefresh(lv_timer_t *timer)
     (void)timer;
     if (g_net_labels[0] == NULL)
         return;
-    if (g_netd < 0)
-        g_netd = LookupService("/svc/netd");
-    NetdNetif nif;
-    uint8_t op = NETD_GET_NETIF;
-    uint32_t got = 0;
-    Err rc = ERR_NOENT;
-    if (g_netd >= 0) {
-        MsgWrite(&op, sizeof(op));
-        rc = CallPort(g_netd, sizeof(op), -1, &got, NULL);
-        if (rc == ZUZU_OK && got < sizeof(nif))
-            rc = ERR_MALFORMED;
+    NetIf nif;
+    Err rc = g_netd >= 0 ? ZUZU_OK : ServiceFind(NET_SERVICE, TIMEOUT_POLL, &g_netd);
+    if (rc == ZUZU_OK) {
+        rc = NetIfGet(g_netd, 0, &nif);
+        if (rc == ERR_DEAD)
+            HandleDrop(&g_netd);
     }
     if (rc != ZUZU_OK) {
         lv_label_set_text(g_net_labels[0], "No network service is running.");
@@ -128,7 +120,6 @@ static void NetRefresh(lv_timer_t *timer)
         lv_label_set_text(g_net_labels[2], "");
         return;
     }
-    memcpy(&nif, GetMessageBox(), sizeof(nif));
     char ip[20];
     Ipv4ToStr(nif.ip, ip);
     lv_label_set_text_fmt(g_net_labels[0], "Adapter: %s", nif.name[0] ? nif.name : "none");

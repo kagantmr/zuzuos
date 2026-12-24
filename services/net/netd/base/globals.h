@@ -3,11 +3,11 @@
 
 #include <net/nettypes.h>
 #include <net/packetring.h>
-#include <net/protocols/nic.h>
+#include <proto/nic.h>
 #include <stdbool.h>
-#include <zuzu/types.h>
 #include <zuzu/err.h>
 #include <zuzu/syspage.h>
+#include <zuzu/types.h>
 #include <zuzu/uptime.h>
 
 #define BROADCAST_MAC {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
@@ -47,8 +47,5 @@ static inline bool RateAllow(RateLimiter *rl, uint32_t rate, uint32_t burst)
     rl->tokens--;
     return true;
 }
-
-extern Handle g_svc_port;
-extern Handle g_event;
 
 #endif

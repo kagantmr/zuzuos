@@ -1,4 +1,3 @@
-#include "dev/devm.h"
 #include "genet.h"
 #include "netd.h"
 #include <mbox/mbox.h>
@@ -7,24 +6,18 @@
 
 #define DMA_STOP_TIMEOUT_MS 10
 
-Genet g_genet = {.dev = -1, .event = -1};
+Genet g_genet;
 
-static const char *compats[1] = {"brcm,bcm2711-genet-v5"};
+static const char *const compats[1] = {"brcm,bcm2711-genet-v5"};
 
 Err MapRegs(void)
 {
-    g_genet.dev = RequestDevice(WaitForService("/svc/devsvc"), compats, 1, NULL);
-    if (g_genet.dev < 0) {
-        LOG_ERROR(LOG_TAG, "RequestDevice failed: %s", StrToError(g_genet.dev));
-        return g_genet.dev;
+    Err rc = DeviceOpen(&g_genet.dev, compats, 1);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "DeviceOpen failed: %s", StrToError(rc));
+        return rc;
     }
-
-    void *va = MemMap(g_genet.dev, 0, PROT_RW);
-    if (PtrIsErr(va)) {
-        LOG_ERROR(LOG_TAG, "MemMap failed: %s", StrToError((Err)(VirtAddr)va));
-        return (Err)(VirtAddr)va;
-    }
-    g_genet.base = va;
+    g_genet.base = (uint8_t *)g_genet.dev.regs;
     g_genet.sys = (GenetSys *)(g_genet.base + GENET_SYS_OFF);
     g_genet.ext = (GenetExt *)(g_genet.base + GENET_EXT_OFF);
     g_genet.rbuf = (GenetRbuf *)(g_genet.base + GENET_RBUF_OFF);
@@ -88,10 +81,10 @@ Err DmaReclaim(void)
     size_t count = 0;
     Err rc;
     for (;;) {
-        r = HandleQueryAt(g_genet.dev, QUERY_DMA_ID, 0);
+        r = HandleQueryAt(g_genet.dev.handle, QUERY_DMA_ID, 0);
         if (r.r0 != ZUZU_OK)
             break;
-        if ((rc = DmaUnmap(g_genet.dev, r.r1)) != ZUZU_OK) {
+        if ((rc = DmaUnmap(g_genet.dev.handle, r.r1)) != ZUZU_OK) {
             return (rc);
         }
         count++;
@@ -106,20 +99,8 @@ void GenetShutdown(void)
 {
     if (g_genet.intrl2_0)
         g_genet.intrl2_0->mask_set = GENET_IRQ_ALL;
-    if (g_genet.tdma && g_genet.rdma)
-        DmaStop();
-    NetdDisconnect();
-    if (g_genet.dev >= 0)
+    if (g_genet.tdma && g_genet.rdma && DmaStop() == ZUZU_OK)
         DmaReclaim();
-    GenetTxFree();
-    GenetRxFree();
-    if (g_genet.event >= 0)
-        HandleClose(g_genet.event);
-    if (g_genet.base)
-        MemUnmap(g_genet.base);
-    if (g_genet.dev >= 0)
-        HandleClose(g_genet.dev);
-    g_genet = (Genet){.dev = -1, .event = -1};
 }
 
 void ExtPowerUp(void)

@@ -61,7 +61,7 @@ file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)
 zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include DEPS msg)
 
 file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
-zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
+zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include DEPS msg)
 
 file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
 zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)

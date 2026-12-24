@@ -1,47 +1,23 @@
 #include "genet.h"
 #include <util/log.h>
 
-static Handle g_rx_buf_h = -1;
-static uint8_t *g_rx_buf = NULL;
+static DmaBuf g_rx_buf;
 static uint32_t g_rx_cons = 0;
 static uint32_t g_rx_slot = 0;
-static uintptr_t g_rx_bus = 0;
 
 Err GenetRxInit(void)
 {
     g_genet.rx_ring = (GenetRxRing *)(g_genet.base + GENET_RRING16_OFF);
     g_genet.rx_desc = (GenetDesc *)(g_genet.base + GENET_RDESC_OFF);
 
-    g_rx_buf_h = CreateMem(GENET_BUF_PAGES, MEM_CONTIG);
-    if (g_rx_buf_h < 0) {
-        LOG_ERROR(LOG_TAG, "CreateMem failed: %s", StrToError(g_rx_buf_h));
-        return g_rx_buf_h;
+    Err rc = DmaBufCreate(&g_rx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_FROM_DEVICE, true);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "rx buffer failed: %s", StrToError(rc));
+        return rc;
     }
-    DmaMapResult res = DmaMap(g_genet.dev, g_rx_buf_h, 0, GENET_BUF_BYTES, DMA_FROM_DEVICE);
-    if (res.status != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "DmaMap failed: %s", StrToError(res.status));
-        return res.status;
-    }
-    g_rx_bus = res.bus_addr;
-    void *va = MemMap(g_rx_buf_h, 0, PROT_RW);
-    if (PtrIsErr(va)) {
-        LOG_ERROR(LOG_TAG, "MemMap of rx buffer failed: %s", StrToError((Err)(VirtAddr)va));
-        return (Err)(VirtAddr)va;
-    }
-    g_rx_buf = va;
 
     GenetRxRingStart();
     return ZUZU_OK;
-}
-
-void GenetRxFree(void)
-{
-    if (g_rx_buf)
-        MemUnmap(g_rx_buf);
-    if (g_rx_buf_h >= 0)
-        HandleClose(g_rx_buf_h);
-    g_rx_buf = NULL;
-    g_rx_buf_h = -1;
 }
 
 void GenetRxRingStart(void)
@@ -61,7 +37,7 @@ void GenetRxRingStart(void)
     g_genet.rdma->ring_cfg = DMA_RING16_CFG_EN;
 
     for (uint32_t i = 0; i < GENET_RING_SIZE; i++) {
-        g_genet.rx_desc[i].addr_lo = (uint32_t)g_rx_bus + (i * GENET_BUF_SIZE);
+        g_genet.rx_desc[i].addr_lo = (uint32_t)g_rx_buf.bus + (i * GENET_BUF_SIZE);
         g_genet.rx_desc[i].addr_hi = 0;
         g_genet.rx_desc[i].length_status = (GENET_BUF_SIZE << DESC_LEN_SHIFT) | DESC_OWN;
     }
@@ -88,12 +64,13 @@ bool GenetRxPoll(GenetRxFn fn)
             len > GENET_BUF_SIZE) {
             g_genet.rx_errors++;
             LOG_DEBUG(LOG_TAG, "rx drop: status %04x len %u", ls & 0xffff, len);
-        } else if (DmaSync(g_genet.dev, g_rx_bus + (g_rx_slot * GENET_BUF_SIZE),
-                           GENET_SYNC_LEN(len), DMA_SYNC_FOR_CPU) != ZUZU_OK) {
+        } else if (DmaBufToCpu(&g_rx_buf, g_rx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)) !=
+                   ZUZU_OK) {
             g_genet.rx_errors++;
         } else {
             g_genet.rx_packets++;
-            fn(g_rx_buf + (g_rx_slot * GENET_BUF_SIZE) + GENET_RX_PAD, len - GENET_RX_PAD);
+            fn((uint8_t *)g_rx_buf.shm.ptr + (g_rx_slot * GENET_BUF_SIZE) + GENET_RX_PAD,
+               len - GENET_RX_PAD);
         }
 
         g_rx_slot = (g_rx_slot + 1) % GENET_RING_SIZE;

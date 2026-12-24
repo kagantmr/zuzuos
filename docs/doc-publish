@@ -7,7 +7,6 @@ lib/libzuzu/include/zuzu/*.h
 lib/libztask/include/ztask/*.h
 lib/libutil/include/util/*.h
 lib/libnet/include/net/*.h
-lib/libnet/include/net/protocols/*.h
 lib/libfs/include/fs/*.h
 lib/libloop/include/loop/*.h
 lib/libmsg/include/msg/*.h
@@ -21,7 +20,6 @@ lib/libtime/include/time/*.h
 lib/libmbox/include/mbox/*.h
 lib/libblock/include/block/*.h
 lib/libdev/include/dev/*.h
-lib/libdev/include/dev/protocols/*.h
 lib/libc/include/*.h
 lib/libposix/include/*.h
 lib/libposix/include/sys/*.h

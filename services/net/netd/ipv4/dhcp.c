@@ -1,13 +1,13 @@
 #include "ipv4/dhcp.h"
 #include "base/globals.h"
 #include "ipv4/arp.h"
+#include "ipv4/route.h"
+#include "netif/netif.h"
 #include "udp/port.h"
 #include "udp/udp.h"
 #include <convert.h>
 #include <stddef.h>
 #include <util/log.h>
-#include "netif/netif.h"
-#include "ipv4/route.h"
 
 #define DHCP_ACK_BUFSZ 576
 
@@ -141,7 +141,7 @@ static __attribute__((cold)) int DhcpSendRenew(DhcpClient *c, Ipv4Addr dst)
     size_t len = DhcpBuild(c, buf);
     DhcpMsg *m = (DhcpMsg *)buf;
     m->ciaddr = c->nif->ip; /* raw; proves which lease we're renewing */
-    m->flags = 0;         /* we hold an IP, so accept a unicast reply */
+    m->flags = 0;           /* we hold an IP, so accept a unicast reply */
 
     len += DhcpOptU8(buf + len, DHCP_OPT_MSGTYPE, DHCP_REQUEST);
 
@@ -281,7 +281,7 @@ static __attribute__((cold)) void DhcpEnterBound(DhcpClient *c, const uint8_t *d
     RouteFlush(c->nif, ROUTE_DHCP);
     if (c->gateway)
         RouteAdd(0, 0, c->gateway, c->nif, 100, ROUTE_DHCP);
-    
+
     LOG_INFO(LOG_TAG, "bound %u.%u.%u.%u lease %us", IP4(c->nif->ip), c->lease_secs);
 
     if (!c->notified) {
@@ -352,15 +352,15 @@ static __attribute__((cold)) void DhcpRecv(NetInterface *in, Ipv4Addr src_ip, Ne
         return;
     uint8_t msgtype = *p;
 
-    bool renewing = (c->state == DHCP_RENEWING || c->state == DHCP_REBINDING ||
-                     c->state == DHCP_REBOOTING);
+    bool renewing =
+        (c->state == DHCP_RENEWING || c->state == DHCP_REBINDING || c->state == DHCP_REBOOTING);
 
     if (c->state == DHCP_SELECTING && msgtype == DHCP_OFFER) {
         c->offered_ip = m->yiaddr; /* raw, no swap */
 
         p = DhcpFindOption(data, len, DHCP_OPT_SERVER_ID, &optlen);
         if (!p || optlen != 4)
-            return;                    /* OFFER without server id is unusable */
+            return;                  /* OFFER without server id is unusable */
         memcpy(&c->server_id, p, 4); /* raw */
 
         DhcpSendRequest(c); /* it sets state = REQUESTING */
@@ -401,7 +401,7 @@ __attribute__((cold)) void DhcpStart(NetInterface *nif)
     memset(c, 0, sizeof(*c));
     c->nif = nif;
     c->enabled = true;
-    nif->flags |= NETD_IF_F_DHCP;
+    nif->flags |= NET_IF_F_DHCP;
     RouteFlush(nif, ROUTE_STATIC);
     DhcpDropLease(nif);
     DhcpRestart(c);
@@ -410,7 +410,7 @@ __attribute__((cold)) void DhcpStart(NetInterface *nif)
 void DhcpStop(NetInterface *nif)
 {
     clients[nif->index].enabled = false;
-    nif->flags &= ~(uint32_t)NETD_IF_F_DHCP;
+    nif->flags &= ~(uint32_t)NET_IF_F_DHCP;
     RouteFlush(nif, ROUTE_DHCP);
     Ipv4Addr gw = clients[nif->index].gateway;
     if (nif->ip && gw)
@@ -420,9 +420,9 @@ void DhcpStop(NetInterface *nif)
 bool DhcpIsBound(const NetInterface *nif)
 {
     const DhcpClient *c = &clients[nif->index];
-    return c->enabled && (c->state == DHCP_BOUND || c->state == DHCP_RENEWING ||
-                          c->state == DHCP_REBINDING ||
-                          c->state == DHCP_REBOOTING); /* lease still valid while renewing */
+    return c->enabled &&
+           (c->state == DHCP_BOUND || c->state == DHCP_RENEWING || c->state == DHCP_REBINDING ||
+            c->state == DHCP_REBOOTING); /* lease still valid while renewing */
 }
 
 void DhcpLinkDown(NetInterface *nif) { clients[nif->index].link_down = true; }

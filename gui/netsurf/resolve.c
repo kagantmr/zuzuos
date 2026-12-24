@@ -7,13 +7,9 @@
 #include <string.h>
 #include <strings.h>
 
-#include <net/nettypes.h>
-#include <net/protocols/netd.h>
+#include <net/config.h>
 #include <net/socket.h>
-#include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
-#include <zuzu/zuzu.h>
 
 #include "zuzu_netsurf.h"
 
@@ -53,17 +49,14 @@ static bool Server(void)
 {
     if (g_server)
         return true;
-    Handle netd = LookupService("/svc/netd");
-    if (netd < 0)
+    Handle netd;
+    if (ServiceFind(NET_SERVICE, TIMEOUT_POLL, &netd) != ZUZU_OK)
         return false;
-    uint8_t op = NETD_GET_NETIF;
-    uint32_t got = 0;
-    MsgWrite(&op, sizeof(op));
-    Err rc = CallPort(netd, sizeof(op), -1, &got, NULL);
-    NetdNetif nif;
-    if (rc != ZUZU_OK || got < sizeof(nif))
+    NetIf nif;
+    Err rc = NetIfGet(netd, 0, &nif);
+    HandleDrop(&netd);
+    if (rc != ZUZU_OK)
         return false;
-    MsgRead(&nif, sizeof(nif));
     g_server = nif.dns ? nif.dns : nif.gateway;
     return g_server != 0;
 }
@@ -71,8 +64,7 @@ static bool Server(void)
 static bool Send(Entry *e)
 {
     if (g_sock < 0) {
-        g_sock = SockOpen(SOCK_KIND_UDP);
-        if (g_sock < 0)
+        if (SockOpen(SOCK_KIND_UDP, &g_sock) != ZUZU_OK)
             return false;
         if (SockBind(g_sock, 0) != ZUZU_OK) {
             SockClose(g_sock);
@@ -160,8 +152,8 @@ static void Answer(const uint8_t *p, uint32_t len)
         if (off + rdlen > len)
             break;
         if (type == TYPE_A && rdlen == 4) {
-            e->ip = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
-                    ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
+            e->ip = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) | ((uint32_t)p[off + 2] << 16) |
+                    ((uint32_t)p[off + 3] << 24);
             e->state = ENTRY_DONE;
             return;
         }
@@ -174,9 +166,9 @@ void ResolverPoll(void)
 {
     if (g_sock >= 0) {
         uint8_t pkt[PACKET_MAX];
-        int n;
-        while ((n = SockRecvFrom(g_sock, pkt, sizeof(pkt), NULL, NULL, TIMEOUT_POLL)) > 0)
-            Answer(pkt, (uint32_t)n);
+        uint32_t n;
+        while (SockRecvFrom(g_sock, pkt, sizeof(pkt), &n, NULL, NULL, TIMEOUT_POLL) == ZUZU_OK)
+            Answer(pkt, n);
     }
     uint64_t now = UptimeMs();
     for (uint32_t i = 0; i < CACHE_N; i++) {

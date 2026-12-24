@@ -1,29 +1,14 @@
 #include "ctl/ops.h"
-#include "ctl/ctl.h"
 #include "base/globals.h"
 #include "ipv4/arp.h"
 #include "ipv4/dhcp.h"
 #include "ipv4/nat.h"
 #include "ipv4/route.h"
 #include "netif/netif.h"
-#include <net/protocols/netd.h>
-#include <net/protocols/nic.h>
+#include <proto/net.h>
+#include <proto/nic.h>
 #include <string.h>
 #include <util/log.h>
-#include <zuzu/msg.h>
-#include <zuzu/zuzu.h>
-
-/** @brief Publish @p req in @p nif's control block and tell its driver to apply it. */
-static Err SetRxFilter(NetInterface *nif, const NetdRxFilter *req)
-{
-    NicCntlBlock *cntl = nif->drv.cntl;
-    for (uint32_t i = 0; i < req->mcast_count; i++)
-        for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
-            cntl->mcast[i][b] = req->mcast[i][b];
-    cntl->mcast_count = req->mcast_count;
-    cntl->flags = req->flags & (NIC_CNTL_PROMISC | NIC_CNTL_ALLMULTI);
-    return Signal(nif->drv.doorbell, NIC_DOORBELL_CNTL, false);
-}
 
 /** @brief First attached interface at slot @p start or later, then lo, or NULL. */
 static NetInterface *NetifFrom(unsigned start)
@@ -34,13 +19,13 @@ static NetInterface *NetifFrom(unsigned start)
     return start <= NETIF_MAX ? &netif_lo : NULL;
 }
 
-/** @brief Bumped on every address or flag change; NETD_GET_NETIF reports it. */
+/** @brief Bumped on every address or flag change; NET_IF_GET reports it. */
 static uint32_t g_config_gen;
 
-/** @brief Whether the sender of @p call may change interface config; every caller is root for now. */
-static bool NetdMayConfigure(const PortWaitResult *call)
+/** @brief Whether the caller may change the configuration; every caller is root for now. */
+static bool NetdMayConfigure(const Request *r)
 {
-    (void)call;
+    (void)r;
     return true;
 }
 
@@ -50,10 +35,10 @@ static NetInterface *NetifAt(unsigned index)
     return index < NETIF_MAX && NetifAttached(&netifs[index]) ? &netifs[index] : NULL;
 }
 
-/** @brief Apply a NETD_IF_SET_ADDR request to @p nif. */
-static Err SetAddr(NetInterface *nif, const NetdSetAddr *req)
+/** @brief Apply a NET_IF_SET_ADDR request to @p nif. */
+static Err SetAddr(NetInterface *nif, const NetIfAddrRequest *req)
 {
-    if (nif->flags & NETD_IF_F_DHCP)
+    if (nif->flags & NET_IF_F_DHCP)
         return ERR_BUSY;
     if (req->prefix_len > 32)
         return ERR_BADARG;
@@ -77,24 +62,24 @@ static Err SetAddr(NetInterface *nif, const NetdSetAddr *req)
     return ZUZU_OK;
 }
 
-/** @brief Apply a NETD_IF_SET_FLAGS request to @p nif. */
-static Err SetFlags(NetInterface *nif, const NetdSetFlags *req)
+/** @brief Apply a NET_IF_SET_FLAGS request to @p nif. */
+static Err SetFlags(NetInterface *nif, const NetIfFlagsRequest *req)
 {
-    if ((req->set | req->clear) & ~(uint32_t)NETD_IF_F_SETTABLE)
+    if ((req->set | req->clear) & ~(uint32_t)NET_IF_F_SETTABLE)
         return ERR_BADARG;
     uint32_t flags = (nif->flags | req->set) & ~req->clear;
     uint32_t changed = flags ^ nif->flags;
 
-    if (changed & NETD_IF_F_DHCP) {
-        if (flags & NETD_IF_F_DHCP) {
+    if (changed & NET_IF_F_DHCP) {
+        if (flags & NET_IF_F_DHCP) {
             ArpFlush(nif);
             DhcpStart(nif);
         } else {
             DhcpStop(nif);
         }
     }
-    nif->flags = (nif->flags & ~(uint32_t)NETD_IF_F_FORWARD) | (flags & NETD_IF_F_FORWARD);
-    nif->flags = (nif->flags & ~(uint32_t)NETD_IF_F_NAT) | (flags & NETD_IF_F_NAT);
+    nif->flags = (nif->flags & ~(uint32_t)NET_IF_F_FORWARD) | (flags & NET_IF_F_FORWARD);
+    nif->flags = (nif->flags & ~(uint32_t)NET_IF_F_NAT) | (flags & NET_IF_F_NAT);
     if (changed) {
         g_config_gen++;
         LOG_INFO(LOG_TAG, "%s: flags 0x%x", nif->name, nif->flags);
@@ -102,12 +87,12 @@ static Err SetFlags(NetInterface *nif, const NetdSetFlags *req)
     return ZUZU_OK;
 }
 
-/** @brief Apply a NETD_ROUTE_ADD or NETD_ROUTE_DEL request. */
-static Err SetRoute(uint8_t op, const NetdRouteReq *req)
+/** @brief Apply a NET_ROUTE_ADD or NET_ROUTE_DEL request. */
+static Err SetRoute(uint32_t op, const NetRoute *req)
 {
     if (req->prefix_len > 32)
         return ERR_BADARG;
-    if (op == NETD_ROUTE_DEL) {
+    if (op == NET_ROUTE_DEL) {
         if (!RouteDel(req->dst, (uint8_t)req->prefix_len, ROUTE_STATIC))
             return ERR_NOENT;
     } else {
@@ -118,174 +103,109 @@ static Err SetRoute(uint8_t op, const NetdRouteReq *req)
             return ERR_BADARG;
         if (req->metric > UINT16_MAX)
             return ERR_BADARG;
-        if (!RouteAdd(req->dst, (uint8_t)req->prefix_len, req->gateway, nif,
-                      (uint16_t)req->metric, ROUTE_STATIC))
+        if (!RouteAdd(req->dst, (uint8_t)req->prefix_len, req->gateway, nif, (uint16_t)req->metric,
+                      ROUTE_STATIC))
             return ERR_BUFFULL;
     }
     g_config_gen++;
-    LOG_INFO(LOG_TAG, "route %s %u.%u.%u.%u/%u", op == NETD_ROUTE_DEL ? "del" : "add",
-             IP4(req->dst), (unsigned)req->prefix_len);
+    LOG_INFO(LOG_TAG, "route %s %u.%u.%u.%u/%u", op == NET_ROUTE_DEL ? "del" : "add", IP4(req->dst),
+             (unsigned)req->prefix_len);
     return ZUZU_OK;
 }
 
-/** @brief Closes @p granted, if any, and replies with @p err alone. */
-static void CtlReject(Err err, Handle granted)
+Err OpIfGet(Request *r, const void *msg)
 {
-    if (granted >= 0)
-        HandleClose(granted);
-    MsgWrite(&err, sizeof(err));
-    CtlReply(sizeof(err), -1);
+    const NetIndexRequest *req = msg;
+    const NetInterface *nif = NetifFrom(req->index);
+    if (!nif)
+        return ERR_NOENT;
+
+    NetIfReply rep = {.status = ZUZU_OK,
+                      .nif = {.index = nif->index,
+                              .ip = nif->ip,
+                              .netmask = nif->netmask,
+                              .gateway = RouteGateway(nif),
+                              .dns = nif->dns,
+                              .link_up = !nif->drv.stats->link_down,
+                              .filter = nif->filter,
+                              .flags = nif->flags,
+                              .config_gen = g_config_gen}};
+    memcpy(rep.nif.mac, nif->mac, sizeof(rep.nif.mac));
+    strncpy(rep.nif.name, nif->name, sizeof(rep.nif.name) - 1);
+    for (int i = 0; i < NIC_STAT_COUNT; i++)
+        rep.nif.stat[i] = nif->drv.stats->stat[i];
+    return ReplyMsg(r, &rep, sizeof(rep));
 }
 
-void OpsHandleCall(const PortWaitResult *call)
+Err OpIfSetAddr(Request *r, const void *msg)
 {
-    uint8_t op = call->xlen >= 1 ? *(const uint8_t *)GetMessageBox() : 0;
-    switch (op) {
-    case NETD_GET_NETIF: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
+    const NetIfAddrRequest *req = msg;
+    if (!NetdMayConfigure(r))
+        return ERR_NOPERM;
+    NetInterface *nif = NetifAt(req->index);
+    return nif ? SetAddr(nif, req) : ERR_NOENT;
+}
 
-        unsigned start = call->xlen >= 2 ? ((const uint8_t *)GetMessageBox())[1] : 0;
-        NetInterface *nif = NetifFrom(start);
-        if (!nif) {
-            CtlReject(ERR_NOENT, -1);
-            return;
-        }
+Err OpIfSetFlags(Request *r, const void *msg)
+{
+    const NetIfFlagsRequest *req = msg;
+    if (!NetdMayConfigure(r))
+        return ERR_NOPERM;
+    NetInterface *nif = NetifAt(req->index);
+    return nif ? SetFlags(nif, req) : ERR_NOENT;
+}
 
-        const NicStatsBlock *stats = nif->drv.stats;
-        const NicCntlBlock *cntl = nif->drv.cntl;
-        NetdNetif out = {.index = nif->index,
-                         .ip = nif->ip,
-                         .netmask = nif->netmask,
-                         .gateway = RouteGateway(nif),
-                         .dns = nif->dns,
-                         .link_up = !stats->link_down,
-                         .rx_flags = cntl->flags,
-                         .flags = nif->flags,
-                         .config_gen = g_config_gen};
-        memcpy(out.mac, nif->mac, sizeof(out.mac));
-        strncpy(out.name, nif->name, sizeof(out.name) - 1);
-        for (int i = 0; i < NIC_STAT_COUNT; i++)
-            out.stat[i] = stats->stat[i];
-        out.mcast_count = cntl->mcast_count > NIC_MCAST_MAX ? NIC_MCAST_MAX : cntl->mcast_count;
-        for (uint32_t i = 0; i < out.mcast_count; i++)
-            for (uint32_t b = 0; b < MAC_ADDR_LEN; b++)
-                out.mcast[i][b] = cntl->mcast[i][b];
-        MsgWrite(&out, sizeof(out));
-        CtlReply(sizeof(out), -1);
-    } break;
-    case NETD_SET_RXFILTER: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
+Err OpIfSetFilter(Request *r, const void *msg)
+{
+    const NetIfFilterRequest *req = msg;
+    if (!NetdMayConfigure(r))
+        return ERR_NOPERM;
+    NetInterface *nif = NetifAt(req->index);
+    if (!nif)
+        return ERR_NOENT;
+    if (req->filter.mcast_count > NIC_MCAST_MAX)
+        return ERR_BADARG;
+    nif->filter = req->filter;
+    nif->filter.flags &= NIC_FILTER_PROMISC | NIC_FILTER_ALLMULTI;
+    NetifSendFilter(nif);
+    return ZUZU_OK;
+}
 
-        Err rc = ZUZU_OK;
-        NetdRxFilter req;
-        if (call->xlen < sizeof(req)) {
-            rc = ERR_BADARG;
-        } else {
-            memcpy(&req, GetMessageBox(), sizeof(req));
-            if (!NetdMayConfigure(call))
-                rc = ERR_NOPERM;
-            else if (!NetifAt(req.index))
-                rc = ERR_NOENT;
-            else if (req.mcast_count > NIC_MCAST_MAX)
-                rc = ERR_BADARG;
-            else
-                rc = SetRxFilter(&netifs[req.index], &req);
-        }
-        MsgWrite(&rc, sizeof(rc));
-        CtlReply(sizeof(rc), -1);
-    } break;
-    case NETD_IF_SET_ADDR:
-    case NETD_IF_SET_FLAGS: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
+Err OpRouteGet(Request *r, const void *msg)
+{
+    const NetIndexRequest *req = msg;
+    const Route *route = RouteAt(req->index);
+    if (!route)
+        return ERR_NOENT;
+    NetRouteReply rep = {.status = ZUZU_OK,
+                         .route = {.dst = route->dst,
+                                   .prefix_len = route->prefix_len,
+                                   .gateway = route->gateway,
+                                   .ifindex = route->nif->index,
+                                   .metric = route->metric,
+                                   .origin = route->origin}};
+    return ReplyMsg(r, &rep, sizeof(rep));
+}
 
-        Err rc;
-        NetInterface *nif = NULL;
-        size_t need = op == NETD_IF_SET_ADDR ? sizeof(NetdSetAddr) : sizeof(NetdSetFlags);
-        if (call->xlen < need)
-            rc = ERR_BADARG;
-        else if (!NetdMayConfigure(call))
-            rc = ERR_NOPERM;
-        else if (!(nif = NetifAt(((const uint8_t *)GetMessageBox())[3])))
-            rc = ERR_NOENT;
-        else if (op == NETD_IF_SET_ADDR) {
-            NetdSetAddr req;
-            memcpy(&req, GetMessageBox(), sizeof(req));
-            rc = SetAddr(nif, &req);
-        } else {
-            NetdSetFlags req;
-            memcpy(&req, GetMessageBox(), sizeof(req));
-            rc = SetFlags(nif, &req);
-        }
-        MsgWrite(&rc, sizeof(rc));
-        CtlReply(sizeof(rc), -1);
-    } break;
-    case NETD_ROUTE_GET: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
+Err OpRouteChange(Request *r, const void *msg)
+{
+    const NetRouteRequest *req = msg;
+    return NetdMayConfigure(r) ? SetRoute(r->op, &req->route) : ERR_NOPERM;
+}
 
-        unsigned index = call->xlen >= sizeof(NetdGetRoute) ? ((const uint8_t *)GetMessageBox())[3] : 0;
-        const Route *r = RouteAt(index);
-        if (!r) {
-            CtlReject(ERR_NOENT, -1);
-            return;
-        }
-        NetdRoute out = {.dst = r->dst,
-                         .prefix_len = r->prefix_len,
-                         .gateway = r->gateway,
-                         .ifindex = r->nif->index,
-                         .metric = r->metric,
-                         .origin = r->origin};
-        MsgWrite(&out, sizeof(out));
-        CtlReply(sizeof(out), -1);
-    } break;
-    case NETD_ROUTE_ADD:
-    case NETD_ROUTE_DEL: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
+Err OpNatGet(Request *r, const void *msg)
+{
+    const NetIndexRequest *req = msg;
+    NetNatReply rep = {.status = ZUZU_OK};
+    if (!NatEntryAt(req->index, &rep.entry))
+        return ERR_NOENT;
+    return ReplyMsg(r, &rep, sizeof(rep));
+}
 
-        Err rc;
-        NetdRouteReq req;
-        if (call->xlen < sizeof(req)) {
-            rc = ERR_BADARG;
-        } else if (!NetdMayConfigure(call)) {
-            rc = ERR_NOPERM;
-        } else {
-            memcpy(&req, GetMessageBox(), sizeof(req));
-            rc = SetRoute(op, &req);
-        }
-        MsgWrite(&rc, sizeof(rc));
-        CtlReply(sizeof(rc), -1);
-    } break;
-    case NETD_NAT_GET: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
-
-        NetdGetNat req = {0};
-        if (call->xlen >= sizeof(req))
-            memcpy(&req, GetMessageBox(), sizeof(req));
-        NetdNatEntry out;
-        if (!NatEntryAt(req.index, &out)) {
-            CtlReject(ERR_NOENT, -1);
-            return;
-        }
-        MsgWrite(&out, sizeof(out));
-        CtlReply(sizeof(out), -1);
-    } break;
-    case NETD_NAT_STATS: {
-        if (call->granted >= 0)
-            HandleClose(call->granted);
-
-        NetdNatStats out;
-        NatStatsGet(&out);
-        MsgWrite(&out, sizeof(out));
-        CtlReply(sizeof(out), -1);
-    } break;
-    default: {
-        CtlReject(ERR_NOSYS, call->granted);
-        return;
-    }
-    }
+Err OpNatStats(Request *r, const void *msg)
+{
+    (void)msg;
+    NetNatStatsReply rep = {.status = ZUZU_OK};
+    NatStatsGet(&rep.stats);
+    return ReplyMsg(r, &rep, sizeof(rep));
 }

@@ -156,7 +156,7 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
     Ipv4Addr dst = hdr->dst_ip;
     Ipv4Addr src = hdr->src_ip;
 
-    if (in == &netif_lo || !(in->flags & NETD_IF_F_FORWARD))
+    if (in == &netif_lo || !(in->flags & NET_IF_F_FORWARD))
         return;
     if (dst == 0 || dst == BROADCAST_IP || Ipv4IsMulticast(dst) || Ipv4IsLoopback(dst) ||
         IpIsSubnetBroadcast(dst))
@@ -174,7 +174,7 @@ static void IpForward(NetInterface *in, const uint8_t *pkt, uint16_t len)
         IcmpSendError(ICMP_DEST_UNREACH, ICMP_DEST_UNREACH_NET, 0, pkt, len);
         return;
     }
-    bool nat = (r->nif->flags & NETD_IF_F_NAT) && r->nif != in;
+    bool nat = (r->nif->flags & NET_IF_F_NAT) && r->nif != in;
 
     uint8_t *whole = NULL;
     if (nat && (ntohs(hdr->flags_fragment_offset) & (IP_FLAG_MF | IP_FRAG_OFFSET_MASK))) {
@@ -231,7 +231,7 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
     }
 
     NetInterface *wan = NetifByIp(hdr->dst_ip);
-    if (wan && (wan->flags & NETD_IF_F_NAT)) {
+    if (wan && (wan->flags & NET_IF_F_NAT)) {
         NatVerdict v = NatInbound(data, total_len);
         if (v == NAT_FORWARD)
             IpForward(nif, data, total_len);

@@ -11,8 +11,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** @brief Service path netd registers when its arguments give none. */
-#define NETD_DEFAULT_SERVICE "/svc/netd"
 /** @brief Number of routes a configuration can hold. */
 #define NETCFG_ROUTES 8
 
@@ -23,9 +21,9 @@
 /** @brief Settings of one interface. */
 typedef struct {
     char name[NETIF_NAME_MAX]; /**< Interface name; empty in an unused entry. */
-    Ipv4Addr ip;               /**< Static address, unused with NETD_IF_F_DHCP. */
+    Ipv4Addr ip;               /**< Static address, unused with NET_IF_F_DHCP. */
     uint32_t prefix_len;       /**< Prefix length of ip. */
-    uint32_t flags;            /**< NetdIfFlag bits in NETD_IF_F_SETTABLE. */
+    uint32_t flags;            /**< NetIfFlag bits in NET_IF_F_SETTABLE. */
 } NetCfgIf;
 
 /** @brief One static route. */
