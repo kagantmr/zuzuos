@@ -1,3 +1,4 @@
+#include <dev/protocols/time.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fs/fsd_client.h>
@@ -421,8 +422,8 @@ int chdir(const char *path)
     return setenv("PWD", abs, 1);
 }
 
-/* zuzu keeps no wall clock: this is time since boot, so time() and
- * gettimeofday() start at 0 on every boot. */
+/* Until timesvc's first sync this is time since boot, so time() and gettimeofday() start at 0
+ * and then jump to the real time (UTC). */
 int _gettimeofday(struct timeval *tv, void *tz)
 {
     (void)tz;
@@ -431,7 +432,9 @@ int _gettimeofday(struct timeval *tv, void *tz)
         return -1;
     }
 
-    uint64_t us = UptimeUs();
+    int64_t us;
+    if (!TimeRead(&us))
+        us = (int64_t)UptimeUs();
     tv->tv_sec = (time_t)(us / 1000000u);
     tv->tv_usec = (suseconds_t)(us % 1000000u);
     return 0;

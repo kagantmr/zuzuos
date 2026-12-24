@@ -5,6 +5,7 @@
 #include <zuzu/uptime.h>
 #include <stdbool.h>
 #include "dev/protocols/mmcdrv.h"
+#include "dev/protocols/time.h"
 #include <zuzu/msg.h>
 #include <zuzu/service.h>
 #include <string.h>
@@ -190,8 +191,11 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
     }
 }
 
-/* zuzu keeps no wall clock, so timestamps count up from 2025-01-01 00:00:00 at
- * boot. They only have to change when a file is rewritten: zzsh's image cache
+/** @brief Unix time of 2025-01-01 00:00:00 UTC, in seconds. */
+#define FATTIME_BASE_SECS 1735689600LL
+
+/* UTC. Until timesvc's first sync, timestamps count up from 2025-01-01 00:00:00 at
+ * boot. They have to change when a file is rewritten: zzsh's image cache
  * decides staleness by (size, mtime). FAT resolution is 2 seconds. */
 static bool IsLeap(uint32_t y) { return (y % 4u == 0 && y % 100u != 0) || y % 400u == 0; }
 
@@ -199,6 +203,9 @@ DWORD get_fattime(void)
 {
     static const uint8_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     uint64_t s = UptimeMs() / 1000u;
+    int64_t unix_us;
+    if (TimeRead(&unix_us) && unix_us / 1000000 >= FATTIME_BASE_SECS)
+        s = (uint64_t)(unix_us / 1000000 - FATTIME_BASE_SECS);
     uint32_t days = (uint32_t)(s / 86400u);
     uint32_t secs = (uint32_t)(s % 86400u);
 

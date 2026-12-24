@@ -17,12 +17,15 @@ extern "C" {
 #include <string.h>
 #include <zuzu/err.h>
 #include <zuzu/msg.h>
+#include <zuzu/service.h>
 #include <zuzu/types.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 /** @brief Service path of timesvc. */
 #define TIME_SERVICE "/svc/time"
+/** @brief Gap between two looks for timesvc in TimeRead(), in milliseconds. */
+#define TIME_RETRY_MS 1000u
 
 /** @brief Commands on timesvc's port; the first word of every request. */
 typedef enum {
@@ -90,6 +93,52 @@ static inline Err TimeGetPage(Handle port, Handle *page)
     }
     *page = got;
     return ZUZU_OK;
+}
+
+/**
+ * @brief Maps timesvc's page if the service is running; does not wait for it to start.
+ *
+ * @return The page, mapped for the rest of the program, or NULL.
+ */
+static inline const TimePage *TimeMapPage(void)
+{
+    Handle port = LookupService(TIME_SERVICE);
+    if (port < 0)
+        return NULL;
+    Handle page = -1;
+    Err rc = TimeGetPage(port, &page);
+    HandleClose(port);
+    if (rc != ZUZU_OK)
+        return NULL;
+    void *va = MemMap(page, 0, PROT_READ);
+    if (PtrIsErr(va)) {
+        HandleClose(page);
+        return NULL;
+    }
+    return (const TimePage *)va;
+}
+
+/**
+ * @brief Reads the current time, finding timesvc on first use.
+ *
+ * Never waits for timesvc to start or to sync. While it is not running, it is looked up again at
+ * most every TIME_RETRY_MS.
+ *
+ * @param[out] out Receives the Unix time in microseconds, UTC; only written on success.
+ * @return true on success, false while the time is not known.
+ */
+static inline bool TimeRead(int64_t *out)
+{
+    static const TimePage *page;
+    static uint64_t next_try_ms;
+    if (!page) {
+        uint64_t now = UptimeMs();
+        if (now < next_try_ms)
+            return false;
+        next_try_ms = now + TIME_RETRY_MS;
+        page = TimeMapPage();
+    }
+    return page && TimeNowUs(page, out);
 }
 
 #ifdef __cplusplus
