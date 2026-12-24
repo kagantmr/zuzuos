@@ -113,6 +113,7 @@ ExternalProject_Add(userland
     -DZUZUOS_USERLAND=ON
     -DCMAKE_TOOLCHAIN_FILE=${ZUZUOS_SDK}/lib/cmake/ZuzuKernel/toolchain-${ZUZU_ARCH}.cmake
     -DZUZU_CROSS=${ZUZUOS_CROSS}
+    -DCMAKE_CXX_COMPILER=${ZUZUOS_CROSS}g++
     -DZuzuKernel_DIR=${ZUZUOS_SDK}/lib/cmake/ZuzuKernel
     -DZUZU_SOURCE_DIR=${ZUZU_SOURCE_DIR}
     -DZUZUOS_BOOT_MANIFEST=${ZUZUOS_BOOT_MANIFEST}

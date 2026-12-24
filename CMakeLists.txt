@@ -17,7 +17,7 @@ if(NOT ZUZUOS_USERLAND)
   return()
 endif()
 
-project(zuzuOS VERSION 0.1.0 LANGUAGES C ASM)
+project(zuzuOS VERSION 0.1.0 LANGUAGES C CXX ASM)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(ZuzuKernel REQUIRED)
