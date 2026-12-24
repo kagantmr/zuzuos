@@ -162,7 +162,7 @@ static void FsWorker(Worker *w)
         Finish(w, ERR_NOMEM);
     for (uint32_t i = 0; i < FS_BYTES; i++)
         buf[i] = (uint8_t)(i * 31u + 7u);
-    uint32_t chunk = c.size - FSD_DATA_OFF;
+    uint32_t chunk = c.size;
     while (!g_stop && rc == ZUZU_OK) {
         uint32_t fd;
         rc = FsdOpen(&c, path, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);

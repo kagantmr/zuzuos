@@ -551,6 +551,85 @@ static void TestDeaths(Handle port)
     FsdDetach(&fs);
 }
 
+/* ---- files, through fsd ---- */
+
+static void TestFiles(void)
+{
+    static const char kA[] = "/settings/msgtest.a", kB[] = "/settings/msgtest.b";
+    static uint8_t out[10000], in[sizeof(out)];
+    for (uint32_t i = 0; i < sizeof(out); i++)
+        out[i] = (uint8_t)(i * 7u + 3u);
+
+    FsdConn fs = {0};
+    uint32_t fd, n = 0;
+    CHECK_ERR(FsdUnlink(&fs, kA), ERR_NOTCONN);
+    CHECK_ERR(FsdConnectWait(&fs, FSD_SHM_MIN, 2000), ZUZU_OK);
+    (void)FsdUnlink(&fs, kA);
+    (void)FsdUnlink(&fs, kB);
+
+    CHECK_ERR(FsdOpen(&fs, kA, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ZUZU_OK);
+    for (uint32_t done = 0; done < sizeof(out); done += n)
+        if (FsdWrite(&fs, fd, out + done, sizeof(out) - done, &n) != ZUZU_OK || n == 0)
+            break;
+    CHECK_ERR(FsdClose(&fs, fd), ZUZU_OK);
+    CHECK_ERR(FsdClose(&fs, fd), ERR_NOENT);
+    CHECK_ERR(FsdRead(&fs, 1000, in, 1, &n), ERR_NOENT);
+
+    CHECK_ERR(FsdRename(&fs, kA, kB), ZUZU_OK);
+    FsdStat st;
+    CHECK_ERR(FsdGetStat(&fs, kA, &st), ERR_NOENT);
+    CHECK_ERR(FsdGetStat(&fs, kB, &st), ZUZU_OK);
+    CHECK(st.size == sizeof(out) && st.type == FSD_TYPE_FILE);
+
+    CHECK_ERR(FsdOpen(&fs, kB, FSD_MODE_READ, &fd), ZUZU_OK);
+    for (uint32_t done = 0; done < sizeof(in); done += n)
+        if (FsdRead(&fs, fd, in + done, sizeof(in) - done, &n) != ZUZU_OK || n == 0)
+            break;
+    CHECK(memcmp(in, out, sizeof(out)) == 0);
+    int64_t pos = 0;
+    CHECK_ERR(FsdSeek(&fs, fd, -10, FSD_SEEK_END, &pos), ZUZU_OK);
+    CHECK(pos == (int64_t)sizeof(out) - 10);
+    CHECK_ERR(FsdFstat(&fs, fd, &st), ZUZU_OK);
+    CHECK(st.size == sizeof(out));
+
+    Shm obj;
+    CHECK_ERR(ShmCreate(&obj, 4096), ZUZU_OK);
+    CHECK_ERR(FsdReadObj(&fs, fd, obj.mem, 100, 4000, &n), ERR_BADARG);
+    CHECK_ERR(FsdReadObj(&fs, fd, obj.mem, 100, 64, &n), ZUZU_OK);
+    CHECK(n == 10 && memcmp((uint8_t *)obj.ptr + 100, out + sizeof(out) - 10, 10) == 0);
+    ShmFree(&obj);
+
+    FsdDirEntry e[8];
+    bool found = false;
+    CHECK_ERR(FsdReadDir(&fs, "/settings", 0, e, 8, &n), ZUZU_OK);
+    for (uint32_t i = 0; i < n; i++)
+        found |= e[i].size == sizeof(out);
+    CHECK(found || n == 8);
+
+    char longest[FSD_PATH_MAX + 1];
+    memset(longest, 'a', sizeof(longest));
+    longest[FSD_PATH_MAX] = '\0';
+    CHECK_ERR(FsdGetStat(&fs, longest, &st), ERR_OVERFLOW);
+    FsdRequest bad = {.op = FSD_STAT, .len = 0};
+    CHECK_ERR(CallMsg(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
+    bad.len = fs.size + 1;
+    CHECK_ERR(CallMsg(fs.conn.port, &bad, sizeof(bad), NULL, 0), ERR_BADARG);
+
+    FsdDetach(&fs); /* leaves the file open: fsd has to close it */
+    CHECK_ERR(FsdConnect(&fs, FSD_SHM_MIN), ZUZU_OK);
+    CHECK_ERR(FsdUnlink(&fs, kB), ZUZU_OK);
+    for (uint32_t i = 0; i < 100; i++) {
+        FsdConn many = {0};
+        if (FsdConnect(&many, FSD_SHM_MIN) != ZUZU_OK ||
+            FsdOpen(&many, "/README.md", FSD_MODE_READ, NULL) != ZUZU_OK) {
+            CHECK(!"fsd ran out of sessions or files");
+            break;
+        }
+        FsdDetach(&many);
+    }
+    FsdDetach(&fs);
+}
+
 /* ---- a device: the PL031 clock ---- */
 
 enum { RTC_DR = 0, RTC_MR = 1, RTC_IMSC = 4, RTC_ICR = 7, RTC_ID0 = 0xFE0 / 4 };
@@ -641,6 +720,8 @@ int main(int argc, char **argv)
     }
     printf("bells\n");
     TestBells();
+    printf("files\n");
+    TestFiles();
     printf("device\n");
     TestDevice();
 

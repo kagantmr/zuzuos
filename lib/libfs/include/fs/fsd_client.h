@@ -3,61 +3,50 @@
 
 /**
  * @file
- * @brief Minimal client for the fsd protocol.
- *
- * fsd requires the client to own the shared buffer: create it and grant it
- * to fsd with FSD_ATTACH, which returns a badged port for the session. This
- * header wraps that handshake and the per-command request/response
- * marshalling so callers (zzsh, ...) don't each re-implement it.
+ * @brief Files and directories, through fsd.
  */
 
-#include <fs/protocols/fsd.h>
+#include <msg/client.h>
+#include <proto/fs.h>
 #include <stdbool.h>
-#include <zuzu/types.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** @brief A session with fsd. */
+/** @brief A session with fsd. A zeroed FsdConn is not connected. */
 typedef struct {
-    Handle port;   /**< Badged handle to fsd's port: the session. */
-    Handle shm;    /**< The shared buffer's memory object. */
-    uint8_t *buf;  /**< Mapped shared buffer. */
-    uint32_t size; /**< Buffer size, page-aligned. */
-    Handle live;   /**< Port this client owns; fsd watches it to notice the client's death. */
-    bool ready;    /**< Whether the session is attached. */
+    Conn conn;     /**< The session. */
+    uint8_t *buf;  /**< Its shared memory. */
+    uint32_t size; /**< Size of @c buf in bytes: the most one read or write moves. */
+    bool ready;    /**< Whether it is connected. */
 } FsdConn;
 
 /**
- * @brief Attaches a client's shared buffer to an already-resolved fsd port.
+ * @brief Connects to fsd if it is running. Does nothing if @p c is connected already.
  *
- * @param[in,out] c The connection state to initialize.
- * @param[in] port Unmarked handle to fsd's port; the caller keeps ownership.
- * @param[in] pid Unused; kept for source compatibility.
- * @param[in] want_size Requested shared buffer size; clamped to [FSD_SHM_MIN, FSD_SHM_MAX]
- * and page-aligned.
- * @return ZUZU_OK, or an error code.
- */
-Err FsdAttach(FsdConn *c, Handle port, Spid pid, uint32_t want_size);
-
-/**
- * @brief Establishes a session by resolving fsd over the nameserver, then attaching.
- * For ordinary clients.
- *
- * @param[in,out] c The connection state to initialize.
- * @param[in] want_size Requested shared buffer size; see FsdAttach().
- * @return ZUZU_OK, or an error code.
+ * @param[in,out] c         Connection.
+ * @param[in]     want_size Shared memory in bytes, brought into FSD_SHM_MIN to FSD_SHM_MAX.
+ * @return ZUZU_OK, ERR_NOENT if fsd is not running, or another error code.
  */
 Err FsdConnect(FsdConn *c, uint32_t want_size);
 
 /**
- * @brief Ends the session: fsd closes the fds it owns and frees the session.
+ * @brief FsdConnect(), waiting for fsd to start.
  *
- * @param[in,out] c An attached connection.
- * @return ZUZU_OK, or an error code.
+ * @param[in,out] c         Connection.
+ * @param[in]     want_size As for FsdConnect().
+ * @param[in]     timeout   Longest wait in milliseconds.
+ * @return As FsdConnect().
  */
-Err FsdDetach(FsdConn *c);
+Err FsdConnectWait(FsdConn *c, uint32_t want_size, Duration timeout);
+
+/**
+ * @brief Disconnects; fsd closes the files still open. Safe on an unconnected FsdConn.
+ *
+ * @param[in,out] c Connection.
+ */
+void FsdDetach(FsdConn *c);
 
 /**
  * @brief Opens a file by path.
@@ -138,6 +127,16 @@ Err FsdSeek(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *n
  * @return ZUZU_OK, or an error code.
  */
 Err FsdUnlink(FsdConn *c, const char *path);
+
+/**
+ * @brief Renames or moves a file or directory.
+ *
+ * @param[in,out] c An attached connection.
+ * @param[in] from Its path.
+ * @param[in] to Its new path; must not exist.
+ * @return ZUZU_OK, or an error code.
+ */
+Err FsdRename(FsdConn *c, const char *from, const char *to);
 
 /**
  * @brief Stats a file by path.

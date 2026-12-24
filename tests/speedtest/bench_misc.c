@@ -138,7 +138,7 @@ void BenchFs(void)
         return;
     for (uint32_t i = 0; i < 256u * 1024u; i++)
         buf[i] = (uint8_t)(i * 31u + 7u);
-    uint32_t chunk = c->size - FSD_DATA_OFF;
+    uint32_t chunk = c->size;
     OutMeta("fsd_shm_bytes", "%u", (unsigned)chunk);
 
     static const uint32_t sizes[] = {4096, 16384, 65536, 262144, 1048576};

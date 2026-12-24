@@ -9,7 +9,6 @@ lib/libutil/include/util/*.h
 lib/libnet/include/net/*.h
 lib/libnet/include/net/protocols/*.h
 lib/libfs/include/fs/*.h
-lib/libfs/include/fs/protocols/*.h
 lib/libloop/include/loop/*.h
 lib/libmsg/include/msg/*.h
 lib/libdriver/include/driver/*.h

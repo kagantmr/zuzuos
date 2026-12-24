@@ -1,7 +1,7 @@
 #include <dev/keymap.h>
 #include <zuzu/tty.h>
 #include <fs/fsd_client.h>
-#include <fs/protocols/fsd.h>
+#include <proto/fs.h>
 #include <stdio.h>
 #include <string.h>
 #include <util/font12x16.h>

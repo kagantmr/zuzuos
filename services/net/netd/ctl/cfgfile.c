@@ -5,14 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <util/log.h>
-#include <zuzu/service.h>
-#include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 /** @brief How long to wait for fsd before using the defaults, in milliseconds. */
 #define FSD_WAIT_MS 2000u
-/** @brief Gap between two looks for fsd, in milliseconds. */
-#define FSD_POLL_MS 10u
 /** @brief Largest file accepted, in bytes. */
 #define CFG_FILE_MAX 4096u
 /** @brief Most words on one line. */
@@ -23,22 +19,11 @@ static NetCfg g_cfg;
 /** @brief Read @p path into @p buf and NUL-terminate it. */
 static Err ReadFile(const char *path, char *buf, uint32_t cap)
 {
-    uint64_t deadline = UptimeMs() + FSD_WAIT_MS;
-    Handle port;
-    while ((port = LookupService("/svc/fsd")) < 0) {
-        if (UptimeMs() >= deadline)
-            return ERR_SYSDOWN;
-        Sleep(FSD_POLL_MS);
-    }
-
     FsdConn fsd = {0};
-    Err rc = FsdAttach(&fsd, port, 0, FSD_SHM_MIN);
-    HandleClose(port);
-    if (rc != ZUZU_OK)
-        return rc;
+    TRY(FsdConnectWait(&fsd, FSD_SHM_MIN, FSD_WAIT_MS));
 
     uint32_t fd;
-    rc = FsdOpen(&fsd, path, FSD_MODE_READ, &fd);
+    Err rc = FsdOpen(&fsd, path, FSD_MODE_READ, &fd);
     if (rc == ZUZU_OK) {
         uint32_t len = 0, got = 0;
         do {

@@ -52,7 +52,7 @@ zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev
   NEWLIB_EXCLUDE libutil/src/spawn.c)
 
 file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)
-zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include)
+zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include DEPS msg)
 
 file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
 zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include)
