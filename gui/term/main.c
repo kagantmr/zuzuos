@@ -1,14 +1,13 @@
 #include <dev/keymap.h>
-#include <tty/client.h>
 #include <fs/fsd_client.h>
 #include <proto/fs.h>
 #include <stdio.h>
 #include <string.h>
+#include <tty/client.h>
 #include <util/font12x16.h>
 #include <util/spawn.h>
 #include <util/vterm.h>
 #include <zgfx/win.h>
-#include <zuzu/service.h>
 #include <zuzu/shm_ring.h>
 #include <zuzu/zuzu.h>
 
@@ -146,8 +145,8 @@ static void DrainKeys(void)
             if (ev[i].type != INPUT_EV_KEY)
                 continue;
             uint8_t seq[KEYMAP_MAX_SEQ];
-            size_t len = KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq,
-                                    sizeof(seq));
+            size_t len =
+                KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
             if (len > 0) {
                 ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len);
                 sent = true;

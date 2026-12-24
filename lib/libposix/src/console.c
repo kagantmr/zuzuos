@@ -1,10 +1,9 @@
-#include <tty/stdio.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
-#include <zuzu/service.h>
+#include <tty/stdio.h>
 #include <zuzu/zuzu.h>
 
 /* Raw-mode readers (full-screen editors) do their own echo and line editing. */

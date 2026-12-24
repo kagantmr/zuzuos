@@ -62,6 +62,7 @@ typedef struct {
     const Op *ops;                /**< Op table; must outlive the server. */
     uint32_t op_count;            /**< Entries in @c ops. */
     const SessionClass *sessions; /**< How sessions work, or NULL for a service without them. */
+    const Handle *port;           /**< Port to serve and take over, or NULL to create one. */
     void *ctx;                    /**< Free for the service's own use. */
 } ServerSpec;
 
@@ -82,7 +83,7 @@ struct Server {
 };
 
 /**
- * @brief Creates a port, serves it on a loop and registers its name.
+ * @brief Serves a port on a loop and registers its name.
  *
  * Unknown ops are answered with ERR_NOSYS.
  *

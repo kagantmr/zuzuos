@@ -3,9 +3,9 @@
  * @brief rndstat: show how rndsvc is seeded and what has fed it.
  */
 
+#include <msg/client.h>
 #include <rnd/rnd.h>
 #include <stdio.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
 
 static const char *const level_names[] = {"none", "weak", "strong"};
@@ -19,8 +19,8 @@ static unsigned long Ago(uint64_t now_ms, uint64_t then_ms)
 
 int main(void)
 {
-    Handle port = LookupService(RND_SERVICE);
-    if (port < 0) {
+    Handle port;
+    if (ServiceFind(RND_SERVICE, TIMEOUT_POLL, &port) != ZUZU_OK) {
         printf("rndstat: rndsvc is not running\n");
         return 1;
     }

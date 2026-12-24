@@ -5,7 +5,6 @@
 #include <string.h>
 #include <util/version.h>
 #include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
@@ -106,8 +105,10 @@ static int BuildInfo(char info[][INFO_LINE_LEN])
 
     info[n++][0] = '\0';
 
-    snprintf(info[n++], INFO_LINE_LEN, ANSI_BOLD ANSI_CYAN "zuzu" ANSI_RESET ANSI_GRAY "@" ANSI_RESET
-             ANSI_BOLD "%s" ANSI_RESET, sp->machine);
+    snprintf(info[n++], INFO_LINE_LEN,
+             ANSI_BOLD ANSI_CYAN "zuzu" ANSI_RESET ANSI_GRAY "@" ANSI_RESET ANSI_BOLD
+                                 "%s" ANSI_RESET,
+             sp->machine);
     char rule[40];
     size_t rl = 5 + strlen(sp->machine);
     if (rl > sizeof(rule) - 1)

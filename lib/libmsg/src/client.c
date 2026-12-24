@@ -4,31 +4,50 @@
  */
 
 #include <msg/client.h>
+#include <proto/name.h>
 #include <proto/session.h>
 #include <string.h>
 #include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 /** @brief Delay between lookups while waiting for a service, in milliseconds. */
 #define LOOKUP_STEP_MS 10
 
+/**
+ * @brief Calls the name service.
+ *
+ * @param[in] op   NAME_REGISTER or NAME_FIND.
+ * @param[in] name Service name.
+ * @param[in] give Port to register, or NULL.
+ * @param[in] take Receives the port found, or NULL.
+ * @return ZUZU_OK, or an error code.
+ */
+static Err CallNames(uint32_t op, const char *name, const Handle *give, Handle *take)
+{
+    NameRequest req = {.op = op};
+    size_t len = strlen(name);
+    if (len >= sizeof(req.name))
+        return ERR_OVERFLOW;
+    memcpy(req.name, name, len);
+    CallSpec call = {
+        .req = &req, .req_len = sizeof(req), .give = give, .give_perms = PERM_SEND, .take = take};
+    return CallWith(NAME_PORT, &call);
+}
+
+Err ServiceRegister(const char *name, Handle port)
+{
+    return CallNames(NAME_REGISTER, name, &port, NULL);
+}
+
 Err ServiceFind(const char *name, Duration timeout, Handle *port)
 {
     *port = HANDLE_NONE;
-    if (strlen(name) >= NS_MAX_PATH)
-        return ERR_OVERFLOW;
     uint64_t start = UptimeMs();
     for (;;) {
-        Handle h = LookupService(name);
-        if (h >= 0 && HandleIsAlive(h)) {
-            *port = h;
-            return ZUZU_OK;
-        }
-        HandleDrop(&h);
-        if (timeout != TIMEOUT_INFINITE && UptimeMs() - start >= timeout)
-            return ERR_NOENT;
+        Err rc = CallNames(NAME_FIND, name, NULL, port);
+        if (rc != ERR_NOENT || (timeout != TIMEOUT_INFINITE && UptimeMs() - start >= timeout))
+            return rc;
         Sleep(LOOKUP_STEP_MS);
     }
 }

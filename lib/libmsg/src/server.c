@@ -4,9 +4,9 @@
  */
 
 #include "internal.h"
+#include <msg/client.h>
 #include <string.h>
 #include <zuzu/msg.h>
-#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
 /** @brief Most calls handled before the loop looks at its other sources. */
@@ -152,19 +152,20 @@ static void OnCalls(void *ctx)
 Err ServerStart(Server *server, Loop *loop, const ServerSpec *spec)
 {
     *server = (Server){.loop = loop,
-                       .port = HANDLE_NONE,
+                       .port = spec->port ? *spec->port : HANDLE_NONE,
                        .spec = *spec,
                        .next_id = 1,
                        .bell_bit = LOOP_MAX_SOURCES,
                        .death_bit = LOOP_MAX_SOURCES};
-    TRY(PortNew(&server->port));
+    if (!spec->port)
+        TRY(PortNew(&server->port));
 
     uint32_t bit = LOOP_MAX_SOURCES;
     Err rc = LoopAdd(loop, EVENT_PORT, server->port, OnCalls, server, &bit);
     if (rc == ZUZU_OK && spec->sessions)
         rc = SessionsInit(server);
     if (rc == ZUZU_OK && spec->name)
-        rc = RegisterService(spec->name, server->port);
+        rc = ServiceRegister(spec->name, server->port);
     if (rc != ZUZU_OK) {
         LoopRemove(loop, bit);
         if (spec->sessions) {

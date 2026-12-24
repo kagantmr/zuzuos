@@ -6,11 +6,11 @@
 #include "ipv4/route.h"
 #include "netif/netif.h"
 #include <msg/session.h>
+#include <proto/name.h>
 #include <proto/nic.h>
 #include <stdio.h>
 #include <string.h>
 #include <util/log.h>
-#include <zuzu/service.h>
 
 /** @brief An address given on the command line as ifname=a.b.c.d/n. */
 typedef struct {
@@ -181,7 +181,7 @@ Err AttachStart(Loop *loop, const char *service)
         .on_start = OnDriver,
         .on_close = OnDriverGone,
     };
-    char name[NS_MAX_PATH];
+    char name[NAME_MAX_LEN];
     int len = snprintf(name, sizeof(name), "%s" NIC_SERVICE_SUFFIX, service);
     if (len < 0 || (size_t)len >= sizeof(name))
         return ERR_OVERFLOW;

@@ -3,9 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tty/stdio.h>
-#include <zuzu/msg.h>
 #include <zuzu/err.h>
-#include <zuzu/service.h>
+#include <zuzu/msg.h>
 #include <zuzu/zuzu.h>
 
 #define STDIO_PRINTF_BUF_SIZE 1024

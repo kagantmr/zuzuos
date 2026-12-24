@@ -1,8 +1,8 @@
 #include "genet.h"
 #include "netd.h"
 #include <mbox/mbox.h>
+#include <msg/client.h>
 #include <util/log.h>
-#include <zuzu/service.h>
 
 #define DMA_STOP_TIMEOUT_MS 10
 
@@ -43,7 +43,10 @@ Err CheckRev(void)
 
 Err GetMac(void)
 {
-    Err rc = MboxGetMac(WaitForService(MBOX_SERVICE), g_genet.mac);
+    Handle mbox;
+    TRY(ServiceFind(MBOX_SERVICE, TIMEOUT_INFINITE, &mbox));
+    Err rc = MboxGetMac(mbox, g_genet.mac);
+    HandleDrop(&mbox);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "MboxGetMac failed: %s", StrToError(rc));
         return rc;

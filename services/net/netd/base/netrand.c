@@ -1,8 +1,9 @@
 #include "base/netrand.h"
 #include <monocypher.h>
+#include <msg/client.h>
 #include <rnd/rnd.h>
 #include <string.h>
-#include <zuzu/service.h>
+#include <zuzu/handle.h>
 
 static uint8_t g_key[32];    /* current ChaCha20 key */
 static uint32_t g_words[64]; /* random words ready to hand out */
@@ -22,7 +23,11 @@ static void Refill(void)
 
 Err NetRandInit(void)
 {
-    return RndGet(WaitForService(RND_SERVICE), g_key, sizeof(g_key));
+    Handle rnd;
+    TRY(ServiceFind(RND_SERVICE, TIMEOUT_INFINITE, &rnd));
+    Err rc = RndGet(rnd, g_key, sizeof(g_key));
+    HandleDrop(&rnd);
+    return rc;
 }
 
 uint32_t NetRandU32(void)

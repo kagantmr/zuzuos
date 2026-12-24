@@ -10,6 +10,8 @@
 #include <fs/fsd_client.h>
 #include <msg/client.h>
 #include <msg/session.h>
+#include <proto/device.h>
+#include <proto/name.h>
 #include <proto/session.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +23,7 @@
 
 #define NAME "/svc/msgtest"
 #define SELF "/bin/msgtest"
+#define CHILD_NAME "/svc/msgtest-child"
 #define PAGE 4096u
 #define MAX_SESSIONS 8
 #define WAIT_MS 3000
@@ -489,6 +492,11 @@ static void TestBells(void)
 
 static int Child(const char *what)
 {
+    if (strcmp(what, "name") == 0) {
+        Handle named;
+        TRY(PortNew(&named));
+        return ServiceRegister(CHILD_NAME, named);
+    }
     if (strcmp(what, "wait") == 0) {
         Handle port;
         TRY(ServiceFind(NAME, WAIT_MS, &port));
@@ -547,6 +555,15 @@ static void TestDeaths(Handle port)
     Reap(space, &task);
     Sleep(50);
     CHECK_ERR(Simple(port, OP_WAKE), ERR_DEAD);
+
+    CHECK_ERR(SpawnSelf(image, size, "name", &space, &task), ZUZU_OK);
+    TaskWaitResult named = WaitOnTask(task, WAIT_MS);
+    CHECK(named.status == ZUZU_OK && named.value == ZUZU_OK);
+    Reap(space, &task);
+    Handle found;
+    CHECK_ERR(ServiceFind(CHILD_NAME, TIMEOUT_POLL, &found), ERR_NOENT);
+    CHECK_ERR(PortNew(&found), ZUZU_OK);
+    CHECK_ERR(ServiceRegister(CHILD_NAME, found), ZUZU_OK);
     HandleDrop(&image);
     FsdDetach(&fs);
 }
@@ -650,6 +667,42 @@ static void SetAlarm(Device *dev)
     regs[RTC_IMSC] = 1;
 }
 
+static void TestNames(void)
+{
+    static const char kName[] = "/svc/msgtest-name";
+    Handle port, found;
+    CHECK_ERR(PortNew(&port), ZUZU_OK);
+    CHECK_ERR(ServiceFind(kName, TIMEOUT_POLL, &found), ERR_NOENT);
+    CHECK_ERR(ServiceRegister(kName, port), ZUZU_OK);
+    CHECK_ERR(ServiceRegister(kName, port), ERR_DUPLICATE);
+    for (uint32_t i = 0; i < LEAK_ROUNDS; i++) {
+        if (ServiceFind(kName, TIMEOUT_POLL, &found) != ZUZU_OK)
+            break;
+        HandleDrop(&found);
+        if (ServiceRegister(kName, port) != ERR_DUPLICATE)
+            break;
+    }
+    CHECK_ERR(ServiceFind(kName, TIMEOUT_POLL, &found), ZUZU_OK);
+    HandleDrop(&found);
+
+    NameRequest req = {.op = NAME_FIND};
+    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+    memset(req.name, 'x', sizeof(req.name));
+    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+    CHECK_ERR(CallMsg(NAME_PORT, &req, 8, NULL, 0), ERR_BADARG);
+    CHECK_ERR(Simple(NAME_PORT, PROTO_OP(PROTO_NAME, 99)), ERR_NOSYS);
+    req = (NameRequest){.op = NAME_REGISTER, .name = "/svc/nothing"};
+    CHECK_ERR(CallMsg(NAME_PORT, &req, sizeof(req), NULL, 0), ERR_BADARG);
+
+    CHECK_ERR(ServiceFind(DEVICE_SERVICE, TIMEOUT_POLL, &port), ZUZU_OK);
+    DeviceGetRequest get = {.op = DEVICE_GET};
+    CHECK_ERR(CallMsg(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
+    get.count = DEVICE_COMPAT_MAX + 1;
+    CHECK_ERR(CallMsg(port, &get, sizeof(get), NULL, 0), ERR_BADARG);
+    CHECK_ERR(Simple(port, PROTO_OP(PROTO_DEVICE, 99)), ERR_NOSYS);
+    HandleDrop(&port);
+}
+
 static void TestDevice(void)
 {
     static const char *const kNone[] = {"nobody,nothing"};
@@ -666,6 +719,14 @@ static void TestDevice(void)
         return;
     CHECK_ERR(DeviceOpenNth(&second, kRtc, 1, 9), ERR_NOENT);
     CHECK(((volatile uint32_t *)dev.regs)[RTC_ID0] == 0x31);
+    for (uint32_t i = 0; i < LEAK_ROUNDS; i++) {
+        rc = DeviceOpen(&second, kRtc, 1);
+        if (rc != ZUZU_OK)
+            break;
+        MemUnmap((void *)(uintptr_t)second.regs);
+        HandleDrop(&second.handle);
+    }
+    CHECK_ERR(rc, ZUZU_OK);
 
     Loop loop;
     uint32_t alarms = 0;
@@ -722,6 +783,8 @@ int main(int argc, char **argv)
     TestBells();
     printf("files\n");
     TestFiles();
+    printf("names\n");
+    TestNames();
     printf("device\n");
     TestDevice();
 

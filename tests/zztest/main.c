@@ -18,9 +18,10 @@
 /* zztest reports through UserspaceDebugLog, which is off by default. */
 #define UDBG_ENABLED 1
 
+#include <msg/client.h>
 #include <zuzu/arch/svc.h>
 #include <bitmap.h>
-#include <dev/devm.h>
+#include <driver/device.h>
 #include <log/client.h>
 #include <util/log.h>
 #include <stdio.h>
@@ -32,7 +33,6 @@
 #include <zuzu/pipe.h>
 #include <zuzu/tls.h>
 #include <zuzu/err.h>
-#include <zuzu/service.h>
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>
 #include <util/udbg.h>
@@ -1778,12 +1778,12 @@ static Handle RequestAnyDevice(void)
 {
     static const char *const kCompats[] = {"arm,pl111", "arm,pl011", "arm,pl181",
                                            "brcm,bcm2711-emmc2"};
-    Handle devsvc = LookupService("/svc/devsvc");
-    if (devsvc < 0)
-        return devsvc;
-    Handle dev = RequestDevice(devsvc, kCompats, sizeof(kCompats) / sizeof(kCompats[0]), NULL);
-    HandleClose(devsvc);
-    return dev;
+    Device dev;
+    Err rc = DeviceOpen(&dev, kCompats, sizeof(kCompats) / sizeof(kCompats[0]));
+    if (rc != ZUZU_OK)
+        return rc;
+    MemUnmap((void *)(uintptr_t)dev.regs);
+    return dev.handle;
 }
 
 static void TestDma(void)
@@ -1792,7 +1792,7 @@ static void TestDma(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma", (int)dev);
         return;
     }
 
@@ -4145,7 +4145,7 @@ static void TestDmaAdoptRights(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma adopt", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma adopt", (int)dev);
         return;
     }
     Handle buf = CreateMem(1, MEM_CONTIG);
@@ -4194,7 +4194,7 @@ static void TestDmaMapRights(void)
 
     Handle dev = RequestAnyDevice();
     if (dev < 0) {
-        UserspaceDebugLog("zztest: no device from devsvc (%d), skipping dma map", (int)dev);
+        UserspaceDebugLog("zztest: no device (%d), skipping dma map", (int)dev);
         return;
     }
     Handle buf = CreateMem(1, MEM_CONTIG);
@@ -4777,8 +4777,8 @@ static void TestLogsvc(void)
 {
     BeginSection("logsvc");
 
-    Handle port = LookupService("/svc/log");
-    Check(port >= 0, "/svc/log is registered");
+    Handle port;
+    Check(ServiceFind(LOG_SERVICE, TIMEOUT_POLL, &port) == ZUZU_OK, "/svc/log is registered");
     if (port < 0)
         return;
 

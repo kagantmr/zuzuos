@@ -1,18 +1,19 @@
 #include "rootsvc.h"
 #include <cpio.h>
-#include <log/client.h>
-#include <util/log.h>
 #include <fs/fsd_client.h>
+#include <log/client.h>
+#include <msg/client.h>
+#include <proto/name.h>
 #include <stdio.h>
 #include <string.h>
-#include <ztask/ztask.h>
+#include <util/log.h>
 #include <util/spawn.h>
-#include <zuzu/tls.h>
+#include <util/udbg.h>
+#include <ztask/ztask.h>
 #include <zuzu/bootinfo.h>
 #include <zuzu/err.h>
-#include <zuzu/service.h>
 #include <zuzu/syspage.h>
-#include <util/udbg.h>
+#include <zuzu/tls.h>
 #include <zuzu/user_layout.h>
 #include <zuzu/zuzu.h>
 
@@ -147,8 +148,7 @@ static void RecordDeath(const Kitten *k, const char *what, const char *name, int
     for (int attempt = 0; attempt < 2; attempt++) {
         if (g_log_admin < 0 && LogAdminClaim(&g_log_admin) != ZUZU_OK)
             return;
-        if (LogCrash(g_log_admin, LOG_LEVEL_ERROR, BaseName(k->path), msg, len) !=
-            ERR_DEAD)
+        if (LogCrash(g_log_admin, LOG_LEVEL_ERROR, BaseName(k->path), msg, len) != ERR_DEAD)
             return;
         HandleClose(g_log_admin); /* logsvc went away: it may have come back, so claim again */
         g_log_admin = -1;
@@ -279,29 +279,19 @@ static bool ParseFlags(const char *p, const char *end, SpawnAttr *attr)
 }
 
 #define MAX_AWAITED 16
-#define AWAIT_STEP_MS 5
 #define AWAIT_TIMEOUT_MS 3000
 
-static char g_awaited[MAX_AWAITED][NS_MAX_PATH];
+static char g_awaited[MAX_AWAITED][NAME_MAX_LEN];
 static uint32_t g_awaited_count;
 
 static void AwaitServices(void)
 {
     for (uint32_t i = 0; i < g_awaited_count; i++) {
-        Duration waited = 0;
-        for (;;) {
-            Handle h = LookupService(g_awaited[i]);
-            if (h >= 0) {
-                HandleClose(h);
-                break;
-            }
-            if (waited >= AWAIT_TIMEOUT_MS) {
-                UserspaceDebugLog("rootsvc: %s never registered, continuing", g_awaited[i]);
-                break;
-            }
-            Sleep(AWAIT_STEP_MS);
-            waited += AWAIT_STEP_MS;
-        }
+        Handle h;
+        Err rc = ServiceFind(g_awaited[i], AWAIT_TIMEOUT_MS, &h);
+        if (rc != ZUZU_OK)
+            UserspaceDebugLog("rootsvc: %s never registered, continuing", g_awaited[i]);
+        HandleDrop(&h);
     }
 }
 
@@ -396,7 +386,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
             size_t n = (size_t)(svc_end - svc_path);
             while (n > 0 && (svc_path[n - 1] == '\r' || svc_path[n - 1] == ' '))
                 n--;
-            if (n > 0 && n < NS_MAX_PATH) {
+            if (n > 0 && n < NAME_MAX_LEN) {
                 memcpy(g_awaited[g_awaited_count], svc_path, n);
                 g_awaited[g_awaited_count][n] = '\0';
                 g_awaited_count++;
@@ -434,8 +424,8 @@ static void SpawnStages(void)
 {
     const void *boot_manifest;
     size_t boot_size;
-    if (!CpioFind((const void *)INITRD_VA, g_bootinfo->initrd_size, "boot.manifest",
-                  &boot_manifest, &boot_size)) {
+    if (!CpioFind((const void *)INITRD_VA, g_bootinfo->initrd_size, "boot.manifest", &boot_manifest,
+                  &boot_size)) {
         UserspaceDebugLog("rootsvc: no boot.manifest in initrd");
         return;
     }
@@ -462,6 +452,22 @@ static void SpawnStages(void)
     FsdDetach(&g_fsd);
 }
 
+/** @brief Thread that serves names and devices. */
+static void ServicesMain(void *arg)
+{
+    (void)arg;
+    static Loop loop;
+    Err rc = LoopInit(&loop);
+    if (rc == ZUZU_OK)
+        rc = NamesStart(&loop);
+    if (rc == ZUZU_OK)
+        rc = DevicesStart(&loop);
+    if (rc == ZUZU_OK)
+        rc = LoopRun(&loop);
+    UserspaceDebugLog("rootsvc: services stopped: %s", StrToError(rc));
+    Quit(rc);
+}
+
 int main(void)
 {
     UserspaceDebugLog("rootsvc: started");
@@ -470,16 +476,16 @@ int main(void)
         Quit(ERR_BADARG);
     }
 
-    Handle nsvc = NsvcInit();
-    UserspaceDebugLog("rootsvc: nsvc port=%d", nsvc);
-    if (nsvc != NSVC_PORT)
+    Handle names;
+    if (PortNew(&names) != ZUZU_OK || names != NAME_PORT) {
+        UserspaceDebugLog("rootsvc: name port is %d", names);
         Quit(ERR_BADARG);
+    }
 
     g_bootinfo = (const BootInfo *)USER_BOOTINFO_VA;
     g_monitor_ev = CreateEvent();
 
-    ZTaskSpawnDetached(DevsvcMain, NULL, STACK_SIZE);
-    ZTaskSpawnDetached(NsvcMain, NULL, STACK_SIZE);
+    ZTaskSpawnDetached(ServicesMain, NULL, STACK_SIZE);
 
     SpawnStages();
     UserspaceDebugLog("rootsvc: spawned %u kitten(s), monitoring", g_kitten_count);

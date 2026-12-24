@@ -13,10 +13,9 @@
 #include <tty/client.h>
 #include <util/imgcache.h>
 #include <util/path.h>
-#include <zuzu/pipe.h>
 #include <util/spawn.h>
 #include <zuzu/err.h>
-#include <zuzu/service.h>
+#include <zuzu/pipe.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
@@ -25,8 +24,8 @@ bool g_exit;
 bool g_interactive;
 char g_cwd[PATH_MAX_LEN] = "/";
 
-static FsdConn g_fsd;       /**< Connection to the file service. */
-static ImgCache g_images;   /**< Program images already read, keyed by path and mtime. */
+static FsdConn g_fsd;         /**< Connection to the file service. */
+static ImgCache g_images;     /**< Program images already read, keyed by path and mtime. */
 static int64_t g_out_fd = -1; /**< File a builtin's output goes to, or -1 for the terminal. */
 
 /** @brief Most a builtin may print when it is part of a pipeline. */
@@ -34,12 +33,13 @@ static int64_t g_out_fd = -1; /**< File a builtin's output goes to, or -1 for th
 
 /** @brief Output a builtin printed inside a pipeline, held until the pipes can take it. */
 typedef struct {
-    char *buf;    /**< The bytes, or NULL if none. */
-    size_t len;   /**< How many. */
-    size_t cap;   /**< Room allocated. */
+    char *buf;  /**< The bytes, or NULL if none. */
+    size_t len; /**< How many. */
+    size_t cap; /**< Room allocated. */
 } Capture;
 
-static Capture *g_capture; /**< Where ShPrintf() puts output while a pipeline stage runs, or NULL. */
+static Capture
+    *g_capture; /**< Where ShPrintf() puts output while a pipeline stage runs, or NULL. */
 
 /** @brief Exit status of a command that was not found. */
 #define STATUS_NOT_FOUND 127
@@ -56,8 +56,8 @@ static Capture *g_capture; /**< Where ShPrintf() puts output while a pipeline st
 
 /** @brief A terminal session that never reads, so ^C reaches the shell while a pipeline runs. */
 typedef struct {
-    TtyConn conn;   /**< The session; closed when not watching. */
-    uint32_t seen;  /**< Last ^C count acted on. */
+    TtyConn conn;  /**< The session; closed when not watching. */
+    uint32_t seen; /**< Last ^C count acted on. */
 } IntrWatch;
 
 /**
@@ -103,10 +103,7 @@ static bool IntrWatchFired(IntrWatch *w)
  *
  * @param[in,out] w The watch.
  */
-static void IntrWatchClose(IntrWatch *w)
-{
-    TtyClose(&w->conn);
-}
+static void IntrWatchClose(IntrWatch *w) { TtyClose(&w->conn); }
 /** @brief Longest environment handed to a child. */
 #define ENV_MAX 4096
 /** @brief Longest argument list handed to a child. */
@@ -203,8 +200,7 @@ bool ShFindProgram(const char *name, char *out, size_t cap)
 {
     FsdStat st;
     if (strchr(name, '/')) {
-        return PathResolve(g_cwd, name, out, cap) && StatPath(out, &st) &&
-               st.type == FSD_TYPE_FILE;
+        return PathResolve(g_cwd, name, out, cap) && StatPath(out, &st) && st.type == FSD_TYPE_FILE;
     }
 
     const char *path = VarGet("PATH");
@@ -551,7 +547,8 @@ static int BiHelp(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    ShPrintf(ANSI_BOLD ANSI_CYAN "zzsh " ZZSH_VER ANSI_RESET "\n"
+    ShPrintf(ANSI_BOLD ANSI_CYAN
+             "zzsh " ZZSH_VER ANSI_RESET "\n"
              "  cd [dir|-]  pwd  echo [-n]  export [N[=V]]  unset N  set  env  history\n"
              "  type N  test|[ expr ]  sleep S  source F  true  false  clear  help  exit [n]\n"
              "  tftp [-s ip] F [dest]   fetch a file over TFTP\n\n"
@@ -599,11 +596,11 @@ static const struct {
     const char *name; /**< Command word. */
     BuiltinFn fn;     /**< Implementation. */
 } k_builtins[] = {
-    {"cd", BiCd},         {"pwd", BiPwd},       {"echo", BiEcho},       {"export", BiExport},
-    {"unset", BiUnset},   {"set", BiSet},       {"env", BiEnv},         {"exit", BiExit},
-    {"true", BiTrue},     {":", BiTrue},        {"false", BiFalse},     {"clear", BiClear},
-    {"history", BiHistory}, {"sleep", BiSleep}, {"type", BiType},       {"source", BiSource},
-    {".", BiSource},      {"test", BiTest},     {"[", BiTest},          {"help", BiHelp},
+    {"cd", BiCd},           {"pwd", BiPwd},     {"echo", BiEcho},   {"export", BiExport},
+    {"unset", BiUnset},     {"set", BiSet},     {"env", BiEnv},     {"exit", BiExit},
+    {"true", BiTrue},       {":", BiTrue},      {"false", BiFalse}, {"clear", BiClear},
+    {"history", BiHistory}, {"sleep", BiSleep}, {"type", BiType},   {"source", BiSource},
+    {".", BiSource},        {"test", BiTest},   {"[", BiTest},      {"help", BiHelp},
     {"tftp", BiTftp},
 };
 /** @brief Number of builtins. */
@@ -705,8 +702,8 @@ static int SpawnStage(const ShCmd *c, const PipeEnd *in, const PipeEnd *out, Han
                       .envbuf = envbuf,
                       .envbuf_len = envlen,
                       .envc = envc};
-    Err rc = SpawnProcessObjAttr(image, len, name, argbuf, argpos, (uint32_t)c->argc, &attr, pid,
-                                 task);
+    Err rc =
+        SpawnProcessObjAttr(image, len, name, argbuf, argpos, (uint32_t)c->argc, &attr, pid, task);
     if (owned)
         HandleClose(image);
     else if (rc != ZUZU_OK)
@@ -720,16 +717,16 @@ static int SpawnStage(const ShCmd *c, const PipeEnd *in, const PipeEnd *out, Han
 
 /** @brief Moves bytes between the shell's files and the pipes of a pipeline. */
 typedef struct {
-    bool in_active;     /**< Still feeding the first stage from a file. */
-    uint32_t in_fd;     /**< The file being read. */
-    PipeEnd *in_pipe;   /**< The shell's writer end of the pipe into stage 0. */
-    uint8_t ibuf[512];  /**< Bytes read from the file, not yet in the pipe. */
-    size_t ilen;        /**< Bytes in @c ibuf. */
-    size_t ioff;        /**< Bytes of @c ibuf already sent. */
-    bool ieof;          /**< The file is used up. */
-    bool out_active;    /**< Still collecting the last stage's output into a file. */
-    uint32_t out_fd;    /**< The file being written. */
-    PipeEnd *out_pipe;  /**< The shell's reader end of the pipe from the last stage. */
+    bool in_active;    /**< Still feeding the first stage from a file. */
+    uint32_t in_fd;    /**< The file being read. */
+    PipeEnd *in_pipe;  /**< The shell's writer end of the pipe into stage 0. */
+    uint8_t ibuf[512]; /**< Bytes read from the file, not yet in the pipe. */
+    size_t ilen;       /**< Bytes in @c ibuf. */
+    size_t ioff;       /**< Bytes of @c ibuf already sent. */
+    bool ieof;         /**< The file is used up. */
+    bool out_active;   /**< Still collecting the last stage's output into a file. */
+    uint32_t out_fd;   /**< The file being written. */
+    PipeEnd *out_pipe; /**< The shell's reader end of the pipe from the last stage. */
     struct {
         const Capture *cap; /**< What a builtin stage printed, or NULL if the stage is a program. */
         size_t off;         /**< Bytes already sent. */
@@ -755,7 +752,8 @@ static bool PumpStep(Pump *pu)
     if (pu->in_active) {
         if (pu->ioff == pu->ilen && !pu->ieof) {
             uint32_t got = 0;
-            if (FsdRead(&g_fsd, pu->in_fd, pu->ibuf, sizeof(pu->ibuf), &got) != ZUZU_OK || got == 0) {
+            if (FsdRead(&g_fsd, pu->in_fd, pu->ibuf, sizeof(pu->ibuf), &got) != ZUZU_OK ||
+                got == 0) {
                 pu->ieof = true;
             } else {
                 pu->ilen = got;
@@ -894,7 +892,8 @@ static int RunInShell(const ShCmd *c)
     }
     uint32_t fd = 0;
     if (c->out) {
-        uint32_t mode = FSD_MODE_WRITE | (c->append ? FSD_MODE_OPEN_APPEND : FSD_MODE_CREATE_ALWAYS);
+        uint32_t mode =
+            FSD_MODE_WRITE | (c->append ? FSD_MODE_OPEN_APPEND : FSD_MODE_CREATE_ALWAYS);
         if (!OpenRedirect(c->out, mode, &fd))
             return 1;
         g_out_fd = fd;
@@ -968,7 +967,8 @@ static int RunPrograms(const ShPipeline *pl)
         in_open = true;
     }
     if (last->out) {
-        uint32_t mode = FSD_MODE_WRITE | (last->append ? FSD_MODE_OPEN_APPEND : FSD_MODE_CREATE_ALWAYS);
+        uint32_t mode =
+            FSD_MODE_WRITE | (last->append ? FSD_MODE_OPEN_APPEND : FSD_MODE_CREATE_ALWAYS);
         if (!OpenRedirect(last->out, mode, &out_fd)) {
             if (in_open)
                 FsdClose(&g_fsd, in_fd);
@@ -1209,9 +1209,9 @@ int ShRunLine(const char *line)
             g_status = 2;
             return g_status;
         }
-        bool run = r == PARSE_OK && (prev == SEP_NONE || prev == SEP_SEMI ||
-                                     (prev == SEP_AND && g_status == 0) ||
-                                     (prev == SEP_OR && g_status != 0));
+        bool run = r == PARSE_OK &&
+                   (prev == SEP_NONE || prev == SEP_SEMI || (prev == SEP_AND && g_status == 0) ||
+                    (prev == SEP_OR && g_status != 0));
         if (run)
             g_status = RunPipeline(&pl);
         if (g_exit || sep == SEP_NONE)

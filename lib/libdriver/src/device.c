@@ -3,54 +3,67 @@
  * @brief Device drivers.
  */
 
-#include <dev/devm.h>
 #include <driver/device.h>
-#include <zuzu/service.h>
+#include <msg/client.h>
+#include <proto/device.h>
+#include <string.h>
 #include <zuzu/zuzu.h>
-
-/** @brief Name of the device service. */
-#define DEVSVC "/svc/devsvc"
 
 /** @brief Bit DeviceWaitIrq() waits for. */
 #define IRQ_BIT 0u
 
 /**
- * @brief Maps the registers of a device devsvc answered with.
+ * @brief Asks the device service for a device.
  *
- * @param[in,out] dev Receives the registers and the handle.
- * @param[in]     h   The device handle, or an error code.
+ * @param[in,out] dev    Receives the handle and the index.
+ * @param[in]     compat Compatible strings, best first.
+ * @param[in]     count  Number of strings.
+ * @param[in]     nth    Matches to skip.
  * @return ZUZU_OK, or an error code.
  */
-static Err MapRegs(Device *dev, Handle h)
+static Err Get(Device *dev, const char *const *compat, uint32_t count, uint32_t nth)
 {
-    if (h < 0)
-        return (Err)h;
-    void *regs = MemMap(h, 0, PROT_RW);
-    if (PtrIsErr(regs)) {
-        HandleClose(h);
-        return (Err)(intptr_t)regs;
+    if (count == 0 || count > DEVICE_COMPAT_MAX)
+        return ERR_BADARG;
+    DeviceGetRequest req = {.op = DEVICE_GET, .nth = nth, .count = count};
+    for (uint32_t i = 0; i < count; i++) {
+        size_t len = strlen(compat[i]);
+        if (len >= DEVICE_COMPAT_LEN)
+            return ERR_OVERFLOW;
+        memcpy(req.compat[i], compat[i], len);
     }
-    dev->regs = regs;
-    dev->handle = h;
-    return ZUZU_OK;
-}
 
-Err DeviceOpen(Device *dev, const char *const *compat, uint32_t count)
-{
-    *dev = (Device){.handle = HANDLE_NONE, .irq_event = HANDLE_NONE};
-    Handle devsvc = WaitForService(DEVSVC);
-    Handle h = RequestDevice(devsvc, compat, count, &dev->index);
+    Handle devsvc;
+    TRY(ServiceFind(DEVICE_SERVICE, TIMEOUT_INFINITE, &devsvc));
+    DeviceGetReply rep;
+    CallSpec call = {.req = &req,
+                     .req_len = sizeof(req),
+                     .rep = &rep,
+                     .rep_size = sizeof(rep),
+                     .take = &dev->handle};
+    Err rc = CallWith(devsvc, &call);
     HandleDrop(&devsvc);
-    return MapRegs(dev, h);
+    if (rc == ZUZU_OK)
+        dev->index = rep.index;
+    return rc;
 }
 
 Err DeviceOpenNth(Device *dev, const char *const *compat, uint32_t count, uint32_t nth)
 {
     *dev = (Device){.handle = HANDLE_NONE, .irq_event = HANDLE_NONE};
-    Handle devsvc = WaitForService(DEVSVC);
-    Handle h = RequestDeviceNth(devsvc, compat, count, nth, &dev->index);
-    HandleDrop(&devsvc);
-    return MapRegs(dev, h);
+    TRY(Get(dev, compat, count, nth));
+    void *regs = MemMap(dev->handle, 0, PROT_RW);
+    if (PtrIsErr(regs)) {
+        HandleDrop(&dev->handle);
+        return (Err)(intptr_t)regs;
+    }
+    dev->regs = regs;
+    return ZUZU_OK;
+}
+
+Err DeviceOpen(Device *dev, const char *const *compat, uint32_t count)
+{
+    return DeviceOpenNth(dev, compat, count, 0);
 }
 
 /**

@@ -4,15 +4,15 @@
  */
 
 #include <elf.h>
+#include <proto/name.h>
 #include <stdbool.h>
 #include <util/spawn.h>
+#include <zuzu/err.h>
 #include <zuzu/stdio_redir.h>
 #include <zuzu/tls.h>
-#include <zxf.h>
-#include <zuzu/err.h>
-#include <zuzu/service.h>
 #include <zuzu/user_layout.h>
 #include <zuzu/zuzu.h>
+#include <zxf.h>
 
 #include <malloc.h>
 #include <string.h>
@@ -93,7 +93,8 @@ static Err ParseZxf(const void *data, size_t size, SpawnImage *out)
  * @param[in]  data Image bytes.
  * @param[in]  size Image size in bytes.
  * @param[out] out  Entry point and segments.
- * @return ZUZU_OK, ERR_MALFORMED for an invalid image or segment, or ERR_OVERFLOW for too many segments.
+ * @return ZUZU_OK, ERR_MALFORMED for an invalid image or segment, or ERR_OVERFLOW for too many
+ * segments.
  */
 static Err ParseElf(const void *data, size_t size, SpawnImage *out)
 {
@@ -313,8 +314,8 @@ static Err SpawnFromImage(Handle image_obj, const void *image, size_t size, cons
     }
 
     VirtAddr sp, argv_va;
-    Err rc = LayoutArgv(space_handle, argbuf, argbuf_len, argc, envbuf, envbuf_len, envc, &sp,
-                        &argv_va);
+    Err rc =
+        LayoutArgv(space_handle, argbuf, argbuf_len, argc, envbuf, envbuf_len, envc, &sp, &argv_va);
     if (rc != ZUZU_OK) {
         HandleDestroy(space_handle);
         return rc;
@@ -342,7 +343,7 @@ static Err SpawnFromImage(Handle image_obj, const void *image, size_t size, cons
         }
     }
 
-    rc = HandleGrantTo(NSVC_PORT, space_handle, PERM_SEND | PERM_TXFR, NULL);
+    rc = HandleGrantTo(NAME_PORT, space_handle, PERM_SEND | PERM_TXFR, NULL);
     if (rc != ZUZU_OK) {
         HandleDestroy(space_handle);
         return rc;

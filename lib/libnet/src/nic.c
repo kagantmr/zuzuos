@@ -4,13 +4,13 @@
  */
 
 #include <net/nic.h>
+#include <proto/name.h>
 #include <string.h>
-#include <zuzu/service.h>
 
 Err NicDrvOpen(NicDrv *drv, const NicDrvSpec *spec)
 {
     *drv = (NicDrv){0};
-    char service[NS_MAX_PATH];
+    char service[NAME_MAX_LEN];
     const char *netd = spec->service ? spec->service : NET_SERVICE;
     size_t len = strlen(netd);
     if (len + sizeof(NIC_SERVICE_SUFFIX) > sizeof(service))

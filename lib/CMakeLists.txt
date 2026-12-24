@@ -51,7 +51,7 @@ file(GLOB _block_src CONFIGURE_DEPENDS libblock/src/*.c)
 zuzu_add_library(block SOURCES ${_block_src} INCLUDE libblock/include DEPS msg)
 
 file(GLOB _driver_src CONFIGURE_DEPENDS libdriver/src/*.c)
-zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS loop dev)
+zuzu_add_library(driver SOURCES ${_driver_src} INCLUDE libdriver/include DEPS msg)
 
 file(GLOB_RECURSE _util_src CONFIGURE_DEPENDS libutil/src/*.c)
 zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev log

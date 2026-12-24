@@ -5,10 +5,10 @@
 
 #include "fbcons.h"
 #include <dev/keymap.h>
+#include <msg/client.h>
 #include <tty/client.h>
 #include <util/vterm.h>
 #include <zuzu/handle.h>
-#include <zuzu/service.h>
 #include <zuzu/shm_ring.h>
 #include <zuzu/zuzu.h>
 
@@ -40,7 +40,8 @@ static void ScrollUp(void *ctx, uint16_t color)
     DisplayScrollUp(color);
 }
 
-static const VTermOps g_term_ops = {.draw_cell = DrawCell, .clear_row = ClearRow, .scroll_up = ScrollUp};
+static const VTermOps g_term_ops = {
+    .draw_cell = DrawCell, .clear_row = ClearRow, .scroll_up = ScrollUp};
 
 #define KEY_BATCH 16
 
@@ -73,8 +74,8 @@ static bool ForwardKeys(void)
             if (ev[i].type != INPUT_EV_KEY)
                 continue;
             uint8_t seq[KEYMAP_MAX_SEQ];
-            size_t len = KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq,
-                                    sizeof(seq));
+            size_t len =
+                KeymapFeed(&g_keymap, (uint8_t)ev[i].code, ev[i].value != 0, seq, sizeof(seq));
             if (len == 0)
                 continue;
             if (ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, seq, (uint32_t)len) != len)
@@ -134,6 +135,6 @@ int main(void)
     }
     Handle ready;
     if (PortNew(&ready) == ZUZU_OK)
-        RegisterService("/svc/fbcons", ready);
+        ServiceRegister("/svc/fbcons", ready);
     return LoopRun(&g_loop);
 }

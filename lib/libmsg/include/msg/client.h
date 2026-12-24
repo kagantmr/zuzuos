@@ -26,6 +26,18 @@ extern "C" {
  */
 Err ServiceFind(const char *name, Duration timeout, Handle *port);
 
+/**
+ * @brief Registers a service under a name.
+ *
+ * ServerStart() does this for a server with a name. The name is free again once the program ends,
+ * but only if it still holds @p port then: a port whose owner closed it early stays registered.
+ *
+ * @param[in] name Service name.
+ * @param[in] port Its port; stays the caller's.
+ * @return ZUZU_OK, ERR_DUPLICATE if a live service has the name, or another error code.
+ */
+Err ServiceRegister(const char *name, Handle port);
+
 /** @brief A call with all its options. Fields left zero are not used. */
 typedef struct {
     const void *req;     /**< Request, starting with its op. */

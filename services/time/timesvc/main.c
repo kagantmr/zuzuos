@@ -4,6 +4,7 @@
  */
 
 #include <convert.h>
+#include <msg/client.h>
 #include <msg/server.h>
 #include <net/nettypes.h>
 #include <net/socket.h>
@@ -11,7 +12,6 @@
 #include <rnd/rnd.h>
 #include <string.h>
 #include <ztask/ztask.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
@@ -129,11 +129,14 @@ static Err SyncOnce(int sock, Handle rnd)
 static void SyncMain(void *arg)
 {
     (void)arg;
-    Handle rnd = WaitForService(RND_SERVICE);
-    HandleClose(WaitForService(NET_SERVICE));
-
+    Handle rnd, netd = HANDLE_NONE;
+    Err rc = ServiceFind(RND_SERVICE, TIMEOUT_INFINITE, &rnd);
+    if (rc == ZUZU_OK)
+        rc = ServiceFind(NET_SERVICE, TIMEOUT_INFINITE, &netd);
+    HandleDrop(&netd);
     int sock;
-    Err rc = SockOpen(SOCK_KIND_UDP, &sock);
+    if (rc == ZUZU_OK)
+        rc = SockOpen(SOCK_KIND_UDP, &sock);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "Couldn't create socket: %s", StrToError(rc));
         return;
