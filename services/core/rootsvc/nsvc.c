@@ -110,6 +110,7 @@ static void NsvcLookup(const NsvcRequest *req)
         SvcResult dup = HandleDuplicate(e->handle, (PERM_SEND | PERM_TXFR), MARKER_NONE);
         if (dup.r0 == ZUZU_OK) {
             Reply(0, (Handle)dup.r1);
+            HandleClose((Handle)dup.r1);
             return;
         }
     }
