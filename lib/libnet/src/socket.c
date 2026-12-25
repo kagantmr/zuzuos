@@ -185,7 +185,7 @@ Err SetSocketOption(int sock, uint32_t opt, uint32_t value)
     return CallService(g_netd.port, &req, sizeof(req), NULL, 0);
 }
 
-Err SendSocketTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len)
+Err SendToSocket(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len)
 {
     Sock *s = Find(sock);
     if (!s)
@@ -209,7 +209,7 @@ Err SendSocketTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t
     return ZUZU_OK;
 }
 
-Err RecvSocketFrom(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
+Err RecvFromSocket(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
                    Duration timeout)
 {
     *len = 0;

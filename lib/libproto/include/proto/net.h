@@ -48,7 +48,7 @@ PROTO_REQUEST(NetIndexRequest);
 typedef enum {
     NET_IF_F_DHCP = 1u << 0,     /**< A DHCP client configures the address. */
     NET_IF_F_FORWARD = 1u << 1,  /**< Packets for other hosts arriving here may be forwarded. */
-    NET_IF_F_NAT = 1u << 2,      /**< NAPT on traffic leaving here. */
+    NET_IF_F_NAT = 1u << 2,      /**< NAPT on traffic leaving here; only its replies get in. */
     NET_IF_F_LOOPBACK = 1u << 3, /**< The loopback interface; read-only. */
 } NetIfFlag;
 

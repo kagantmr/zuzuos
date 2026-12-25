@@ -77,7 +77,7 @@ Err SetSocketOption(int sock, uint32_t opt, uint32_t value);
  * @retval ERR_NOTCONN  The socket is closed.
  * @retval ERR_BUFFULL  The tx ring has no room; try again later.
  */
-Err SendSocketTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len);
+Err SendToSocket(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t len);
 
 /**
  * @brief Receives one UDP datagram.
@@ -99,7 +99,7 @@ Err SendSocketTo(int sock, uint32_t ip, uint16_t port, const void *buf, uint16_t
  * @retval ERR_TIMEOUT   Nothing arrived in time.
  * @retval ERR_MALFORMED The rx ring was corrupt; it has been emptied.
  */
-Err RecvSocketFrom(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
+Err RecvFromSocket(int sock, void *buf, uint32_t cap, uint32_t *len, uint32_t *ip, uint16_t *port,
                    Duration timeout);
 
 /**

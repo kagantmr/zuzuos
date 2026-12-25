@@ -3,7 +3,6 @@ zuzu_add_program(netd
   SOURCES
     api/session.c
     api/socket.c
-    apps/dns.c
     apps/echo.c
     base/netrand.c
     base/timer.c

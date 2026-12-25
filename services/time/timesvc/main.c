@@ -89,7 +89,7 @@ static Err SyncOnce(int sock, Handle rnd)
         return rc;
 
     int64_t t1 = (int64_t)GetUptimeUs();
-    rc = SendSocketTo(sock, g_server, NTP_PORT, &req, sizeof(req));
+    rc = SendToSocket(sock, g_server, NTP_PORT, &req, sizeof(req));
     if (rc != ZUZU_OK)
         return rc;
 
@@ -103,7 +103,7 @@ static Err SyncOnce(int sock, Handle rnd)
         uint32_t ip = 0;
         uint16_t port = 0;
         uint32_t n;
-        rc = RecvSocketFrom(sock, &rep, sizeof(rep), &n, &ip, &port, (Duration)(deadline - now));
+        rc = RecvFromSocket(sock, &rep, sizeof(rep), &n, &ip, &port, (Duration)(deadline - now));
         t4 = (int64_t)GetUptimeUs();
         if (rc != ZUZU_OK)
             return rc;

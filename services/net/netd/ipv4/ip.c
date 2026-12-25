@@ -211,7 +211,8 @@ void IpRx(NetInterface *nif, uint8_t *data, uint16_t len, const uint8_t *src_mac
     }
 
     if (!local) {
-        IpForward(nif, data, total_len);
+        if (!(nif->flags & NET_IF_F_NAT))
+            IpForward(nif, data, total_len);
         return;
     }
 

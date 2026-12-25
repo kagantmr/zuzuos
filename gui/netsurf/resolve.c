@@ -104,7 +104,7 @@ static bool Send(Entry *e)
 
     e->tries++;
     e->sent_at = GetUptimeMs();
-    return SendSocketTo(g_sock, g_server, DNS_PORT, pkt, (uint16_t)n) == ZUZU_OK;
+    return SendToSocket(g_sock, g_server, DNS_PORT, pkt, (uint16_t)n) == ZUZU_OK;
 }
 
 static uint32_t SkipName(const uint8_t *p, uint32_t len, uint32_t off)
@@ -167,7 +167,7 @@ void ResolverPoll(void)
     if (g_sock >= 0) {
         uint8_t pkt[PACKET_MAX];
         uint32_t n;
-        while (RecvSocketFrom(g_sock, pkt, sizeof(pkt), &n, NULL, NULL, TIMEOUT_POLL) == ZUZU_OK)
+        while (RecvFromSocket(g_sock, pkt, sizeof(pkt), &n, NULL, NULL, TIMEOUT_POLL) == ZUZU_OK)
             Answer(pkt, n);
     }
     uint64_t now = GetUptimeMs();

@@ -7,14 +7,11 @@
 #define PORT_MAX_HELD 64
 
 static NetPort held[PORT_MAX_HELD];
-static NetPort next_ephemeral; /* rotating cursor, so freed ports aren't reused at once */
 
 __attribute__((cold)) void PortInit(void)
 {
     for (int i = 0; i < PORT_MAX_HELD; i++)
         held[i] = 0;
-    next_ephemeral = (NetPort)(PORT_EPHEMERAL_MIN +
-                               NetRandU32() % (PORT_EPHEMERAL_MAX - PORT_EPHEMERAL_MIN + 1));
 }
 
 static bool IsHeld(NetPort port)
@@ -47,12 +44,11 @@ __attribute__((cold)) bool PortReserve(NetPort port)
 __attribute__((cold)) NetPort PortAlloc(void)
 {
     uint32_t span = PORT_EPHEMERAL_MAX - PORT_EPHEMERAL_MIN + 1;
+    uint32_t start = NetRandU32() % span;
     for (uint32_t i = 0; i < span; i++) {
-        NetPort port = next_ephemeral;
-        next_ephemeral = (next_ephemeral == PORT_EPHEMERAL_MAX) ? PORT_EPHEMERAL_MIN
-                                                                : (uint16_t)(next_ephemeral + 1);
-        if (!IsHeld(port) && hold(port))
-            return port;
+        NetPort port = (NetPort)(PORT_EPHEMERAL_MIN + (start + i) % span);
+        if (!IsHeld(port))
+            return hold(port) ? port : 0;
     }
     return 0; /* every ephemeral port is held */
 }
