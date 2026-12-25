@@ -33,17 +33,6 @@ static Err WaitForLan(Handle netd, const char *name, NetIf *out)
     }
 }
 
-/** @brief The first DNS server netd has on any interface, or 0. */
-static Ipv4Addr FindDns(Handle netd)
-{
-    NetIf nif;
-    for (uint32_t i = 0; GetNetInterface(netd, i, &nif) == ZUZU_OK; i = nif.index + 1) {
-        if (nif.dns)
-            return nif.dns;
-    }
-    return 0;
-}
-
 /** @brief Bring the server's addresses up to date with netd. */
 static void RefreshConfig(Handle netd, const char *name, dhcp_server_t *d)
 {
@@ -51,8 +40,8 @@ static void RefreshConfig(Handle netd, const char *name, dhcp_server_t *d)
     if (FindNetInterface(netd, name, &lan) == ZUZU_OK && lan.ip) {
         d->ip = lan.ip;
         d->nm = lan.netmask;
+        d->dns = lan.ip;
     }
-    d->dns = FindDns(netd);
 }
 
 /** @brief Serve interface @p name; returns only on an error. */
