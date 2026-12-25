@@ -163,7 +163,7 @@ static void send_reply(dhcp_server_t *d, const dhcp_msg_t *msg, const uint8_t *e
     if (dest == 0) {
         dest = 0xffffffff;
     }
-    Err rc = SendSocketTo(d->sock, dest, PORT_DHCP_CLIENT, msg, end - (const uint8_t *)msg);
+    Err rc = SendToSocket(d->sock, dest, PORT_DHCP_CLIENT, msg, end - (const uint8_t *)msg);
     if (rc != ZUZU_OK) {
         LOG_WARN(LOG_TAG, "Couldn't send reply: %s", StrToError(rc));
     }

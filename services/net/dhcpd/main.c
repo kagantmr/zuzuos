@@ -75,7 +75,7 @@ static Err Serve(const char *name)
 
     for (;;) {
         uint32_t len = 0;
-        rc = RecvSocketFrom(server.sock, packet, sizeof(packet), &len, NULL, NULL,
+        rc = RecvFromSocket(server.sock, packet, sizeof(packet), &len, NULL, NULL,
                             TIMEOUT_INFINITE);
         if (rc == ERR_TIMEOUT || rc == ERR_MALFORMED)
             continue;
