@@ -42,11 +42,11 @@ int main(void)
         uint32_t ip;
         uint16_t port;
         uint32_t n;
-        if (RecvSocketFrom(udp, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
+        if (RecvFromSocket(udp, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
             busy = true;
             if (n >= 4 && memcmp(buf, "quit", 4) == 0)
                 break;
-            SendSocketTo(udp, ip, port, buf, (uint16_t)n);
+            SendToSocket(udp, ip, port, buf, (uint16_t)n);
         }
 
         if (client < 0 && AcceptSocket(listener, &client, TIMEOUT_POLL) == ZUZU_OK) {

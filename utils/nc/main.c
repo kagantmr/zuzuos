@@ -40,7 +40,7 @@ static bool NcSend(const uint8_t *buf, uint32_t len)
     while (len > 0) {
         if (g_nc.udp) {
             uint16_t chunk = len > SOCK_DGRAM_MAX ? SOCK_DGRAM_MAX : (uint16_t)len;
-            Err rc = SendSocketTo(g_nc.sock, g_nc.ip, g_nc.port, buf, chunk);
+            Err rc = SendToSocket(g_nc.sock, g_nc.ip, g_nc.port, buf, chunk);
             if (rc == ERR_BUFFULL) {
                 WaitSocket(10);
                 continue;
@@ -82,7 +82,7 @@ static void SocketWorker(void *arg)
     while (!g_done) {
         uint32_t n;
         Err rc = g_nc.udp
-                     ? RecvSocketFrom(g_nc.sock, buf, sizeof(buf), &n, NULL, NULL, TIMEOUT_INFINITE)
+                     ? RecvFromSocket(g_nc.sock, buf, sizeof(buf), &n, NULL, NULL, TIMEOUT_INFINITE)
                      : RecvSocket(g_nc.sock, buf, sizeof(buf), &n, TIMEOUT_INFINITE);
         if (rc != ZUZU_OK || (n == 0 && !g_nc.udp))
             break;

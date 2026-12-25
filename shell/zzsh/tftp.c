@@ -49,7 +49,7 @@ static void send_ack(int sock, uint32_t ip, uint16_t port, uint16_t block)
     uint8_t ack[4];
     put16(ack, OP_ACK);
     put16(ack + 2, block);
-    SendSocketTo(sock, ip, port, ack, sizeof(ack));
+    SendToSocket(sock, ip, port, ack, sizeof(ack));
 }
 
 static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file, const char *dest)
@@ -76,19 +76,19 @@ static int tftp_fetch(FsdConn *fsd, int sock, uint32_t server, const char *file,
     int result = -1;
     uint64_t start = GetUptimeMs();
 
-    SendSocketTo(sock, server, TFTP_PORT, rrq, rrq_len);
+    SendToSocket(sock, server, TFTP_PORT, rrq, rrq_len);
     for (;;) {
         uint32_t ip;
         uint16_t port;
         uint32_t n;
-        rc = RecvSocketFrom(sock, pkt, sizeof(pkt), &n, &ip, &port, TFTP_TIMEOUT_MS);
+        rc = RecvFromSocket(sock, pkt, sizeof(pkt), &n, &ip, &port, TFTP_TIMEOUT_MS);
         if (rc == ERR_TIMEOUT) {
             if (++tries > TFTP_RETRIES) {
                 ShPrintf(ANSI_RED "tftp: timed out\n" ANSI_RESET);
                 break;
             }
             if (expect == 1)
-                SendSocketTo(sock, server, TFTP_PORT, rrq, rrq_len);
+                SendToSocket(sock, server, TFTP_PORT, rrq, rrq_len);
             else
                 send_ack(sock, server, tid, (uint16_t)(expect - 1));
             continue;
