@@ -10,4 +10,5 @@ sbin/netd|none:prio=4,maxprio=4|/svc/netd
 # Test LAN host: a second netd joined to the router by a pseudo wire.
 sbin/netd|none:prio=4,maxprio=4|/svc/netd2|/svc/netd2 pwire0=192.168.50.2/24
 sbin/pwiredrv|none:prio=5,maxprio=5||/svc/netd /svc/netd2
+sbin/dhcpd|none:prio=2,maxprio=2
 sbin/pl111drv|none:prio=1,maxprio=1
