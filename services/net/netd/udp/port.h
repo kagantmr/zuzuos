@@ -6,7 +6,7 @@
 #include <zuzu/types.h>
 
 /* Local UDP port allocator. Owns the namespace of source ports netd binds, so
-   ephemeral clients (DNS) and protocol-mandated clients (DHCP's 68) never
+   ephemeral clients and protocol-mandated clients (DHCP's 68) never
    collide. This only tracks ownership; demux handlers still register via
    UdpBind(). */
 
@@ -20,7 +20,7 @@ void PortInit(void);
    Returns false if the port is 0 or already held. */
 bool PortReserve(NetPort port);
 
-/* Claim an unused port from the ephemeral range. Returns 0 if none are free. */
+/* Claim an unused port picked at random from the ephemeral range. Returns 0 if none are free. */
 NetPort PortAlloc(void);
 
 /* Release a port previously taken via PortReserve()/PortAlloc(). */

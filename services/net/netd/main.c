@@ -4,7 +4,6 @@
 
 #include "api/session.h"
 #include "api/socket.h"
-#include "apps/dns.h"
 #include "apps/echo.h"
 #include "base/globals.h"
 #include "base/netrand.h"
@@ -130,7 +129,6 @@ int main(int argc, char **argv)
     ArpInit();
     UdpInit();
     PortInit();
-    DnsInit();
     DhcpInit(OnDhcpBound); /* each attached netif starts its client; OnDhcpBound fires when bound */
 
     EchoInit();
@@ -168,6 +166,5 @@ int main(int argc, char **argv)
 
         ArpTick();
         DhcpTick();
-        DnsTick();
     }
 }
