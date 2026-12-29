@@ -32,8 +32,11 @@ zuzu_add_library(msg SOURCES ${_msg_src} INCLUDE libmsg/include libproto/include
 file(GLOB _tty_src CONFIGURE_DEPENDS libtty/src/*.c)
 zuzu_add_library(tty SOURCES ${_tty_src} INCLUDE libtty/include DEPS msg)
 
+file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
+zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
+
 file(GLOB _c_src CONFIGURE_DEPENDS libc/src/*.c)
-zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include DEPS tty)
+zuzu_add_library(c LIBC zlibc SOURCES ${_c_src} ${ZUZU_COMMON_SOURCES} INCLUDE libc/include DEPS tty ztask)
 zuzu_add_library(cxx LIBC zlibc SOURCES libcxx/src/cxxrt.cpp DEPS c)
 
 file(GLOB _log_src CONFIGURE_DEPENDS liblog/src/*.c)
@@ -63,9 +66,6 @@ zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include DEPS msg)
 
 file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
 zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include DEPS msg)
-
-file(GLOB_RECURSE _ztask_src CONFIGURE_DEPENDS libztask/src/*.c)
-zuzu_add_library(ztask SOURCES ${_ztask_src} INCLUDE libztask/include)
 
 file(GLOB _gfx_src CONFIGURE_DEPENDS libgfx/src/*.c)
 zuzu_add_library(gfx SOURCES ${_gfx_src} INCLUDE libgfx/include DEPS msg)
