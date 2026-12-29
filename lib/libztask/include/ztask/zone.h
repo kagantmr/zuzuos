@@ -8,6 +8,7 @@
 
 #include "zuzu/err.h"
 #include <stdatomic.h>
+#include <zuzu/handle.h>
 #include <zuzu/types.h>
 
 #ifdef __cplusplus
@@ -18,10 +19,17 @@ extern "C" {
  * @brief Struct describing a zone.
  */
 typedef struct {
-    Tid owner; /**< Current owner. -1 means no owner. */
+    Tid owner; /**< Current owner. 0 means no owner. */
     _Atomic(int) locked; /**< Atomic integer showing the zone is entered. */
-    Handle event; /**< On contention, the event to use. */
+    Handle event; /**< Event waiters block on, or HANDLE_NONE until the first one needs it. */
 } Zone;
+
+/**
+ * @brief Initializer for a static Zone, which then needs no InitZone().
+ *
+ * The first task that has to wait creates the event, so an uncontended zone costs no handle.
+ */
+#define ZONE_INIT {0, 0, HANDLE_NONE}
 
 /**
  * @brief Create a Zone.
