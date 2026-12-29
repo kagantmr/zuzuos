@@ -3145,6 +3145,97 @@ static int32_t ZoneWorker(void *p)
     return 0;
 }
 
+static Zone g_static_zone = ZONE_INITIALIZER;
+
+static int32_t StaticZoneWorker(void *p)
+{
+    (void)p;
+    for (int i = 0; i < 150; i++) {
+        EnterZone(&g_static_zone);
+        int v = g_counter;
+        if (i % 5 == 0)
+            Yield();
+        g_counter = v + 1;
+        ExitZone(&g_static_zone);
+    }
+    return 0;
+}
+
+#define HEAP_WORKERS 4
+#define HEAP_SLOTS 16
+#define HEAP_RUN_MS 1500
+
+/** @brief Whether all @p len bytes of @p p are @p fill. */
+static bool AllBytes(const uint8_t *p, uint8_t fill, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        if (p[i] != fill)
+            return false;
+    return true;
+}
+
+/** @brief Allocates, resizes and frees blocks; returns how many were not intact. */
+static int32_t HeapWorker(void *arg)
+{
+    uint32_t seed = 0x9E3779B9u * ((uint32_t)(uintptr_t)arg + 1);
+    uint8_t *block[HEAP_SLOTS] = {0};
+    size_t len[HEAP_SLOTS] = {0};
+    uint8_t fill[HEAP_SLOTS] = {0};
+    int32_t bad = 0;
+    uint64_t end = NowMs() + HEAP_RUN_MS;
+    while (NowMs() < end && bad == 0) {
+        seed = (seed * 1664525u) + 1013904223u;
+        uint32_t i = (seed >> 24) % HEAP_SLOTS;
+        size_t want = 1 + ((seed >> 8) % 600);
+        if (block[i] && !AllBytes(block[i], fill[i], len[i]))
+            bad++;
+        if (block[i] && (seed & 0x10000u)) {
+            free(block[i]);
+            block[i] = NULL;
+            continue;
+        }
+        size_t kept = !block[i] ? 0 : len[i] < want ? len[i] : want;
+        uint8_t *p = realloc(block[i], want);
+        if (!p) {
+            bad++;
+            break;
+        }
+        if (!AllBytes(p, fill[i], kept))
+            bad++;
+        block[i] = p;
+        len[i] = want;
+        fill[i] = (uint8_t)(seed >> 16);
+        memset(p, fill[i], want);
+    }
+    for (int i = 0; i < HEAP_SLOTS; i++)
+        free(block[i]);
+    return bad;
+}
+
+static void TestHeap(void)
+{
+    BeginSection("heap");
+
+    uint8_t *p = malloc(100);
+    Check(p != NULL, "malloc(100)");
+    if (p) {
+        memset(p, 0x5A, 100);
+        Check(realloc(p, 64u * 1024 * 1024) == NULL, "realloc past the heap's limit -> NULL");
+        Check(AllBytes(p, 0x5A, 100), "and the old block is intact");
+        free(p);
+    }
+    volatile size_t huge = SIZE_MAX - 4;
+    Check(malloc(huge) == NULL, "malloc(nearly SIZE_MAX) -> NULL");
+
+    Worker *w[HEAP_WORKERS];
+    for (int i = 0; i < HEAP_WORKERS; i++)
+        w[i] = WorkerStart(HeapWorker, (void *)(uintptr_t)i);
+    int clean = 0;
+    for (int i = 0; i < HEAP_WORKERS; i++)
+        clean += (w[i] && WorkerJoin(w[i]) == 0);
+    CheckEq(clean, HEAP_WORKERS, "threads sharing the heap keep their blocks intact");
+}
+
 static Semaphore g_sem;
 
 static int32_t SemPoster(void *p)
@@ -3191,6 +3282,20 @@ static void TestSync(void)
     CheckEq(clean, 3, "three contending threads finish");
     CheckEq(g_counter, 450, "no lost updates under Zone contention");
     CheckEq(DestroyZone(&g_zone), ZUZU_OK, "DestroyZone");
+
+    CheckEq(EnterZone(&g_static_zone), ZUZU_OK, "EnterZone on a ZONE_INIT zone");
+    ExitZone(&g_static_zone);
+    CheckEq(g_static_zone.event, HANDLE_NONE, "an uncontended ZONE_INIT zone has no event");
+    g_counter = 0;
+    for (int i = 0; i < 3; i++)
+        w[i] = WorkerStart(StaticZoneWorker, NULL);
+    clean = 0;
+    for (int i = 0; i < 3; i++)
+        clean += (w[i] && WorkerJoin(w[i]) == 0);
+    CheckEq(clean, 3, "three threads contending on a ZONE_INIT zone finish");
+    CheckEq(g_counter, 450, "no lost updates under ZONE_INIT contention");
+    Check(g_static_zone.event >= 0, "contention created the event");
+    CheckEq(DestroyZone(&g_static_zone), ZUZU_OK, "DestroyZone (ZONE_INIT)");
 
     CheckEq(InitSem(&g_sem, 2), ZUZU_OK, "InitSem(2)");
     CheckEq(WaitSem(&g_sem), ZUZU_OK, "WaitSem consumes an initial unit");
@@ -4992,6 +5097,7 @@ static void RunSuite(void)
     TestStress();
     TestSecurity();
     TestSync();
+    TestHeap();
     TestReadOnlyCopyOut();
     TestDmaAdoptRights();
     TestDmaMapRights();
