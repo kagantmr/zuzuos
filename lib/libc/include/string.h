@@ -9,10 +9,6 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /** @brief Character sink for vstrfmt(): receives @p ctx and each output character. */
 typedef void (*strfmt_outc_t)(void *ctx, char c);
 
@@ -204,10 +200,6 @@ void vstrfmt(strfmt_outc_t outc, void *ctx, const char *fstring, va_list *args);
  */
 int strfmt_float(va_list *args, char spec, int prec, int alt, int plus, int space, char *numbuf,
                  char *signch_out);
-
-#ifdef __cplusplus
-}
-#endif
 
 #include <snprintf.h>
 

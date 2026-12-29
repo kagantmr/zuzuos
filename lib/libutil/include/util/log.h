@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Userspace leveled logging: LOG_DEBUG()..LOG_ERROR() go through WriteLog() with a run-time
+ * @brief Userspace leveled logging: LOG_DEBUG()..LOG_ERROR() go through LogWrite() with a run-time
  * minimum level. The kernel uses <core/log.h> instead.
  */
 
@@ -24,18 +24,18 @@ typedef enum {
 } LogLevel;
 
 /**
- * @brief Sets the lowest level WriteLog() prints.
+ * @brief Sets the lowest level LogWrite() prints.
  *
  * @param[in] min_level Messages below this level are dropped.
  */
-void SetLogLevel(LogLevel min_level);
+void LogSetLevel(LogLevel min_level);
 
 /**
- * @brief Returns the lowest level WriteLog() prints.
+ * @brief Returns the lowest level LogWrite() prints.
  *
  * @return The current minimum level.
  */
-LogLevel GetLogLevel(void);
+LogLevel LogGetLevel(void);
 
 /**
  * @brief Logs one message: to logsvc if it is running, else to stdout as level, uptime in ms,
@@ -48,19 +48,20 @@ LogLevel GetLogLevel(void);
  * @param[in] tag   Short source name shown in parentheses, or NULL.
  * @param[in] fmt   printf-style format.
  */
-void WriteLog(LogLevel level, const char *tag, const char *fmt, ...);
+void LogWrite(LogLevel level, const char *tag, const char *fmt, ...);
 
 /** @brief Closes the session with logsvc, if there is one. Called when the program exits. */
-void ShutdownLog(void);
+void LogShutdown(void);
 
 /** @brief Logs at DEBUG level under @p tag. */
-#define LOG_DEBUG(tag, fmt, ...) WriteLog(LOG_LEVEL_DEBUG, tag, fmt, ##__VA_ARGS__)
+#define LOG_DEBUG(tag, fmt, ...) LogWrite(LOG_LEVEL_DEBUG, tag, fmt, ##__VA_ARGS__)
 /** @brief Logs at INFO level under @p tag. */
-#define LOG_INFO(tag, fmt, ...) WriteLog(LOG_LEVEL_INFO, tag, fmt, ##__VA_ARGS__)
+#define LOG_INFO(tag, fmt, ...) LogWrite(LOG_LEVEL_INFO, tag, fmt, ##__VA_ARGS__)
 /** @brief Logs at WARN level under @p tag. */
-#define LOG_WARN(tag, fmt, ...) WriteLog(LOG_LEVEL_WARN, tag, fmt, ##__VA_ARGS__)
+#define LOG_WARN(tag, fmt, ...) LogWrite(LOG_LEVEL_WARN, tag, fmt, ##__VA_ARGS__)
 /** @brief Logs at ERROR level under @p tag. */
-#define LOG_ERROR(tag, fmt, ...) WriteLog(LOG_LEVEL_ERROR, tag, fmt, ##__VA_ARGS__)
+#define LOG_ERROR(tag, fmt, ...) LogWrite(LOG_LEVEL_ERROR, tag, fmt, ##__VA_ARGS__)
+
 
 #ifdef __cplusplus
 }

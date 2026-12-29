@@ -2,8 +2,8 @@
 #include <zgfx/zz_theme.h>
 
 #include <string.h>
-#include <time/time.h>
 #include <zuzu/syspage.h>
+#include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 #define LOG_TAG "panel"
@@ -25,16 +25,16 @@ static void OnTask(lv_event_t *e)
         if (w->id != id)
             continue;
         if (w->focused && !w->minimized)
-            MinimizeWindow(GetLvWinConn(), id);
+            WinMinimizeId(LvWinConn(), id);
         else
-            FocusWindow(GetLvWinConn(), id);
+            WinFocusId(LvWinConn(), id);
         return;
     }
 }
 
 static void RefreshTasks(void)
 {
-    if (ListWindows(GetLvWinConn(), &g_list) != ZUZU_OK)
+    if (WinList(LvWinConn(), &g_list) != ZUZU_OK)
         return;
     lv_obj_clean(g_tasks);
     for (uint32_t i = 0; i < g_list.count; i++) {
@@ -58,15 +58,11 @@ static void UpdateTray(lv_timer_t *timer)
 {
     (void)timer;
     const Syspage *sp = (const Syspage *)SYSPAGE;
+    uint32_t secs = (uint32_t)(UptimeMs() / 1000U);
     uint32_t used_mb = (sp->mem_total_kb - sp->mem_free_kb) / 1024U;
-    char clock[16] = "--:--:--";
-    int64_t now_us;
-    if (ReadTime(&now_us)) {
-        uint32_t secs = (uint32_t)(now_us / 1000000 % 86400);
-        lv_snprintf(clock, sizeof(clock), "%02u:%02u:%02u UTC", (unsigned)(secs / 3600U),
-                    (unsigned)(secs / 60U % 60U), (unsigned)(secs % 60U));
-    }
-    lv_label_set_text_fmt(g_tray, LV_SYMBOL_SD_CARD " %u MB     %s", (unsigned)used_mb, clock);
+    lv_label_set_text_fmt(g_tray, LV_SYMBOL_SD_CARD " %u MB     %02u:%02u:%02u", (unsigned)used_mb,
+                          (unsigned)(secs / 3600U), (unsigned)(secs / 60U % 60U),
+                          (unsigned)(secs % 60U));
 }
 
 static void Separator(lv_obj_t *bar)
@@ -74,13 +70,13 @@ static void Separator(lv_obj_t *bar)
     lv_obj_t *sep = lv_obj_create(bar);
     lv_obj_remove_style_all(sep);
     lv_obj_set_size(sep, 2, BUTTON_H);
-    AddZzSunken(sep);
+    ZzSunken(sep);
 }
 
 static void Build(void)
 {
     lv_obj_t *bar = lv_screen_active();
-    AddZzStyle(bar, ZZ_STYLE_TASKBAR);
+    ZzAddStyle(bar, ZZ_STYLE_TASKBAR);
     lv_obj_set_style_pad_hor(bar, 4, 0);
     lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_set_style_pad_column(bar, 4, 0);
@@ -108,7 +104,7 @@ static void Build(void)
 
     lv_obj_t *tray = lv_obj_create(bar);
     lv_obj_remove_style_all(tray);
-    AddZzSunken(tray);
+    ZzSunken(tray);
     lv_obj_set_style_bg_opa(tray, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_hor(tray, 8, 0);
     lv_obj_set_size(tray, LV_SIZE_CONTENT, BUTTON_H - 2);
@@ -122,14 +118,14 @@ int main(void)
 {
     WinSpec spec = {.width = 0, .height = PANEL_H, .layer = WM_LAYER_PANEL, .y = -PANEL_H,
                     .title = "panel"};
-    Err rc = OpenLvWin(&spec);
+    Err rc = LvWinOpen(&spec);
     if (rc != ZUZU_OK) {
         LOG_ERROR(LOG_TAG, "cannot open the panel: %s", StrToError(rc));
         return 1;
     }
-    SetLvWinWindowsHandler(RefreshTasks);
+    LvWinOnWindows(RefreshTasks);
     Build();
     RefreshTasks();
-    RunLvWin();
+    LvWinRun();
     return 0;
 }

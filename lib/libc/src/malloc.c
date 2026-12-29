@@ -2,7 +2,6 @@
 
 #include "malloc.h"
 
-#include <ztask/zone.h>
 #include <zuzu/sbrk.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,14 +22,10 @@ typedef struct free_node {
 static uintptr_t brk = 0;   /* frontier within the current sbrk block */
 static uintptr_t limit = 0; /* end of that block */
 static free_node_t *free_list = NULL;
-static Zone heap_zone = ZONE_INITIALIZER; /* guards everything above, and sbrk */
 
-static void FreeLocked(void *ptr);
-
-/** @brief malloc() with heap_zone held. */
-static void *MallocLocked(size_t size)
+void *malloc(size_t size)
 {
-    if (!size || size > PTRDIFF_MAX - ARENA_CHUNK_SIZE)
+    if (!size)
         return NULL;
 
     // 1. align
@@ -55,7 +50,7 @@ static void *MallocLocked(size_t size)
                 block_header_t *block2 =
                     (block_header_t *)((char *)curr + total_size - HEADER_SIZE);
                 block2->size = old_size - total_size;
-                FreeLocked((char *)block2 + HEADER_SIZE);
+                free((char *)block2 + HEADER_SIZE);
             }
             return (void *)curr;
         }
@@ -69,12 +64,15 @@ static void *MallocLocked(size_t size)
         if (chunk == (void *)-1)
             return NULL;
 
+        /* Donate the tail of the previous block to the free list rather than
+         * abandoning it. sbrk is contiguous, so the new block starts exactly
+         * at the old limit — but don't rely on that; just bank the leftover. */
         size_t tail = limit - brk;
         if (tail >= HEADER_SIZE + 8) {
             block_header_t *h = (block_header_t *)brk;
             h->size = tail;
             h->_pad = 0;
-            FreeLocked((char *)h + HEADER_SIZE);
+            free((char *)h + HEADER_SIZE);
         }
 
         brk = (uintptr_t)chunk;
@@ -88,14 +86,6 @@ static void *MallocLocked(size_t size)
     uintptr_t old = brk;
     brk += total_size;
     return (void *)(old + HEADER_SIZE);
-}
-
-void *malloc(size_t size)
-{
-    EnterZone(&heap_zone);
-    void *mem = MallocLocked(size);
-    ExitZone(&heap_zone);
-    return mem;
 }
 
 void *calloc(size_t count, size_t size)
@@ -122,7 +112,7 @@ void *realloc(void *ptr, size_t size)
 
     void *new_mem = malloc(size);
     if (!new_mem)
-        return NULL;
+        return ptr;
 
     size_t old_size = ((block_header_t *)((char *)ptr - HEADER_SIZE))->size - HEADER_SIZE;
     size_t min_size = old_size < size ? old_size : size;
@@ -131,9 +121,11 @@ void *realloc(void *ptr, size_t size)
     return new_mem;
 }
 
-/** @brief free() of a non-NULL block with heap_zone held. */
-static void FreeLocked(void *ptr)
+void free(void *ptr)
 {
+    if (!ptr)
+        return;
+
     block_header_t *freed = (block_header_t *)((char *)ptr - HEADER_SIZE);
     free_node_t *node = (free_node_t *)ptr;
 
@@ -169,15 +161,6 @@ static void FreeLocked(void *ptr)
             prev->next = node->next;
         }
     }
-}
-
-void free(void *ptr)
-{
-    if (!ptr)
-        return;
-    EnterZone(&heap_zone);
-    FreeLocked(ptr);
-    ExitZone(&heap_zone);
 }
 
 #endif /* !__ZUZU__ */

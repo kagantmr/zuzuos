@@ -14,14 +14,10 @@
 #include <stdint.h>
 #include <zuzu/types.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/** @brief Stack size used when 0 is passed to SpawnZTask() or SpawnDetachedZTask(). */
+/** @brief Stack size used when 0 is passed to ZTaskSpawn() or ZTaskSpawnDetached(). */
 #define ZTASK_DEFAULT_STACK (16 * 1024)
 
-/** @brief A task started by SpawnZTask(). */
+/** @brief A task started by ZTaskSpawn(). */
 typedef struct ZTask {
     Handle handle;         /**< The task handle. */
     void *base;            /**< Start of the stack mapping. */
@@ -34,16 +30,16 @@ typedef struct ZTask {
 /**
  * @brief Starts a joinable task.
  *
- * When @p entry returns the task ends with status ZUZU_OK. Call JoinZTask() to wait for it and
+ * When @p entry returns the task ends with status ZUZU_OK. Call ZTaskJoin() to wait for it and
  * free its stack.
  *
  * @param[in] entry      Function the task runs.
  * @param[in] arg        Argument passed to @p entry.
  * @param[in] stack_size Stack size in bytes, or 0 for ZTASK_DEFAULT_STACK.
- * @return The new task, or an error code encoded as a pointer (test with IsErrPtr()).
+ * @return The new task, or an error code encoded as a pointer (test with PtrIsErr()).
  * @retval ERR_BADARG @p stack_size is too small to hold the task's control block.
  */
-ZTask *SpawnZTask(void (*entry)(void *), void *arg, size_t stack_size);
+ZTask *ZTaskSpawn(void (*entry)(void *), void *arg, size_t stack_size);
 
 /**
  * @brief Starts a task that frees its own stack when it ends.
@@ -55,24 +51,20 @@ ZTask *SpawnZTask(void (*entry)(void *), void *arg, size_t stack_size);
  * @param[in] stack_size Stack size in bytes, or 0 for ZTASK_DEFAULT_STACK.
  * @return ZUZU_OK, or the error that kept the task from starting.
  */
-Err SpawnDetachedZTask(void (*entry)(void *), void *arg, size_t stack_size);
+Err ZTaskSpawnDetached(void (*entry)(void *), void *arg, size_t stack_size);
 
 /**
  * @brief Waits for a task to end, then frees its stack.
  *
  * Nothing is freed if the wait itself fails, so the call can be repeated.
  *
- * @param[in]  t           A task from SpawnZTask().
+ * @param[in]  t           A task from ZTaskSpawn().
  * @param[in]  timeout     Milliseconds to wait, or TIMEOUT_POLL / TIMEOUT_INFINITE.
  * @param[out] exit_status Receives the task's exit status or fault reason; may be NULL.
  * @return ZUZU_OK if the task exited.
  * @retval ERR_DEAD    The task faulted; @p exit_status holds the reason.
  * @retval ERR_TIMEOUT The task had not ended within @p timeout.
  */
-Err JoinZTask(ZTask *t, Duration timeout, int32_t *exit_status);
-
-#ifdef __cplusplus
-}
-#endif
+Err ZTaskJoin(ZTask *t, Duration timeout, int32_t *exit_status);
 
 #endif /* ZUZU_ZTASK_ZTASK_H */

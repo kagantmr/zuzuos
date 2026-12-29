@@ -20,11 +20,11 @@ extern "C" {
  * Splits the division into whole seconds and a remainder so the multiplication cannot overflow
  * 64 bits for any realistic uptime.
  *
- * @param[in] counts The number of counter ticks, such as the result of GetUptimeCounts().
+ * @param[in] counts The number of counter ticks, such as the result of UptimeCounts().
  * @param[in] per_sec Units per second to convert to, for example 1000 for milliseconds.
  * @return The converted value, rounded down, or 0 if the counter frequency is not yet known.
  */
-static inline uint64_t ConvertUptimeCounts(uint64_t counts, uint64_t per_sec)
+static inline uint64_t UptimeCountsTo(uint64_t counts, uint64_t per_sec)
 {
     uint64_t f = ((const volatile Syspage *)SYSPAGE)->counter_freq;
     if (!f)
@@ -37,7 +37,7 @@ static inline uint64_t ConvertUptimeCounts(uint64_t counts, uint64_t per_sec)
  *
  * @return The counter value now minus the value the kernel recorded at boot.
  */
-static inline uint64_t GetUptimeCounts(void)
+static inline uint64_t UptimeCounts(void)
 {
     return ArchCounterRead() - ((const volatile Syspage *)SYSPAGE)->counter_boot;
 }
@@ -47,21 +47,21 @@ static inline uint64_t GetUptimeCounts(void)
  *
  * @return The uptime, rounded down.
  */
-static inline uint64_t GetUptimeMs(void) { return ConvertUptimeCounts(GetUptimeCounts(), 1000U); }
+static inline uint64_t UptimeMs(void) { return UptimeCountsTo(UptimeCounts(), 1000U); }
 
 /**
  * @brief Get the time since boot in microseconds.
  *
  * @return The uptime, rounded down.
  */
-static inline uint64_t GetUptimeUs(void)
+static inline uint64_t UptimeUs(void)
 {
     const volatile Syspage *sp = (const volatile Syspage *)SYSPAGE;
     uint32_t mult = sp->us_mult;
     uint32_t shift = sp->us_shift;
-    uint64_t counts = GetUptimeCounts();
+    uint64_t counts = UptimeCounts();
     if (!mult)
-        return ConvertUptimeCounts(counts, 1000000U);
+        return UptimeCountsTo(counts, 1000000U);
     uint64_t hi = (counts >> 32) * mult;
     uint64_t lo = ((counts & 0xFFFFFFFFU) * mult) >> 32;
     return (hi + lo) >> (shift - 32U);

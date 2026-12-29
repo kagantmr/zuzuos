@@ -1,32 +1,34 @@
 #include <ctype.h>
+#include <zuzu/tty.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tty/stdio.h>
-#include <zuzu/err.h>
+#include <zuzu/stdio_core.h>
 #include <zuzu/msg.h>
+#include <zuzu/err.h>
+#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
 #define STDIO_PRINTF_BUF_SIZE 1024
 static int stdio_pushback = EOF;
 
-static void __attribute__((destructor)) stdio_fini(void) { FinishStdio(); }
+static void __attribute__((destructor)) stdio_fini(void) { StdioFini(); }
 
 /* Idempotent. Connects on first use rather than at startup so services that
  * only ever log never open a session. */
-int stdio_open_tty(void) { return OpenStdioTty(); }
+int stdio_open_tty(void) { return StdioOpenTty(); }
 
-void stdio_on_interrupt(void (*handler)(void)) { SetStdioInterruptHandler(handler); }
+void stdio_on_interrupt(void (*handler)(void)) { StdioOnInterrupt(handler); }
 
 /* Raw mode hands every byte through untouched, so the caller does its own
  * echo and editing. */
-int stdio_set_raw(int enable) { return SetStdioRaw(enable); }
+int stdio_set_raw(int enable) { return StdioSetRaw(enable); }
 
 /* Releases the session so another program can take the foreground; the next
  * printf or getchar attaches again. */
 void stdio_close_tty(void)
 {
-    CloseStdioTty();
+    StdioCloseTty();
     stdio_pushback = EOF;
 }
 
@@ -35,7 +37,7 @@ void stdio_close_tty(void)
 int stdio_route_tty(const char *name)
 {
     stdio_pushback = EOF;
-    return RouteStdioTty(name);
+    return StdioRouteTty(name);
 }
 
 int stdio_use_tty(uint32_t index)
@@ -47,7 +49,7 @@ int stdio_use_tty(uint32_t index)
 
 /* Blocks while the pipe is full: on a terminal that is the backpressure ttysvc applies
  * to a program writing faster than the display drains. */
-static void stdio_write(const char *s, size_t n) { WriteStdio(1, s, n); }
+static void stdio_write(const char *s, size_t n) { StdioWrite(1, s, n); }
 
 /* Blocks until a byte arrives. Reads in bursts: a terminal hands over a whole line at once. */
 static int stdio_stream_getc(void)
@@ -61,7 +63,7 @@ static int stdio_stream_getc(void)
     static uint8_t buf[128];
     static int pos, have;
     if (pos == have) {
-        int n = ReadStdio(buf, sizeof(buf));
+        int n = StdioRead(buf, sizeof(buf));
         if (n <= 0)
             return EOF;
         pos = 0;
@@ -370,9 +372,9 @@ int vprintf(const char *format, va_list args)
     if (out_len >= sizeof(buf))
         out_len = sizeof(buf) - 1;
 
-    if (!GetStdioStream(1))
+    if (!StdioStream(1))
         return len;
-    if (!IsStdioTty(1) || GetStdioMode() != TTY_MODE_RAW) {
+    if (!StdioIsTty(1) || StdioMode() != TTY_MODE_RAW) {
         stdio_write(buf, out_len);
         return len;
     }

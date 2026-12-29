@@ -1,14 +1,14 @@
 #ifndef WM_INTERNAL_H
 #define WM_INTERNAL_H
 
-#include <gfx/input.h>
-#include <msg/session.h>
-#include <proto/wm.h>
+#include <dev/protocols/input.h>
+#include <dev/protocols/wm.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <zuzu/types.h>
 #include <zgfx/theme.h>
 
+#define WM_MAX_CLIENTS 16
 #define WM_TITLE_H ((int32_t)g_theme.title_h)
 #define WM_BORDER ((int32_t)g_theme.border)
 
@@ -22,15 +22,23 @@ typedef struct {
 } Rect;
 
 typedef struct {
+    Handle live;
+    uint32_t token;
+} Client;
+
+typedef struct {
     bool used;
+    int client;
     uint32_t id;
     uint32_t layer;
     Rect surf;
-    char title[WM_TEXT_MAX];
-    Session *session;
-    WmShm *shm;
+    char title[WM_TITLE_MAX];
+    Handle mem;
     const uint16_t *px;
-    InputWriter input;
+    Handle event;
+    uint32_t shift;
+    Handle ring_mem;
+    InputRing *ring;
     bool minimized;
     bool frame_due;
 } Window;
@@ -69,9 +77,9 @@ bool ComposeDirty(void);
 void ComposeFlush(bool to_screen);
 void CursorMove(int32_t x, int32_t y, bool to_screen);
 
-void WinSignal(int i, uint32_t events);
-void WinNotifyAll(uint32_t events);
-void WinNotifyEvery(uint32_t events);
+void WinSignal(int i, uint32_t bits);
+void WinNotifyAll(uint32_t bits);
+void WinNotifyEvery(uint32_t bits);
 void WinRaise(int i);
 void WinFocus(int i);
 void WinFocusTopmost(void);
@@ -88,7 +96,9 @@ void SplashStatus(const char *text);
 void SplashFinish(void);
 void SplashEnd(void);
 
-Err WmServe(Loop *loop);
+Err ServerInit(Handle event, uint32_t bit);
+void ServerDrain(void);
+void ServerReap(void);
 
 void InputPointer(int32_t x, int32_t y);
 void InputButton(uint16_t code, bool down);

@@ -1,15 +1,15 @@
 zuzu_add_program(netd
-  LIBS zuzu::msg zuzu::fs zuzu::net zuzu::rnd zuzu::util zuzu::monocypher
+  LIBS zuzu::dev zuzu::net zuzu::util zuzu::ztask
   SOURCES
     api/session.c
     api/socket.c
+    apps/dns.c
     apps/echo.c
     base/netrand.c
     base/timer.c
     base/txframe.c
     ctl/attach.c
-    ctl/cfgfile.c
-    ctl/netcfg.c
+    ctl/ctl.c
     ctl/ops.c
     ipv4/arp.c
     ipv4/dhcp.c
@@ -21,6 +21,7 @@ zuzu_add_program(netd
     main.c
     netif/eth.c
     netif/netif.c
+    netif/netmq.c
     tcp/tcp.c
     tcp/tcp_in.c
     tcp/tcp_opts.c

@@ -1,9 +1,10 @@
-#include <log/client.h>
+#include <dev/log.h>
 #include <util/log.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tty/stdio.h>
+#include <zuzu/stdio_core.h>
+#include <zuzu/service.h>
 
 /** @brief Set by ^C. */
 static volatile int g_stop;
@@ -67,29 +68,35 @@ int main(int argc, char *argv[])
         }
     }
 
-    LogReaderSpec spec = {
-        .min_level = (uint8_t)level, .source = source, .flags = follow ? LOG_READ_FOLLOW : 0};
-    LogStatsReply st;
-    if (tail >= 0 && GetLogStats(&st) == ZUZU_OK)
-        spec.from_seq = st.next_seq > (uint32_t)tail ? st.next_seq - (uint32_t)tail : 0;
-
-    LogReader rd;
-    Err rc = OpenLogReader(&rd, &spec);
-    if (rc == ERR_NOENT) {
+    Handle port = LookupService("/svc/log");
+    if (port < 0) {
         fputs("logs: logsvc is not running\n", stderr);
         return 1;
     }
+
+    uint32_t from = 0;
+    if (tail >= 0) {
+        LogIndexRequest sreq = {.cmd = LOG_STATS};
+        LogStatsReply st;
+        if (LogCall(port, &sreq, sizeof(sreq), -1, NULL) == ZUZU_OK) {
+            memcpy(&st, GetMessageBox(), sizeof(st));
+            from = st.next_seq > (uint32_t)tail ? st.next_seq - (uint32_t)tail : 0;
+        }
+    }
+
+    LogReader rd;
+    Err rc = LogReaderOpen(port, from, (uint8_t)level, source, follow ? LOG_READ_FOLLOW : 0, &rd);
     if (rc != ZUZU_OK) {
         fprintf(stderr, "logs: cannot open a reader (%d)\n", rc);
         return 1;
     }
 
-    SetStdioInterruptHandler(OnInterrupt);
+    StdioOnInterrupt(OnInterrupt);
     int status = 0;
     while (!g_stop) {
         LogEntryHdr h;
         char msg[LOG_MSG_MAX + 1];
-        int n = ReadLogRecord(&rd, &h, msg, 250);
+        int n = LogReaderNext(&rd, &h, msg, 250);
         if (n == ERR_TIMEOUT || n == ERR_INTR)
             continue;
         if (n == 0)
@@ -106,6 +113,6 @@ int main(int argc, char *argv[])
         printf("[%7u %-5s] (%s) %s\n", (unsigned)(h.timestamp_us / 1000U), kLevels[h.level], src,
                msg);
     }
-    CloseLogReader(&rd);
+    LogReaderClose(&rd);
     return status;
 }

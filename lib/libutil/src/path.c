@@ -11,7 +11,7 @@
 /** @brief Longest single path component. */
 #define PATH_PART_MAX 128
 
-bool NormalizePath(const char *path, char *out, size_t out_size)
+bool PathNormalize(const char *path, char *out, size_t out_size)
 {
     if (!path || !path[0])
         path = "/";
@@ -67,7 +67,7 @@ bool NormalizePath(const char *path, char *out, size_t out_size)
     return true;
 }
 
-bool ResolvePath(const char *cwd, const char *path, char *out, size_t out_size)
+bool PathResolve(const char *cwd, const char *path, char *out, size_t out_size)
 {
     char raw[PATH_MAX_LEN * 2];
 
@@ -83,5 +83,5 @@ bool ResolvePath(const char *cwd, const char *path, char *out, size_t out_size)
         n = snprintf(raw, sizeof(raw), "%s/%s", cwd, path);
     if (n < 0 || (size_t)n >= sizeof(raw))
         return false;
-    return NormalizePath(raw, out, out_size);
+    return PathNormalize(raw, out, out_size);
 }

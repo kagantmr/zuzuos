@@ -1,7 +1,6 @@
 # Programs staged onto the SD card image (plain ELF, run from the shell).
 zuzufetch
 zztest
-msgtest
 hello_newlib
 kilo
 nettest
@@ -12,7 +11,6 @@ ls
 logs
 grep
 logger
-rndstat
 rm
 termtest
 nc
@@ -28,5 +26,3 @@ oobe
 splash
 theme
 netsurf
-cxxtest
-cxxhost

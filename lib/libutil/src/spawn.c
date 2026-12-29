@@ -4,15 +4,15 @@
  */
 
 #include <elf.h>
-#include <proto/name.h>
 #include <stdbool.h>
 #include <util/spawn.h>
-#include <zuzu/err.h>
 #include <zuzu/stdio_redir.h>
 #include <zuzu/tls.h>
+#include <zxf.h>
+#include <zuzu/err.h>
+#include <zuzu/service.h>
 #include <zuzu/user_layout.h>
 #include <zuzu/zuzu.h>
-#include <zxf.h>
 
 #include <malloc.h>
 #include <string.h>
@@ -93,8 +93,7 @@ static Err ParseZxf(const void *data, size_t size, SpawnImage *out)
  * @param[in]  data Image bytes.
  * @param[in]  size Image size in bytes.
  * @param[out] out  Entry point and segments.
- * @return ZUZU_OK, ERR_MALFORMED for an invalid image or segment, or ERR_OVERFLOW for too many
- * segments.
+ * @return ZUZU_OK, ERR_MALFORMED for an invalid image or segment, or ERR_OVERFLOW for too many segments.
  */
 static Err ParseElf(const void *data, size_t size, SpawnImage *out)
 {
@@ -159,7 +158,7 @@ static Err ParseImage(const void *data, size_t size, SpawnImage *out)
  * @param[in] data         Image bytes.
  * @param[in] size         Image size in bytes.
  * @param[in] seg          Segment to map.
- * @return ZUZU_OK, or the error from InjectMemObj() / InjectMemBytes().
+ * @return ZUZU_OK, or the error from MemInjectObj() / MemInjectBytes().
  */
 static Err LoadSegment(Handle space_handle, Handle image_obj, const void *data, size_t size,
                        const SpawnSeg *seg)
@@ -174,12 +173,12 @@ static Err LoadSegment(Handle space_handle, Handle image_obj, const void *data, 
                   seg->file_offset + (file_pages * PAGE_SIZE) <= PAGE_ROUND_UP(size);
 
     if (direct) {
-        Err rc = InjectMemObj(space_handle, image_obj, (VirtAddr)seg->vaddr, seg->file_offset,
+        Err rc = MemInjectObj(space_handle, image_obj, (VirtAddr)seg->vaddr, seg->file_offset,
                               file_pages * PAGE_SIZE, prot);
         if (rc != ZUZU_OK)
             return rc;
     } else if (file_pages > 0) {
-        Err rc = InjectMemBytes(space_handle, (VirtAddr)seg->vaddr,
+        Err rc = MemInjectBytes(space_handle, (VirtAddr)seg->vaddr,
                                 (const uint8_t *)data + seg->file_offset, seg->file_size, prot);
         if (rc != ZUZU_OK)
             return rc;
@@ -187,7 +186,7 @@ static Err LoadSegment(Handle space_handle, Handle image_obj, const void *data, 
 
     if (mem_pages > file_pages) {
         Err rc =
-            InjectMemObj(space_handle, HANDLE_ANON, (VirtAddr)seg->vaddr + (file_pages * PAGE_SIZE),
+            MemInjectObj(space_handle, HANDLE_ANON, (VirtAddr)seg->vaddr + (file_pages * PAGE_SIZE),
                          0, (mem_pages - file_pages) * PAGE_SIZE, prot);
         if (rc != ZUZU_OK)
             return rc;
@@ -256,7 +255,7 @@ static Err LayoutArgv(Handle space_handle, const char *argbuf, size_t argbuf_len
     if (envbuf_len)
         memcpy(block + table_bytes + argbuf_len, envbuf, envbuf_len);
 
-    Err rc = InjectMemBytes(space_handle, SPAWN_ARGV_VA, block, block_len, PROT_RW);
+    Err rc = MemInjectBytes(space_handle, SPAWN_ARGV_VA, block, block_len, PROT_RW);
     free(block);
     if (rc != ZUZU_OK)
         return rc;
@@ -276,7 +275,7 @@ static Err LayoutArgv(Handle space_handle, const char *argbuf, size_t argbuf_len
  * @param[in]  argbuf_len Length of @p argbuf.
  * @param[in]  argc       Number of strings.
  * @param[in]  attr       Scheduling, stdio and environment settings, or NULL.
- * @param[out] out_pid    Receives the new space's handle. DestroyHandle it once the program has
+ * @param[out] out_pid    Receives the new space's handle. HandleDestroy it once the program has
  *                        exited; if NULL, the space is never torn down and leaks.
  * @param[out] out_task   Receives the new task's handle, to close once done with it; if NULL,
  *                        the handle stays open in the caller's table.
@@ -308,58 +307,58 @@ static Err SpawnFromImage(Handle image_obj, const void *image, size_t size, cons
     for (uint32_t i = 0; i < img.seg_count; i++) {
         Err rc = LoadSegment(space_handle, image_obj, image, size, &img.segs[i]);
         if (rc != ZUZU_OK) {
-            DestroyHandle(space_handle);
+            HandleDestroy(space_handle);
             return rc;
         }
     }
 
     VirtAddr sp, argv_va;
-    Err rc =
-        LayoutArgv(space_handle, argbuf, argbuf_len, argc, envbuf, envbuf_len, envc, &sp, &argv_va);
+    Err rc = LayoutArgv(space_handle, argbuf, argbuf_len, argc, envbuf, envbuf_len, envc, &sp,
+                        &argv_va);
     if (rc != ZUZU_OK) {
-        DestroyHandle(space_handle);
+        HandleDestroy(space_handle);
         return rc;
     }
 
     Handle task_handle = CreateTask(space_handle);
     if (task_handle < 0) {
-        DestroyHandle(space_handle);
+        HandleDestroy(space_handle);
         return (Err)task_handle;
     }
 
     if (attr && attr->max_prio != SPAWN_PRIO_INHERIT) {
-        rc = SetTaskMaxPriority(task_handle, (uint32_t)attr->max_prio);
+        rc = TaskSetMaxPriority(task_handle, (uint32_t)attr->max_prio);
         if (rc != ZUZU_OK) {
-            DestroyHandle(space_handle);
+            HandleDestroy(space_handle);
             return rc;
         }
     }
 
     if (attr && attr->prio != SPAWN_PRIO_INHERIT) {
-        rc = SetTaskPriority(task_handle, (uint32_t)attr->prio);
+        rc = TaskSetPriority(task_handle, (uint32_t)attr->prio);
         if (rc != ZUZU_OK) {
-            DestroyHandle(space_handle);
+            HandleDestroy(space_handle);
             return rc;
         }
     }
 
-    rc = GrantHandle(NAME_PORT, space_handle, PERM_SEND | PERM_TXFR, NULL);
+    rc = HandleGrantTo(NSVC_PORT, space_handle, PERM_SEND | PERM_TXFR, NULL);
     if (rc != ZUZU_OK) {
-        DestroyHandle(space_handle);
+        HandleDestroy(space_handle);
         return rc;
     }
 
     if (attr && (attr->stdin_pipe || attr->stdout_pipe || attr->stderr_pipe)) {
-        rc = GrantStdioRedir(space_handle, attr->stdin_pipe, attr->stdout_pipe, attr->stderr_pipe);
+        rc = StdioRedirGrant(space_handle, attr->stdin_pipe, attr->stdout_pipe, attr->stderr_pipe);
         if (rc != ZUZU_OK) {
-            DestroyHandle(space_handle);
+            HandleDestroy(space_handle);
             return rc;
         }
     }
 
-    rc = StartTask(task_handle, (void *)img.entry, (void *)sp, (Register)argc, (Register)argv_va);
+    rc = TaskStart(task_handle, (void *)img.entry, (void *)sp, (Register)argc, (Register)argv_va);
     if (rc != ZUZU_OK) {
-        DestroyHandle(space_handle);
+        HandleDestroy(space_handle);
         return rc;
     }
 
@@ -387,12 +386,12 @@ Err SpawnProcessObjAttr(Handle image_obj, size_t size, const char *name, const c
                         size_t argbuf_len, uint32_t argc, const SpawnAttr *attr, Spid *out_pid,
                         Handle *out_task)
 {
-    void *view = MapMem(image_obj, 0, PROT_READ);
-    if (IsErrPtr(view))
+    void *view = MemMap(image_obj, 0, PROT_READ);
+    if (PtrIsErr(view))
         return (Err)(intptr_t)view;
     Err rc = SpawnFromImage(image_obj, view, size, name, argbuf, argbuf_len, argc, attr, out_pid,
                             out_task);
-    UnmapMem(view);
+    MemUnmap(view);
     return rc;
 }
 

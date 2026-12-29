@@ -13,16 +13,12 @@
 #include <ztask/zone.h>
 #include <zuzu/types.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /**
  * @brief Struct representing a condition variable.
  */
 typedef struct {
-    _Atomic(uint32_t) seq; /**< Wakeup generation. Bumped by every signal and broadcast. */
-    _Atomic(int) waiters;  /**< The number of threads currently inside WaitCondVar(). */
+    _Atomic uint32_t seq; /**< Wakeup generation. Bumped by every signal and broadcast. */
+    _Atomic int waiters;  /**< The number of threads currently inside CondVarWait(). */
     Semaphore sem;        /**< The semaphore waiting threads block on. */
 } CondVariable;
 
@@ -32,7 +28,7 @@ typedef struct {
  * @param[in] cv The condition variable to initialize.
  * @return ZUZU_OK on success, negative error code if the underlying semaphore couldn't be created.
  */
-Err InitCondVar(CondVariable *cv);
+Err CondVarInit(CondVariable *cv);
 
 /**
  * @brief Destroy a condition variable.
@@ -42,7 +38,7 @@ Err InitCondVar(CondVariable *cv);
  * @param[in] cv The condition variable to destroy.
  * @return ZUZU_OK on success, ERR_BUSY if the underlying semaphore cannot be destroyed.
  */
-Err DestroyCondVar(CondVariable *cv);
+Err CondVarDestroy(CondVariable *cv);
 
 /**
  * @brief Wake one thread waiting on a condition variable.
@@ -53,7 +49,7 @@ Err DestroyCondVar(CondVariable *cv);
  * @param[in] cv The condition variable to signal.
  * @return ZUZU_OK.
  */
-Err SignalCondVar(CondVariable *cv);
+Err CondVarSignal(CondVariable *cv);
 
 /**
  * @brief Wake every thread waiting on a condition variable.
@@ -61,7 +57,7 @@ Err SignalCondVar(CondVariable *cv);
  * @param[in] cv The condition variable to signal.
  * @return ZUZU_OK.
  */
-Err BroadcastCondVar(CondVariable *cv);
+Err CondVarBroadcast(CondVariable *cv);
 
 /**
  * @brief Release a zone, wait to be signaled, and take the zone again.
@@ -73,10 +69,6 @@ Err BroadcastCondVar(CondVariable *cv);
  * @param[in] z The zone that protects the condition; held on entry and on return.
  * @return ZUZU_OK.
  */
-Err WaitCondVar(CondVariable *cv, Zone *z);
-
-#ifdef __cplusplus
-}
-#endif
+Err CondVarWait(CondVariable *cv, Zone *z);
 
 #endif /* ZUZU_SYNC_CV */

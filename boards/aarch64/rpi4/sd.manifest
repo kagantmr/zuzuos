@@ -16,7 +16,4 @@ rm
 logs
 grep
 logger
-rndstat
 nc
-cxxtest
-cxxhost

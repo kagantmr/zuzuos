@@ -9,22 +9,23 @@
 
 #include "base/globals.h"
 #include <convert.h>
-#include <msg/session.h>
 #include <net/packetring.h>
-#include <proto/net.h>
-#include <proto/nic.h>
+#include <net/protocols/netd.h>
+#include <net/protocols/nic.h>
 
 /** @brief Number of interface slots. */
 #define NETIF_MAX 4
-/** @brief Size of Netif.name, matching NetIf.name. */
-#define NETIF_NAME_MAX NIC_NAME_MAX
+/** @brief Size of Netif.name, matching NetdNetif.name. */
+#define NETIF_NAME_MAX 8
 
-/** @brief An interface's link to its driver. */
+/** @brief Shared memory and doorbell from the driver handshake. */
 typedef struct {
-    Session *session; /**< The driver's session, or NULL while there is no driver. */
-    NicRing *tx_ring; /**< Frames netd produces for the driver, or NULL without one. */
-    NicRing *rx_ring; /**< Frames the driver produces for netd, or NULL without one. */
-    NicStats *stats;  /**< Driver counters and link state; never NULL. */
+    NicRing *tx_ring;     /**< Frames netd produces for the driver. */
+    NicRing *rx_ring;     /**< Frames the driver produces for netd. */
+    NicStatsBlock *stats; /**< Driver counters and link state, inside the rx ring's MemObject. */
+    NicCntlBlock
+        *cntl;       /**< RX filter netd publishes to the driver, inside the rx ring's MemObject. */
+    Handle doorbell; /**< Driver's event: netd signals NIC_DOORBELL_* bits on it. */
 } NetifDriver;
 
 /** @brief One network interface. */
@@ -36,10 +37,8 @@ typedef struct {
     Ipv4Addr netmask;          /**< Subnet mask of ip. */
     Ipv4Addr dns;              /**< Resolver learned on this interface. */
     bool link_up;              /**< Link state last seen in drv.stats. */
-    bool known;                /**< A driver has attached to this slot since netd started. */
-    uint32_t flags;            /**< NetIfFlag bits. */
-    NicFilter filter;          /**< Receive filter for the driver. */
-    NetifDriver drv;           /**< Driver link. */
+    uint32_t flags;            /**< NetdIfFlag bits. */
+    NetifDriver drv;           /**< Driver link; doorbell is -1 while no driver is attached. */
 } NetInterface;
 
 /** @brief Interface table. */
@@ -48,7 +47,7 @@ extern NetInterface netifs[NETIF_MAX];
 /** @brief Loopback interface: owns 127.0.0.0/8 and carries traffic to netd's own addresses. */
 extern NetInterface netif_lo;
 
-/** @brief Prepares every slot of netifs[]; call once at startup. */
+/** @brief Numbers every slot of netifs[]; call once at startup. */
 void NetifInit(void);
 
 /** @brief Interface of the default route, else the first attached one. */
@@ -57,17 +56,8 @@ NetInterface *NetifDefault(void);
 /** @brief The interface single-interface code uses until routing picks one per packet. */
 #define netif (*NetifDefault())
 
-/** @brief Whether slot @p n holds an interface; it stays, without a link, if its driver dies. */
-static inline bool NetifAttached(const NetInterface *n) { return n->known; }
-
-/** @brief Connects @p n to the driver behind @p s, whose shared memory is mapped. */
-void NetifSetDriver(NetInterface *n, Session *s);
-
-/** @brief Disconnects @p n from its driver; the link goes down. */
-void NetifDropDriver(NetInterface *n);
-
-/** @brief Hands @p n's receive filter to its driver, if there is one. */
-void NetifSendFilter(NetInterface *n);
+/** @brief Whether a driver has attached to @p n. */
+static inline bool NetifAttached(const NetInterface *n) { return n->drv.rx_ring != NULL; }
 
 /** @brief Directed broadcast address of @p n's subnet. */
 static inline Ipv4Addr NetifBroadcast(const NetInterface *n) { return n->ip | ~n->netmask; }

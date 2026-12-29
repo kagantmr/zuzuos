@@ -23,10 +23,10 @@ static bool RecvExact(int sock, void *buf, uint32_t len)
     uint8_t *p = buf;
     uint32_t got = 0;
     while (got < len) {
-        uint32_t n;
-        if (RecvSocket(sock, p + got, len - got, &n, TIMEOUT_INFINITE) != ZUZU_OK || n == 0)
+        int r = SockRecv(sock, p + got, len - got, TIMEOUT_INFINITE);
+        if (r <= 0)
             return false;
-        got += n;
+        got += (uint32_t)r;
     }
     return true;
 }
@@ -40,12 +40,12 @@ static void ServeTcpRx(int client)
         return;
     uint64_t got = 0;
     while (got < n) {
-        uint32_t len;
-        if (RecvSocket(client, buf, sizeof(buf), &len, TIMEOUT_INFINITE) != ZUZU_OK || len == 0)
+        int r = SockRecv(client, buf, sizeof(buf), TIMEOUT_INFINITE);
+        if (r <= 0)
             break;
-        got += len;
+        got += (uint32_t)r;
     }
-    SendSocket(client, &got, sizeof(got));
+    SockSend(client, &got, sizeof(got));
 }
 
 /** @brief Read a u64 N and send N bytes back. */
@@ -58,27 +58,27 @@ static void ServeTcpTx(int client)
     uint64_t sent = 0;
     while (sent < n) {
         uint32_t len = n - sent < sizeof(buf) ? (uint32_t)(n - sent) : (uint32_t)sizeof(buf);
-        if (SendSocket(client, buf, len) != ZUZU_OK)
+        if (SockSend(client, buf, len) < 0)
             return;
         sent += len;
     }
 }
 
 /** @brief Send one datagram back to its sender. */
-static void ServeUdpEcho(int sock, const uint8_t *buf, uint32_t len, uint32_t ip, uint16_t port)
+static void ServeUdpEcho(int sock, const uint8_t *buf, int len, uint32_t ip, uint16_t port)
 {
-    SendToSocket(sock, ip, port, buf, (uint16_t)len);
+    SockSendTo(sock, ip, port, buf, (uint16_t)len);
 }
 
 /** @brief Count one udp-rx datagram, answer and reset on "done"; true on "quit". */
-static bool ServeUdpRx(int sock, UdpRxState *st, const uint8_t *buf, uint32_t len, uint32_t ip,
+static bool ServeUdpRx(int sock, UdpRxState *st, const uint8_t *buf, int len, uint32_t ip,
                        uint16_t port)
 {
     if (len == 4 && memcmp(buf, "quit", 4) == 0)
         return true;
     if (len == 4 && memcmp(buf, "done", 4) == 0) {
         uint32_t reply[2] = {st->received, st->highest};
-        SendToSocket(sock, ip, port, reply, sizeof(reply));
+        SockSendTo(sock, ip, port, reply, sizeof(reply));
         st->received = 0;
         st->highest = 0;
         return false;
@@ -96,13 +96,12 @@ static bool ServeUdpRx(int sock, UdpRxState *st, const uint8_t *buf, uint32_t le
 /** @brief Open a TCP listener on @p port. */
 static int OpenListener(uint16_t port)
 {
-    int s;
-    Err rc = OpenSocket(SOCK_KIND_TCP, &s);
-    if (rc != ZUZU_OK)
-        return rc;
-    rc = ListenSocket(s, port, 1);
+    int s = SockOpen(SOCK_KIND_TCP);
+    if (s < 0)
+        return s;
+    Err rc = SockListen(s, port, 1);
     if (rc != ZUZU_OK) {
-        CloseSocket(s);
+        SockClose(s);
         return rc;
     }
     return s;
@@ -111,13 +110,12 @@ static int OpenListener(uint16_t port)
 /** @brief Open a UDP socket bound to @p port. */
 static int OpenUdp(uint16_t port)
 {
-    int s;
-    Err rc = OpenSocket(SOCK_KIND_UDP, &s);
-    if (rc != ZUZU_OK)
-        return rc;
-    rc = BindSocket(s, port);
+    int s = SockOpen(SOCK_KIND_UDP);
+    if (s < 0)
+        return s;
+    Err rc = SockBind(s, port);
     if (rc != ZUZU_OK) {
-        CloseSocket(s);
+        SockClose(s);
         return rc;
     }
     return s;
@@ -126,11 +124,11 @@ static int OpenUdp(uint16_t port)
 /** @brief Accept one client on @p listener if one is waiting, and run @p serve on it. */
 static bool AcceptAndServe(int listener, void (*serve)(int))
 {
-    int c;
-    if (AcceptSocket(listener, &c, TIMEOUT_POLL) != ZUZU_OK)
+    int c = SockAccept(listener, TIMEOUT_POLL);
+    if (c < 0)
         return false;
     serve(c);
-    CloseSocket(c);
+    SockClose(c);
     return true;
 }
 
@@ -156,19 +154,18 @@ int main(void)
 
         uint32_t ip;
         uint16_t port;
-        uint32_t n;
-        while (RecvFromSocket(udp_echo, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) ==
-               ZUZU_OK) {
+        int n;
+        while ((n = SockRecvFrom(udp_echo, buf, sizeof(buf), &ip, &port, TIMEOUT_POLL)) >= 0) {
             ServeUdpEcho(udp_echo, buf, n, ip, port);
             busy = true;
         }
-        while (RecvFromSocket(udp_rx, buf, sizeof(buf), &n, &ip, &port, TIMEOUT_POLL) == ZUZU_OK) {
+        while ((n = SockRecvFrom(udp_rx, buf, sizeof(buf), &ip, &port, TIMEOUT_POLL)) >= 0) {
             if (ServeUdpRx(udp_rx, &st, buf, n, ip, port))
                 return 0;
             busy = true;
         }
 
         if (!busy)
-            WaitSocket(TIMEOUT_INFINITE);
+            SockWait(TIMEOUT_INFINITE);
     }
 }

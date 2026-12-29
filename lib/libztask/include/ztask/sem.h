@@ -10,15 +10,11 @@
 #include <stdatomic.h>
 #include <zuzu/types.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /**
  * @brief Struct representing a semaphore.
  */
 typedef struct sem {
-    _Atomic(int) count; /**< An atomic integer representing the semaphore's count. */
+    _Atomic int count; /**< An atomic integer representing the semaphore's count. */
     Handle event; /**< Event associated with the semaphore. */
 } Semaphore;
 
@@ -30,7 +26,7 @@ typedef struct sem {
  * 
  * @return ZUZU_OK on success, negative error code if the event couldn't be created.
  */
-Err InitSem(Semaphore *s, int initial_count);
+Err SemInit(Semaphore *s, int initial_count);
 
 /**
  * @brief Destroy a semaphore.
@@ -39,7 +35,7 @@ Err InitSem(Semaphore *s, int initial_count);
  * 
  * @return ZUZU_OK on success, ERR_BUSY if the event cannot be destroyed.
  */
-Err DestroySem(Semaphore *s);
+Err SemDestroy(Semaphore *s);
 
 /**
  * @brief Increment a semaphore's count, unblocking a waiter if it was negative.
@@ -48,7 +44,7 @@ Err DestroySem(Semaphore *s);
  * 
  * @return ZUZU_OK on success, ERR_BUSY if the event cannot be destroyed.
  */
-Err PostSem(Semaphore *s);
+Err SemPost(Semaphore *s);
 
 /**
  * @brief Decrement a semaphore's count, and then block until it's incremented.
@@ -57,10 +53,6 @@ Err PostSem(Semaphore *s);
  * 
  * @return ZUZU_OK on success.
  */
-Err WaitSem(Semaphore *s);
-
-#ifdef __cplusplus
-}
-#endif
+Err SemWait(Semaphore *s);
 
 #endif /* ZUZU_SYNC_SEM_H */

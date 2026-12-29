@@ -3,13 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tty/stdio.h>
+#include <zuzu/stdio_core.h>
 #include <ztask/ztask.h>
 #include <zuzu/zuzu.h>
 
 /** @brief Poll interval, in ms, at which main checks whether a worker has finished. */
 #define NC_POLL_MS 100
-/** @brief Exit status ReadStdio() ends a task with on Ctrl-C. */
+/** @brief Exit status StdioRead() ends a task with on Ctrl-C. */
 #define NC_STATUS_INTERRUPTED 130
 
 /** @brief Where the socket is connected, shared by both workers. */
@@ -40,9 +40,9 @@ static bool NcSend(const uint8_t *buf, uint32_t len)
     while (len > 0) {
         if (g_nc.udp) {
             uint16_t chunk = len > SOCK_DGRAM_MAX ? SOCK_DGRAM_MAX : (uint16_t)len;
-            Err rc = SendToSocket(g_nc.sock, g_nc.ip, g_nc.port, buf, chunk);
+            Err rc = SockSendTo(g_nc.sock, g_nc.ip, g_nc.port, buf, chunk);
             if (rc == ERR_BUFFULL) {
-                WaitSocket(10);
+                SockWait(10);
                 continue;
             }
             if (rc != ZUZU_OK)
@@ -50,7 +50,11 @@ static bool NcSend(const uint8_t *buf, uint32_t len)
             buf += chunk;
             len -= chunk;
         } else {
-            return SendSocket(g_nc.sock, buf, len) == ZUZU_OK;
+            int n = SockSend(g_nc.sock, buf, len);
+            if (n <= 0)
+                return false;
+            buf += n;
+            len -= (uint32_t)n;
         }
     }
     return true;
@@ -62,7 +66,7 @@ static void TtyWorker(void *arg)
     (void)arg;
     uint8_t buf[1024];
     for (;;) {
-        int n = ReadStdio(buf, sizeof(buf));
+        int n = StdioRead(buf, sizeof(buf));
         if (n <= 0)
             break;
         if (!NcSend(buf, (uint32_t)n)) {
@@ -80,14 +84,12 @@ static void SocketWorker(void *arg)
     (void)arg;
     uint8_t buf[2048];
     while (!g_done) {
-        uint32_t n;
-        Err rc = g_nc.udp
-                     ? RecvFromSocket(g_nc.sock, buf, sizeof(buf), &n, NULL, NULL, TIMEOUT_INFINITE)
-                     : RecvSocket(g_nc.sock, buf, sizeof(buf), &n, TIMEOUT_INFINITE);
-        if (rc != ZUZU_OK || (n == 0 && !g_nc.udp))
+        int n = g_nc.udp ? SockRecvFrom(g_nc.sock, buf, sizeof(buf), NULL, NULL, TIMEOUT_INFINITE)
+                         : SockRecv(g_nc.sock, buf, sizeof(buf), TIMEOUT_INFINITE);
+        if (n < 0 || (n == 0 && !g_nc.udp))
             break;
         if (n > 0)
-            WriteStdio(1, buf, n);
+            StdioWrite(1, buf, (size_t)n);
     }
     g_done = true;
 }
@@ -106,13 +108,13 @@ int main(int argc, char **argv)
                 continue;
             }
             if (!strcmp(argv[i], "-S") && i + 1 < argc) {
-                SetSocketService(argv[++i]);
+                SockSetService(argv[++i]);
                 continue;
             }
             printf("nc: unsupported flag %s\n", argv[i]);
             return ERR_BADARG;
         }
-        if (!have_ip && ParseIpv4(argv[i], &g_nc.ip))
+        if (!have_ip && Ipv4ToBytes(argv[i], &g_nc.ip))
             have_ip = true;
         else if (!have_port && PortParse(argv[i], &g_nc.port))
             have_port = true;
@@ -127,31 +129,31 @@ int main(int argc, char **argv)
         return ERR_BADARG;
     }
 
-    Err rc = OpenSocket(g_nc.udp ? SOCK_KIND_UDP : SOCK_KIND_TCP, &g_nc.sock);
-    if (rc != ZUZU_OK) {
-        printf("nc: cannot open a socket: %s\n", StrToError(rc));
-        return rc;
+    g_nc.sock = SockOpen(g_nc.udp ? SOCK_KIND_UDP : SOCK_KIND_TCP);
+    if (g_nc.sock < 0) {
+        printf("nc: cannot open a socket: %s\n", StrToError((Err)g_nc.sock));
+        return g_nc.sock;
     }
-    rc = g_nc.udp ? BindSocket(g_nc.sock, 0)
-                  : ConnectSocket(g_nc.sock, g_nc.ip, g_nc.port, TIMEOUT_INFINITE);
+    Err rc = g_nc.udp ? SockBind(g_nc.sock, 0)
+                      : SockConnect(g_nc.sock, g_nc.ip, g_nc.port, TIMEOUT_INFINITE);
     if (rc != ZUZU_OK) {
         printf("nc: %s failed: %s\n", g_nc.udp ? "bind" : "connect", StrToError(rc));
-        CloseSocket(g_nc.sock);
+        SockClose(g_nc.sock);
         return rc;
     }
 
-    ZTask *tty = SpawnZTask(TtyWorker, NULL, 0);
-    if (IsErrPtr(tty)) {
+    ZTask *tty = ZTaskSpawn(TtyWorker, NULL, 0);
+    if (PtrIsErr(tty)) {
         printf("nc: thread spawn failed: %s\n", StrToError((Err)(intptr_t)tty));
-        CloseSocket(g_nc.sock);
+        SockClose(g_nc.sock);
         return (Err)(intptr_t)tty;
     }
-    ZTask *rx = SpawnZTask(SocketWorker, NULL, 0);
-    if (IsErrPtr(rx)) {
+    ZTask *rx = ZTaskSpawn(SocketWorker, NULL, 0);
+    if (PtrIsErr(rx)) {
         printf("nc: thread spawn failed: %s\n", StrToError((Err)(intptr_t)rx));
-        KillTask(tty->handle);
-        JoinZTask(tty, TIMEOUT_INFINITE, NULL);
-        CloseSocket(g_nc.sock);
+        TaskKill(tty->handle);
+        ZTaskJoin(tty, TIMEOUT_INFINITE, NULL);
+        SockClose(g_nc.sock);
         return (Err)(intptr_t)rx;
     }
 
@@ -162,7 +164,7 @@ int main(int argc, char **argv)
     while (!g_done) {
         if (!tty_joined) {
             int32_t status = 0;
-            Err jr = JoinZTask(tty, NC_POLL_MS, &status);
+            Err jr = ZTaskJoin(tty, NC_POLL_MS, &status);
             if (jr == ERR_TIMEOUT)
                 continue;
             tty_joined = true;
@@ -173,12 +175,12 @@ int main(int argc, char **argv)
         }
     }
 
-    KillTask(rx->handle);
-    JoinZTask(rx, TIMEOUT_INFINITE, NULL);
+    TaskKill(rx->handle);
+    ZTaskJoin(rx, TIMEOUT_INFINITE, NULL);
     if (!tty_joined) {
-        KillTask(tty->handle);
-        JoinZTask(tty, TIMEOUT_INFINITE, NULL);
+        TaskKill(tty->handle);
+        ZTaskJoin(tty, TIMEOUT_INFINITE, NULL);
     }
-    CloseSocket(g_nc.sock);
+    SockClose(g_nc.sock);
     return ZUZU_OK;
 }

@@ -1,6 +1,6 @@
 zuzu_add_program(rootsvc
-  LIBS zuzu::msg zuzu::fs zuzu::log zuzu::util zuzu::ztask
+  LIBS zuzu::dev zuzu::fs zuzu::util zuzu::ztask
   SOURCES
-    devices.c
+    devsvc.c
     main.c
-    names.c)
+    nsvc.c)

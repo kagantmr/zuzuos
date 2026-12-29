@@ -1,12 +1,10 @@
-/**
- * @file
- * @brief wm's service: windows and what clients can do with them.
- */
-
 #include "wm.h"
 
-#include <msg/server.h>
 #include <string.h>
+#include <zuzu/msg.h>
+#include <zuzu/service.h>
+#include <zuzu/shm_ring.h>
+#include <zuzu/zuzu.h>
 
 #define LOG_TAG "wm"
 #include <util/log.h>
@@ -19,23 +17,44 @@ int g_stack[WM_MAX_WINDOWS];
 int g_nstack;
 int g_focus = -1;
 
+static Client g_clients[WM_MAX_CLIENTS];
+static Handle g_port = -1;
+static uint32_t g_next_token = 1;
 static uint32_t g_next_id = 1;
 static uint32_t g_cascade;
 
-void WinSignal(int i, uint32_t events)
+static void CloseIf(Handle *h)
 {
-    Window *w = &g_win[i];
-    if (!w->used)
-        return;
-    __atomic_fetch_or(&w->shm->events, events, __ATOMIC_RELEASE);
-    (void)NotifySession(w->session);
+    if (*h >= 0)
+        HandleClose(*h);
+    *h = -1;
 }
 
-void WinNotifyEvery(uint32_t events)
+static void ReplyStatus(Err status)
+{
+    WmReply r = {.status = status};
+    memcpy(GetMessageBox(), &r, sizeof(r));
+    Reply(sizeof(r), -1);
+}
+
+static void ReplyWith(const WmReply *r, Handle grant)
+{
+    memcpy(GetMessageBox(), r, sizeof(*r));
+    Reply(sizeof(*r), grant);
+}
+
+void WinSignal(int i, uint32_t bits)
+{
+    Window *w = &g_win[i];
+    if (w->used && w->event >= 0)
+        Signal(w->event, bits << w->shift, false);
+}
+
+void WinNotifyEvery(uint32_t bits)
 {
     for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
         if (g_win[i].used)
-            WinSignal(i, events);
+            WinSignal(i, bits);
     }
 }
 
@@ -55,11 +74,11 @@ static void SetTheme(const Theme *theme)
     LOG_INFO(LOG_TAG, "theme %s", theme->name);
 }
 
-void WinNotifyAll(uint32_t events)
+void WinNotifyAll(uint32_t bits)
 {
     for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
         if (g_win[i].used && g_win[i].layer != WM_LAYER_NORMAL)
-            WinSignal(i, events);
+            WinSignal(i, bits);
     }
 }
 
@@ -147,7 +166,14 @@ void WinDestroy(int i)
     Damage(WinOuter(w));
     InputWindowGone(i);
     StackRemove(i);
-    *w = (Window){0};
+    if (w->px)
+        MemUnmap((void *)w->px);
+    if (w->ring)
+        MemUnmap(w->ring);
+    CloseIf(&w->mem);
+    CloseIf(&w->event);
+    CloseIf(&w->ring_mem);
+    *w = (Window){.mem = -1, .event = -1, .ring_mem = -1};
     if (g_focus == i)
         WinFocusTopmost();
     WinNotifyAll(WM_EVT_WINDOWS);
@@ -163,7 +189,43 @@ int WinAt(int32_t x, int32_t y)
     return -1;
 }
 
-static int FindWindow(uint32_t id)
+static void DropClient(int c)
+{
+    for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
+        if (g_win[i].used && g_win[i].client == c)
+            WinDestroy(i);
+    }
+    CloseIf(&g_clients[c].live);
+    g_clients[c].token = 0;
+}
+
+void ServerReap(void)
+{
+    for (int c = 0; c < WM_MAX_CLIENTS; c++) {
+        if (g_clients[c].live >= 0 && !HandleIsAlive(g_clients[c].live))
+            DropClient(c);
+    }
+}
+
+static int FindClient(uint32_t token)
+{
+    for (int c = 0; token && c < WM_MAX_CLIENTS; c++) {
+        if (g_clients[c].live >= 0 && g_clients[c].token == token)
+            return c;
+    }
+    return -1;
+}
+
+static int FindWindow(int c, uint32_t id)
+{
+    for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
+        if (g_win[i].used && g_win[i].client == c && g_win[i].id == id)
+            return i;
+    }
+    return -1;
+}
+
+static int FindAnyWindow(uint32_t id)
 {
     for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
         if (g_win[i].used && g_win[i].id == id)
@@ -172,7 +234,31 @@ static int FindWindow(uint32_t id)
     return -1;
 }
 
-static void Place(Window *w, const WmStartRequest *req)
+static void ServeConnect(Handle live)
+{
+    if (live < 0) {
+        ReplyStatus(ERR_BADARG);
+        return;
+    }
+    ServerReap();
+    for (int c = 0; c < WM_MAX_CLIENTS; c++) {
+        if (g_clients[c].live >= 0)
+            continue;
+        g_clients[c] = (Client){.live = live, .token = g_next_token++};
+        if (g_next_token == 0)
+            g_next_token = 1;
+        WmReply r = {.status = ZUZU_OK,
+                     .token = g_clients[c].token,
+                     .screen_w = (uint32_t)g_screen_w,
+                     .screen_h = (uint32_t)g_screen_h};
+        ReplyWith(&r, -1);
+        return;
+    }
+    HandleClose(live);
+    ReplyStatus(ERR_BUSY);
+}
+
+static void Place(Window *w, const WmCreate *req)
 {
     if (w->layer != WM_LAYER_NORMAL) {
         w->surf.x = req->x;
@@ -196,103 +282,105 @@ static void Place(Window *w, const WmStartRequest *req)
     w->surf.y = y < WM_TITLE_H + WM_BORDER ? WM_TITLE_H + WM_BORDER : y;
 }
 
-/* ---- windows ---- */
-
-/** @brief The window of the caller's session. */
-static int *Index(const Request *r) { return r->session->state; }
-
-static Err OnStart(Request *r, const void *msg)
+static void ServeCreate(int c, const WmCreate *req, Handle *mem)
 {
-    const WmStartRequest *req = msg;
-    const Shm *shm = &r->session->shm;
-    if (req->width == 0 || req->height == 0 || req->width > (uint32_t)g_screen_w ||
-        req->height > (uint32_t)g_screen_h || req->layer > WM_LAYER_PANEL ||
-        shm->size - WM_PIXELS_OFFSET < (size_t)req->width * req->height * sizeof(uint16_t))
-        return ERR_BADARG;
-    int i = 0;
-    while (i < (int)WM_MAX_WINDOWS && g_win[i].used)
-        i++;
-    if (i == (int)WM_MAX_WINDOWS)
-        return ERR_BUSY;
-
-    *Index(r) = i;
+    if (*mem < 0 || req->width == 0 || req->height == 0 || req->width > (uint32_t)g_screen_w ||
+        req->height > (uint32_t)g_screen_h || req->layer > WM_LAYER_PANEL) {
+        ReplyStatus(ERR_BADARG);
+        return;
+    }
+    size_t need = (size_t)req->width * req->height * sizeof(uint16_t);
+    size_t have = 0;
+    if (HandleQuerySize(*mem, &have) != ZUZU_OK || have < need) {
+        ReplyStatus(ERR_BADARG);
+        return;
+    }
+    int i = -1;
+    for (int k = 0; k < (int)WM_MAX_WINDOWS; k++) {
+        if (!g_win[k].used) {
+            i = k;
+            break;
+        }
+    }
+    if (i < 0) {
+        ReplyStatus(ERR_BUSY);
+        return;
+    }
+    const uint16_t *px = MemMap(*mem, 0, PROT_READ);
+    if (PtrIsErr(px)) {
+        ReplyStatus((Err)(intptr_t)px);
+        return;
+    }
     Window *w = &g_win[i];
     *w = (Window){.used = true,
+                  .client = c,
                   .id = g_next_id++,
                   .layer = req->layer,
                   .surf = {0, 0, (int32_t)req->width, (int32_t)req->height},
-                  .session = r->session,
-                  .shm = shm->ptr,
-                  .px = (const uint16_t *)((const uint8_t *)shm->ptr + WM_PIXELS_OFFSET)};
-    w->shm->events = WM_EVT_FRAME;
-    InitInputWriter(&w->input, &w->shm->input);
-    memcpy(w->title, req->title, WM_TEXT_MAX - 1);
+                  .mem = *mem,
+                  .px = px,
+                  .event = -1,
+                  .ring_mem = -1};
+    *mem = -1;
+    memcpy(w->title, req->title, WM_TITLE_MAX);
+    w->title[WM_TITLE_MAX - 1] = '\0';
     Place(w, req);
     WinRaise(i);
     if (w->layer == WM_LAYER_NORMAL)
         WinFocus(i);
     WinNotifyAll(WM_EVT_WINDOWS);
-    WinSignal(i, WM_EVT_WINDOWS);
-    WmStartReply rep = {.id = w->id};
-    (void)ReplyMessage(r, &rep, sizeof(rep));
-    return ZUZU_OK;
+    WmReply r = {.status = ZUZU_OK, .id = w->id};
+    ReplyWith(&r, -1);
 }
 
-static void OnGone(Session *s) { WinDestroy(*(const int *)s->state); }
-
-static Err OnDamage(Request *r, const void *msg)
+static void ServeInputOpen(Window *w)
 {
-    const WmDamageRequest *d = msg;
-    int i = *Index(r);
-    Window *w = &g_win[i];
-    if (d->x < 0 || d->y < 0 || d->width > (uint32_t)w->surf.w || d->height > (uint32_t)w->surf.h ||
-        d->x > w->surf.w || d->y > w->surf.h)
-        return ERR_BADARG;
-    Rect rect = RectIntersect((Rect){d->x, d->y, (int32_t)d->width, (int32_t)d->height},
-                              (Rect){0, 0, w->surf.w, w->surf.h});
-    if (RectEmpty(rect) || !WinVisible(w)) {
-        WinSignal(i, WM_EVT_FRAME);
-        return ZUZU_OK;
+    if (!w->ring) {
+        Handle mem = CreateMem(1, 0);
+        if (mem < 0) {
+            ReplyStatus((Err)mem);
+            return;
+        }
+        void *va = MemMap(mem, 0, PROT_RW);
+        if (PtrIsErr(va)) {
+            HandleClose(mem);
+            ReplyStatus((Err)(intptr_t)va);
+            return;
+        }
+        w->ring_mem = mem;
+        w->ring = va;
+        ShmRingInit(&w->ring->hdr, INPUT_RING_BYTES);
     }
-    rect.x += w->surf.x;
-    rect.y += w->surf.y;
-    Damage(rect);
-    w->frame_due = true;
-    return ZUZU_OK;
+    SvcResult dup = HandleDuplicate(w->ring_mem, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
+    if (dup.r0 != ZUZU_OK) {
+        ReplyStatus((Err)dup.r0);
+        return;
+    }
+    WmReply r = {.status = ZUZU_OK};
+    ReplyWith(&r, (Handle)dup.r1);
+    HandleClose((Handle)dup.r1);
 }
 
-static Err OnSetTitle(Request *r, const void *msg)
+static void ServeDamage(int i, const WmDamage *d)
 {
-    const WmTextRequest *req = msg;
-    Window *w = &g_win[*Index(r)];
-    memcpy(w->title, req->text, WM_TEXT_MAX - 1);
-    if (w->layer == WM_LAYER_NORMAL)
-        Damage(WinTitleBar(w));
-    WinNotifyAll(WM_EVT_WINDOWS);
-    return ZUZU_OK;
+    Window *w = &g_win[i];
+    Rect r = RectIntersect((Rect){d->x, d->y, (int32_t)d->width, (int32_t)d->height},
+                           (Rect){0, 0, w->surf.w, w->surf.h});
+    if (!RectEmpty(r) && WinVisible(w)) {
+        r.x += w->surf.x;
+        r.y += w->surf.y;
+        Damage(r);
+        w->frame_due = true;
+    } else {
+        WinSignal(i, WM_EVT_FRAME);
+    }
+    ReplyStatus(ZUZU_OK);
 }
 
-/* ---- everything else ---- */
-
-/** @brief Copies a request's text and ends it with a NUL. */
-static void CopyText(char out[WM_TEXT_MAX], const WmTextRequest *req)
+static void ServeList(void)
 {
-    memcpy(out, req->text, WM_TEXT_MAX);
-    out[WM_TEXT_MAX - 1] = '\0';
-}
-
-static Err OnInfo(Request *r, const void *msg)
-{
-    (void)msg;
-    WmInfoReply rep = {.width = (uint32_t)g_screen_w, .height = (uint32_t)g_screen_h};
-    return ReplyMessage(r, &rep, sizeof(rep));
-}
-
-static Err OnList(Request *r, const void *msg)
-{
-    (void)msg;
-    WmList list = {0};
-    for (int s = 0; s < g_nstack; s++) {
+    WmList list = {.status = ZUZU_OK};
+    for (int s = 0; s < g_nstack && list.count < WM_MAX_WINDOWS; s++) {
         const Window *w = &g_win[g_stack[s]];
         WmWindowInfo *e = &list.win[list.count++];
         e->id = w->id;
@@ -301,86 +389,166 @@ static Err OnList(Request *r, const void *msg)
         e->layer = (uint8_t)w->layer;
         strncpy(e->title, w->title, WM_LIST_TITLE_MAX - 1);
     }
-    return ReplyMessage(r, &list, sizeof(list));
+    memcpy(GetMessageBox(), &list, sizeof(list));
+    Reply(sizeof(list), -1);
 }
 
-static Err OnFocus(Request *r, const void *msg)
+static void ServeWindowCmd(int c, uint32_t cmd, const uint8_t *msg, uint32_t xlen, Handle *granted)
 {
-    const WmIdRequest *req = msg;
-    int i = FindWindow(req->id);
-    if (i < 0)
-        return ERR_NOENT;
-    if (r->op == WM_FOCUS)
-        WinFocus(i);
-    else
-        WinMinimize(i);
-    return ZUZU_OK;
+    WmRequest req = {0};
+    memcpy(&req, msg, xlen < sizeof(req) ? xlen : sizeof(req));
+
+    if (cmd == WM_CMD_LIST) {
+        ServeList();
+        return;
+    }
+    if (cmd == WM_CMD_BOOT_STATUS) {
+        WmCreate t = {0};
+        memcpy(&t, msg, xlen < sizeof(t) ? xlen : sizeof(t));
+        t.title[WM_TITLE_MAX - 1] = '\0';
+        SplashStatus(t.title);
+        ReplyStatus(ZUZU_OK);
+        return;
+    }
+    if (cmd == WM_CMD_GET_THEME) {
+        WmTheme t = {.status = ZUZU_OK, .theme = g_theme};
+        memcpy(GetMessageBox(), &t, sizeof(t));
+        Reply(sizeof(t), -1);
+        return;
+    }
+    if (cmd == WM_CMD_SET_THEME) {
+        WmCreate t = {0};
+        memcpy(&t, msg, xlen < sizeof(t) ? xlen : sizeof(t));
+        t.title[WM_TITLE_MAX - 1] = '\0';
+        const Theme *theme = ThemeFind(t.title);
+        if (theme)
+            SetTheme(theme);
+        ReplyStatus(theme ? ZUZU_OK : ERR_NOENT);
+        return;
+    }
+    if (cmd == WM_CMD_BOOT_DONE) {
+        SplashFinish();
+        ReplyStatus(ZUZU_OK);
+        return;
+    }
+    if (cmd == WM_CMD_FOCUS || cmd == WM_CMD_MINIMIZE) {
+        int i = FindAnyWindow(req.id);
+        if (i < 0) {
+            ReplyStatus(ERR_NOENT);
+            return;
+        }
+        if (cmd == WM_CMD_FOCUS)
+            WinFocus(i);
+        else
+            WinMinimize(i);
+        ReplyStatus(ZUZU_OK);
+        return;
+    }
+
+    int i = FindWindow(c, req.id);
+    if (i < 0) {
+        ReplyStatus(ERR_NOENT);
+        return;
+    }
+    Window *w = &g_win[i];
+    switch (cmd) {
+    case WM_CMD_SET_EVENT:
+        if (*granted < 0 || req.arg > 32U - WM_EVT_BITS) {
+            ReplyStatus(ERR_BADARG);
+            return;
+        }
+        CloseIf(&w->event);
+        w->event = *granted;
+        w->shift = req.arg;
+        *granted = -1;
+        ReplyStatus(ZUZU_OK);
+        WinSignal(i, WM_EVT_FRAME | WM_EVT_WINDOWS);
+        break;
+    case WM_CMD_INPUT_OPEN:
+        ServeInputOpen(w);
+        break;
+    case WM_CMD_DAMAGE: {
+        WmDamage d = {0};
+        memcpy(&d, msg, xlen < sizeof(d) ? xlen : sizeof(d));
+        ServeDamage(i, &d);
+        break;
+    }
+    case WM_CMD_DESTROY:
+        WinDestroy(i);
+        ReplyStatus(ZUZU_OK);
+        break;
+    case WM_CMD_SET_TITLE: {
+        WmCreate t = {0};
+        memcpy(&t, msg, xlen < sizeof(t) ? xlen : sizeof(t));
+        memcpy(w->title, t.title, WM_TITLE_MAX);
+        w->title[WM_TITLE_MAX - 1] = '\0';
+        if (w->layer == WM_LAYER_NORMAL)
+            Damage(WinTitleBar(w));
+        WinNotifyAll(WM_EVT_WINDOWS);
+        ReplyStatus(ZUZU_OK);
+        break;
+    }
+    default:
+        ReplyStatus(ERR_NOSYS);
+        break;
+    }
 }
 
-static Err OnGetTheme(Request *r, const void *msg)
+static void HandleRequest(const PortWaitResult *r)
 {
-    (void)msg;
-    WmThemeReply rep = {.theme = g_theme};
-    return ReplyMessage(r, &rep, sizeof(rep));
+    Handle granted = r->granted;
+    uint8_t msg[sizeof(WmCreate)] = {0};
+    uint32_t xlen = r->xlen < sizeof(msg) ? r->xlen : (uint32_t)sizeof(msg);
+    memcpy(msg, GetMessageBox(), xlen);
+    uint32_t cmd = 0;
+    uint32_t token = 0;
+    if (xlen >= 2 * sizeof(uint32_t)) {
+        memcpy(&cmd, msg, sizeof(cmd));
+        memcpy(&token, msg + sizeof(cmd), sizeof(token));
+    }
+
+    if (cmd == WM_CMD_CONNECT) {
+        ServeConnect(granted);
+        return;
+    }
+    int c = FindClient(token);
+    if (c < 0) {
+        ReplyStatus(ERR_BADARG);
+    } else if (cmd == WM_CMD_CREATE) {
+        WmCreate req;
+        memcpy(&req, msg, sizeof(req));
+        ServeCreate(c, &req, &granted);
+    } else {
+        ServeWindowCmd(c, cmd, msg, xlen, &granted);
+    }
+    if (granted >= 0)
+        HandleClose(granted);
 }
 
-static Err OnSetTheme(Request *r, const void *msg)
+void ServerDrain(void)
 {
-    (void)r;
-    char name[WM_TEXT_MAX];
-    CopyText(name, msg);
-    const Theme *theme = FindTheme(name);
-    if (!theme)
-        return ERR_NOENT;
-    SetTheme(theme);
-    return ZUZU_OK;
+    for (;;) {
+        PortWaitResult r = FormatToPortWait(WaitOn(g_port, TIMEOUT_POLL));
+        if (r.status != ZUZU_OK)
+            break;
+        HandleRequest(&r);
+    }
 }
 
-static Err OnBootStatus(Request *r, const void *msg)
+Err ServerInit(Handle event, uint32_t bit)
 {
-    (void)r;
-    char text[WM_TEXT_MAX];
-    CopyText(text, msg);
-    SplashStatus(text);
-    return ZUZU_OK;
-}
-
-static Err OnBootDone(Request *r, const void *msg)
-{
-    (void)r;
-    (void)msg;
-    SplashFinish();
-    return ZUZU_OK;
-}
-
-static const Op kOps[] = {
-    {WM_INFO, sizeof(ProtoRequest), 0, OnInfo},
-    {WM_LIST, sizeof(ProtoRequest), 0, OnList},
-    {WM_FOCUS, sizeof(WmIdRequest), 0, OnFocus},
-    {WM_MINIMIZE, sizeof(WmIdRequest), 0, OnFocus},
-    {WM_GET_THEME, sizeof(ProtoRequest), 0, OnGetTheme},
-    {WM_SET_THEME, sizeof(WmTextRequest), 0, OnSetTheme},
-    {WM_BOOT_STATUS, sizeof(WmTextRequest), 0, OnBootStatus},
-    {WM_BOOT_DONE, sizeof(ProtoRequest), 0, OnBootDone},
-    {WM_DAMAGE, sizeof(WmDamageRequest), OP_SESSION, OnDamage},
-    {WM_SET_TITLE, sizeof(WmTextRequest), OP_SESSION, OnSetTitle},
-};
-
-Err WmServe(Loop *loop)
-{
-    static Server server;
-    static SessionClass windows = {
-        .state_size = sizeof(int),
-        .max = WM_MAX_WINDOWS,
-        .shm_min = WM_PIXELS_OFFSET,
-        .start_min_len = sizeof(WmStartRequest),
-        .on_start = OnStart,
-        .on_close = OnGone,
-    };
-    size_t pixels = (size_t)g_screen_w * (size_t)g_screen_h * sizeof(uint16_t);
-    windows.shm_max = (WM_PIXELS_OFFSET + pixels + 4095U) & ~(size_t)4095U;
-    return StartServer(
-        &server, loop,
-        &(ServerSpec){
-            .name = WM_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps), .sessions = &windows});
+    for (int c = 0; c < WM_MAX_CLIENTS; c++)
+        g_clients[c] = (Client){.live = -1};
+    for (int i = 0; i < (int)WM_MAX_WINDOWS; i++)
+        g_win[i] = (Window){.mem = -1, .event = -1, .ring_mem = -1};
+    g_port = CreatePort();
+    if (g_port < 0)
+        return (Err)g_port;
+    Err rc = Bind(EVENT_PORT, event, g_port, bit);
+    if (rc != ZUZU_OK)
+        return rc;
+    rc = RegisterService("/svc/wm", g_port);
+    if (rc == ZUZU_OK)
+        LOG_INFO(LOG_TAG, "serving /svc/wm");
+    return rc;
 }

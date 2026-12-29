@@ -6,14 +6,14 @@
 #include <string.h>
 #include <util/arena.h>
 
-void InitArena(Arena *a, void *buf, size_t size)
+void ArenaInit(Arena *a, void *buf, size_t size)
 {
     a->base = (uint8_t *)buf;
     a->size = size;
     a->offset = 0;
 }
 
-void *AllocArena(Arena *a, size_t size)
+void *ArenaAlloc(Arena *a, size_t size)
 {
     if (a->offset + size > a->size)
         return NULL;
@@ -22,7 +22,7 @@ void *AllocArena(Arena *a, size_t size)
     return p;
 }
 
-void *AllocArenaAligned(Arena *a, size_t size, size_t align)
+void *ArenaAllocAligned(Arena *a, size_t size, size_t align)
 {
     uintptr_t base_addr = (uintptr_t)(a->base + a->offset);
     uintptr_t aligned = (base_addr + (align - 1)) & ~(align - 1);
@@ -30,9 +30,9 @@ void *AllocArenaAligned(Arena *a, size_t size, size_t align)
     if (a->offset + pad + size > a->size)
         return NULL;
     a->offset += pad;
-    return AllocArena(a, size);
+    return ArenaAlloc(a, size);
 }
 
-void ResetArena(Arena *a) { a->offset = 0; }
+void ArenaReset(Arena *a) { a->offset = 0; }
 
-void DestroyArena(Arena *a) { memset(a, 0, sizeof(*a)); }
+void ArenaDestroy(Arena *a) { memset(a, 0, sizeof(*a)); }

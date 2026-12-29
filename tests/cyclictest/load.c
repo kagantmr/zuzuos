@@ -52,25 +52,25 @@ static void CpuWorker(Worker *w)
 
 static void SyscallWorker(Worker *w)
 {
-    Handle ev = SysCreateEvent();
+    Handle ev = CreateEvent();
     if (ev < 0)
         Finish(w, ev);
     while (!g_stop) {
-        SvcResult d = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE);
+        SvcResult d = HandleDuplicate(ev, PERM_SEND, MARKER_NONE);
         if (d.r0 == ZUZU_OK)
-            SysCloseHandle((Handle)d.r1);
+            HandleClose((Handle)d.r1);
         Signal(ev, 1, false);
         WaitOnEvent(ev, TIMEOUT_POLL, 1, false);
         w->ops++;
     }
-    SysCloseHandle(ev);
+    HandleClose(ev);
     Finish(w, ZUZU_OK);
 }
 
 static void MemWorker(Worker *w)
 {
-    uint8_t *buf = MapAnonMem(MEM_BYTES, 0, PROT_RW);
-    if (IsErrPtr(buf))
+    uint8_t *buf = MemMapAnon(MEM_BYTES, 0, PROT_RW);
+    if (PtrIsErr(buf))
         Finish(w, ERR_NOMEM);
     uint32_t half = MEM_BYTES / 2;
     memset(buf, 0x5A, MEM_BYTES);
@@ -78,19 +78,19 @@ static void MemWorker(Worker *w)
         memcpy(buf + (w->ops & 1 ? 0 : half), buf + (w->ops & 1 ? half : 0), half);
         w->ops++;
     }
-    UnmapMem(buf);
+    MemUnmap(buf);
     Finish(w, ZUZU_OK);
 }
 
 static void VmWorker(Worker *w)
 {
     while (!g_stop) {
-        volatile uint8_t *p = MapAnonMem(VM_PAGES * PAGE, 0, PROT_RW);
-        if (IsErrPtr((void *)p))
+        volatile uint8_t *p = MemMapAnon(VM_PAGES * PAGE, 0, PROT_RW);
+        if (PtrIsErr((void *)p))
             Finish(w, ERR_NOMEM);
         for (uint32_t i = 0; i < VM_PAGES; i++)
             p[i * PAGE] = (uint8_t)i;
-        UnmapMem((void *)p);
+        MemUnmap((void *)p);
         w->ops++;
     }
     Finish(w, ZUZU_OK);
@@ -102,22 +102,22 @@ static void SpaceWorker(Worker *w)
         Handle obj = CreateMem(SPACE_PAGES, 0);
         if (obj < 0)
             Finish(w, obj);
-        uint8_t *m = MapMem(obj, 0, PROT_RW);
-        if (IsErrPtr(m)) {
-            SysCloseHandle(obj);
+        uint8_t *m = MemMap(obj, 0, PROT_RW);
+        if (PtrIsErr(m)) {
+            HandleClose(obj);
             Finish(w, ERR_NOMEM);
         }
         for (uint32_t i = 0; i < SPACE_PAGES; i++)
             m[i * PAGE] = (uint8_t)i;
-        UnmapMem(m);
+        MemUnmap(m);
         Handle sp = CreateSpace("cyclictest-load");
         if (sp < 0) {
-            SysCloseHandle(obj);
+            HandleClose(obj);
             Finish(w, sp);
         }
-        Err rc = InjectMemObj(sp, obj, USER_ELF_BASE, 0, SPACE_PAGES * PAGE, PROT_RW);
-        SysCloseHandle(obj);
-        DestroyHandle(sp);
+        Err rc = MemInjectObj(sp, obj, USER_ELF_BASE, 0, SPACE_PAGES * PAGE, PROT_RW);
+        HandleClose(obj);
+        HandleDestroy(sp);
         if (rc != ZUZU_OK)
             Finish(w, rc);
         w->ops++;
@@ -152,46 +152,46 @@ static void FsWorker(Worker *w)
 {
     static uint32_t s_id;
     FsdConn c;
-    Err rc = ConnectFs(&c, FSD_SHM_DEFAULT);
+    Err rc = FsdConnect(&c, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK)
         Finish(w, rc);
     char path[32];
     snprintf(path, sizeof(path), FS_PATH_FMT, (unsigned)s_id++);
-    uint8_t *buf = MapAnonMem(FS_BYTES, 0, PROT_RW);
-    if (IsErrPtr(buf))
+    uint8_t *buf = MemMapAnon(FS_BYTES, 0, PROT_RW);
+    if (PtrIsErr(buf))
         Finish(w, ERR_NOMEM);
     for (uint32_t i = 0; i < FS_BYTES; i++)
         buf[i] = (uint8_t)(i * 31u + 7u);
-    uint32_t chunk = c.size;
+    uint32_t chunk = c.size - FSD_DATA_OFF;
     while (!g_stop && rc == ZUZU_OK) {
         uint32_t fd;
-        rc = OpenFile(&c, path, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
+        rc = FsdOpen(&c, path, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd);
         for (uint32_t done = 0; rc == ZUZU_OK && done < FS_BYTES;) {
             uint32_t want = FS_BYTES - done < chunk ? FS_BYTES - done : chunk;
             uint32_t put = 0;
-            rc = WriteFile(&c, fd, buf + done, want, &put);
+            rc = FsdWrite(&c, fd, buf + done, want, &put);
             if (rc == ZUZU_OK && put == 0)
                 rc = ERR_IO;
             done += put;
         }
         if (rc == ZUZU_OK)
-            CloseFile(&c, fd);
+            FsdClose(&c, fd);
         if (rc == ZUZU_OK)
-            rc = OpenFile(&c, path, FSD_MODE_READ, &fd);
+            rc = FsdOpen(&c, path, FSD_MODE_READ, &fd);
         for (uint32_t done = 0; rc == ZUZU_OK && done < FS_BYTES;) {
             uint32_t want = FS_BYTES - done < chunk ? FS_BYTES - done : chunk;
             uint32_t got = 0;
-            rc = ReadFile(&c, fd, buf + done, want, &got);
+            rc = FsdRead(&c, fd, buf + done, want, &got);
             if (rc == ZUZU_OK && got == 0)
                 rc = ERR_IO;
             done += got;
         }
         if (rc == ZUZU_OK)
-            CloseFile(&c, fd);
+            FsdClose(&c, fd);
         w->ops++;
     }
-    DeleteFile(&c, path);
-    UnmapMem(buf);
+    FsdUnlink(&c, path);
+    MemUnmap(buf);
     Finish(w, rc);
 }
 
@@ -214,8 +214,8 @@ static bool Spawn(Worker *w, const char *kind, WorkerFn fn, uint32_t prio, Handl
     w->fn = fn;
     w->kind = kind;
     w->port = port;
-    w->stack = MapAnonMem(WORKER_STACK, 0, PROT_RW);
-    if (IsErrPtr(w->stack)) {
+    w->stack = MemMapAnon(WORKER_STACK, 0, PROT_RW);
+    if (PtrIsErr(w->stack)) {
         w->task = -1;
         return false;
     }
@@ -223,10 +223,10 @@ static bool Spawn(Worker *w, const char *kind, WorkerFn fn, uint32_t prio, Handl
     w->task = CreateTask(-1);
     if (w->task < 0)
         return false;
-    if (SetTaskPriority(w->task, prio) != ZUZU_OK ||
-        StartTask(w->task, (void *)fn, w->stack + WORKER_STACK, (Register)(VirtAddr)w, 0) !=
+    if (TaskSetPriority(w->task, prio) != ZUZU_OK ||
+        TaskStart(w->task, (void *)fn, w->stack + WORKER_STACK, (Register)(VirtAddr)w, 0) !=
             ZUZU_OK) {
-        SysCloseHandle(w->task);
+        HandleClose(w->task);
         w->task = -1;
         return false;
     }
@@ -259,14 +259,14 @@ uint32_t LoadStart(const Load *l, uint32_t per_kind, uint32_t prio, Worker *ws, 
         uint32_t count = kd->single ? 1 : per_kind;
         Handle port = -1;
         if (kd->fn == IpcClient) {
-            port = SysCreatePort();
+            port = CreatePort();
             if (port < 0 || n >= max) {
                 printf("cyclictest: ipc port failed: %d\n", (int)port);
                 continue;
             }
             if (!Spawn(&ws[n], "ipc-server", IpcServer, prio, port)) {
                 printf("cyclictest: ipc server start failed\n");
-                SysCloseHandle(port);
+                HandleClose(port);
                 continue;
             }
             n++;
@@ -290,19 +290,19 @@ void LoadStop(Worker *ws, uint32_t n)
             continue;
         if (WaitOn(w->task, 5000).r0 != ZUZU_OK) {
             printf("cyclictest: %s worker did not stop, killing\n", w->kind);
-            KillTask(w->task);
+            TaskKill(w->task);
         }
     }
     for (uint32_t i = 0; i < n; i++)
         if (ws[i].task >= 0 && ws[i].fn == IpcServer)
-            KillTask(ws[i].task);
+            TaskKill(ws[i].task);
     for (uint32_t i = 0; i < n; i++) {
         Worker *w = &ws[i];
         if (w->task >= 0)
-            SysCloseHandle(w->task);
+            HandleClose(w->task);
         if (w->fn == IpcServer)
-            SysCloseHandle(w->port);
-        if (!IsErrPtr(w->stack))
-            UnmapMem(w->stack);
+            HandleClose(w->port);
+        if (!PtrIsErr(w->stack))
+            MemUnmap(w->stack);
     }
 }

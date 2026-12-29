@@ -1,19 +1,18 @@
 #include "rootsvc.h"
 #include <cpio.h>
+#include <dev/log.h>
+#include <util/log.h>
 #include <fs/fsd_client.h>
-#include <log/client.h>
-#include <msg/client.h>
-#include <proto/name.h>
 #include <stdio.h>
 #include <string.h>
-#include <util/log.h>
-#include <util/spawn.h>
-#include <util/udbg.h>
 #include <ztask/ztask.h>
+#include <util/spawn.h>
+#include <zuzu/tls.h>
 #include <zuzu/bootinfo.h>
 #include <zuzu/err.h>
+#include <zuzu/service.h>
 #include <zuzu/syspage.h>
-#include <zuzu/tls.h>
+#include <util/udbg.h>
 #include <zuzu/user_layout.h>
 #include <zuzu/zuzu.h>
 
@@ -47,7 +46,7 @@ static void MonitorKitten(Handle task, Handle space, const char *path)
 {
     if (g_kitten_count >= MAX_KITTENS) {
         UserspaceDebugLog("rootsvc: too many kittens, dropping %s", path);
-        DestroyHandle(space);
+        HandleDestroy(space);
         return;
     }
     uint32_t bit = g_kitten_count++;
@@ -95,7 +94,7 @@ static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const Kit
 
     Handle obj;
     size_t len;
-    Err rc = ReadImageFile(&g_fsd, sd_path, &obj, &len);
+    Err rc = FsdReadImage(&g_fsd, sd_path, &obj, &len);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: missing SD program %s: %d", sd_path, rc);
         return;
@@ -104,7 +103,7 @@ static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const Kit
     Spid pid;
     Handle task;
     rc = SpawnProcessObjAttr(obj, len, path, args->buf, args->len, args->argc, attr, &pid, &task);
-    SysCloseHandle(obj);
+    HandleClose(obj);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: failed to spawn %s: %d", sd_path, rc);
         return;
@@ -130,6 +129,23 @@ static bool KittenNamed(const char *path)
 }
 
 /**
+ * @brief Takes the admin handle from logsvc, so that only rootsvc can write crash records.
+ *
+ * @return ZUZU_OK, or the error: no logsvc, or ERR_BUSY if someone else claimed it first.
+ */
+static Err LogAdminConnect(void)
+{
+    Handle pub = LookupService("/svc/log");
+    if (pub < 0)
+        return ERR_NOENT;
+    Err rc = LogAdminClaim(pub, &g_log_admin);
+    HandleClose(pub);
+    if (rc != ZUZU_OK)
+        g_log_admin = -1;
+    return rc;
+}
+
+/**
  * @brief Tells logsvc that a program died, in the history that debug output cannot evict.
  *
  * @param[in] k     The program.
@@ -146,11 +162,12 @@ static void RecordDeath(const Kitten *k, const char *what, const char *name, int
     uint16_t len = (uint16_t)((size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1);
 
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (g_log_admin < 0 && ClaimLogAdmin(&g_log_admin) != ZUZU_OK)
+        if (g_log_admin < 0 && LogAdminConnect() != ZUZU_OK)
             return;
-        if (LogCrash(g_log_admin, LOG_LEVEL_ERROR, BaseName(k->path), msg, len) != ERR_DEAD)
+        if (LogClientCrash(g_log_admin, LOG_LEVEL_ERROR, BaseName(k->path), msg, len) !=
+            ERR_DEAD)
             return;
-        SysCloseHandle(g_log_admin); /* logsvc went away: it may have come back, so claim again */
+        HandleClose(g_log_admin); /* logsvc went away: it may have come back, so claim again */
         g_log_admin = -1;
     }
 }
@@ -158,20 +175,20 @@ static void RecordDeath(const Kitten *k, const char *what, const char *name, int
 static void HandleKittenFault(Kitten *k)
 {
     TaskRegs regs;
-    Err rc = GetTaskRegs(k->task, &regs);
+    Err rc = TaskGetRegs(k->task, &regs);
     UserspaceDebugLog("rootsvc: %s faulted (get_regs rc=%d)", k->path, rc);
 
     /* No recovery policy yet so just take the kitten down. Once there's
      * something to actually inspect/patch the fault with, this is where
-     * SetTaskRegs + ResumeTask would go instead. */
-    DestroyHandle(k->space);
+     * TaskSetRegs + TaskResume would go instead. */
+    HandleDestroy(k->space);
     k->active = false;
 }
 
 static void ReapKitten(Kitten *k)
 {
-    SysCloseHandle(k->task);
-    SysCloseHandle(k->space);
+    HandleClose(k->task);
+    HandleClose(k->space);
     k->active = false;
 }
 
@@ -204,7 +221,7 @@ static bool ArgsPut(KittenArgs *a, const char *s, size_t n)
 }
 
 /** @brief argv from the program's base name and the space-separated words in [p, end). */
-static bool ParseManifestArgs(const char *path, const char *p, const char *end, KittenArgs *a)
+static bool ParseArgs(const char *path, const char *p, const char *end, KittenArgs *a)
 {
     a->len = 0;
     a->argc = 0;
@@ -279,19 +296,29 @@ static bool ParseFlags(const char *p, const char *end, SpawnAttr *attr)
 }
 
 #define MAX_AWAITED 16
+#define AWAIT_STEP_MS 5
 #define AWAIT_TIMEOUT_MS 3000
 
-static char g_awaited[MAX_AWAITED][NAME_MAX_LEN];
+static char g_awaited[MAX_AWAITED][NS_MAX_PATH];
 static uint32_t g_awaited_count;
 
 static void AwaitServices(void)
 {
     for (uint32_t i = 0; i < g_awaited_count; i++) {
-        Handle h;
-        Err rc = FindService(g_awaited[i], AWAIT_TIMEOUT_MS, &h);
-        if (rc != ZUZU_OK)
-            UserspaceDebugLog("rootsvc: %s never registered, continuing", g_awaited[i]);
-        CloseHandle(&h);
+        Duration waited = 0;
+        for (;;) {
+            Handle h = LookupService(g_awaited[i]);
+            if (h >= 0) {
+                HandleClose(h);
+                break;
+            }
+            if (waited >= AWAIT_TIMEOUT_MS) {
+                UserspaceDebugLog("rootsvc: %s never registered, continuing", g_awaited[i]);
+                break;
+            }
+            Sleep(AWAIT_STEP_MS);
+            waited += AWAIT_STEP_MS;
+        }
     }
 }
 
@@ -341,7 +368,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
             }
         }
         KittenArgs args;
-        if (!ParseManifestArgs(path, arg_start, line_end, &args)) {
+        if (!ParseArgs(path, arg_start, line_end, &args)) {
             UserspaceDebugLog("rootsvc: arguments too long for %s, skipping", path);
             line = next;
             continue;
@@ -386,7 +413,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
             size_t n = (size_t)(svc_end - svc_path);
             while (n > 0 && (svc_path[n - 1] == '\r' || svc_path[n - 1] == ' '))
                 n--;
-            if (n > 0 && n < NAME_MAX_LEN) {
+            if (n > 0 && n < NS_MAX_PATH) {
                 memcpy(g_awaited[g_awaited_count], svc_path, n);
                 g_awaited[g_awaited_count][n] = '\0';
                 g_awaited_count++;
@@ -399,21 +426,21 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
 
 static bool OpenSdManifest(Handle *obj, const char **data, size_t *size)
 {
-    Err rc = ConnectFs(&g_fsd, FSD_SHM_DEFAULT);
+    Err rc = FsdConnect(&g_fsd, FSD_SHM_DEFAULT);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: fsd unavailable (%d), no SD services", rc);
         return false;
     }
 
-    rc = ReadImageFile(&g_fsd, SD_SERVICES_MANIFEST, obj, size);
+    rc = FsdReadImage(&g_fsd, SD_SERVICES_MANIFEST, obj, size);
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: no %s (%d), no SD services", SD_SERVICES_MANIFEST, rc);
         return false;
     }
 
-    void *view = MapMem(*obj, 0, PROT_READ);
-    if (IsErrPtr(view)) {
-        SysCloseHandle(*obj);
+    void *view = MemMap(*obj, 0, PROT_READ);
+    if (PtrIsErr(view)) {
+        HandleClose(*obj);
         return false;
     }
     *data = (const char *)view;
@@ -424,8 +451,8 @@ static void SpawnStages(void)
 {
     const void *boot_manifest;
     size_t boot_size;
-    if (!CpioFind((const void *)INITRD_VA, g_bootinfo->initrd_size, "boot.manifest", &boot_manifest,
-                  &boot_size)) {
+    if (!CpioFind((const void *)INITRD_VA, g_bootinfo->initrd_size, "boot.manifest",
+                  &boot_manifest, &boot_size)) {
         UserspaceDebugLog("rootsvc: no boot.manifest in initrd");
         return;
     }
@@ -446,26 +473,10 @@ static void SpawnStages(void)
 
     if (sd_manifest) {
         SpawnPass(sd_manifest, sd_size, SOURCE_SD, true);
-        UnmapMem((void *)(uintptr_t)sd_manifest);
-        SysCloseHandle(sd_obj);
+        MemUnmap((void *)(uintptr_t)sd_manifest);
+        HandleClose(sd_obj);
     }
-    DisconnectFs(&g_fsd);
-}
-
-/** @brief Thread that serves names and devices. */
-static void ServicesMain(void *arg)
-{
-    (void)arg;
-    static Loop loop;
-    Err rc = InitLoop(&loop);
-    if (rc == ZUZU_OK)
-        rc = NamesStart(&loop);
-    if (rc == ZUZU_OK)
-        rc = DevicesStart(&loop);
-    if (rc == ZUZU_OK)
-        rc = RunLoop(&loop);
-    UserspaceDebugLog("rootsvc: services stopped: %s", StrToError(rc));
-    Quit(rc);
+    FsdDetach(&g_fsd);
 }
 
 int main(void)
@@ -476,22 +487,22 @@ int main(void)
         Quit(ERR_BADARG);
     }
 
-    Handle names;
-    if (CreatePort(&names) != ZUZU_OK || names != NAME_PORT) {
-        UserspaceDebugLog("rootsvc: name port is %d", names);
+    Handle nsvc = NsvcInit();
+    UserspaceDebugLog("rootsvc: nsvc port=%d", nsvc);
+    if (nsvc != NSVC_PORT)
         Quit(ERR_BADARG);
-    }
 
     g_bootinfo = (const BootInfo *)USER_BOOTINFO_VA;
-    g_monitor_ev = SysCreateEvent();
+    g_monitor_ev = CreateEvent();
 
-    SpawnDetachedZTask(ServicesMain, NULL, STACK_SIZE);
+    ZTaskSpawnDetached(DevsvcMain, NULL, STACK_SIZE);
+    ZTaskSpawnDetached(NsvcMain, NULL, STACK_SIZE);
 
     SpawnStages();
     UserspaceDebugLog("rootsvc: spawned %u kitten(s), monitoring", g_kitten_count);
 
     for (int i = 0; i < 30 && g_log_admin < 0; i++) {
-        Err rc = ClaimLogAdmin(&g_log_admin);
+        Err rc = LogAdminConnect();
         if (rc != ZUZU_OK && rc != ERR_NOENT)
             break; /* claimed by somebody else, or logsvc is broken: no point waiting */
         if (rc == ERR_NOENT)

@@ -10,13 +10,8 @@
 /**
  * @brief First code every ZTask runs: calls the entry function, then ends the task.
  *
- * StartTask() starts a task in ARM mode, so on ARM this cannot be Thumb code.
- *
  * @param[in] t The task's control block, passed in r0.
  */
-#ifdef __arm__
-__attribute__((target("arm")))
-#endif
 static void ZTaskTrampoline(ZTask *t)
 {
     t->entry(t->arg);
@@ -41,8 +36,8 @@ static ZTask *Spawn(void (*entry)(void *), void *arg, size_t stack_size, int det
     if (stack_size < (2 * sizeof(ZTask)) + 256)
         return (ZTask *)(intptr_t)ERR_BADARG;
 
-    char *base = MapAnonMem(stack_size, 0, PROT_READ | PROT_WRITE);
-    if (IsErrPtr(base))
+    char *base = MemMapAnon(stack_size, 0, PROT_READ | PROT_WRITE);
+    if (PtrIsErr(base))
         return (ZTask *)base;
 
     VirtAddr top = ((VirtAddr)base + stack_size - sizeof(ZTask)) & ~(VirtAddr)7;
@@ -56,36 +51,36 @@ static ZTask *Spawn(void (*entry)(void *), void *arg, size_t stack_size, int det
     t->handle = CreateTask(-1);
     if (t->handle < 0) {
         Err rc = t->handle;
-        UnmapMem(base);
+        MemUnmap(base);
         return (ZTask *)(intptr_t)rc;
     }
 
-    Err rc = StartTask(t->handle, ZTaskTrampoline, t, (uint32_t)(VirtAddr)t, 0);
+    Err rc = TaskStart(t->handle, ZTaskTrampoline, t, (uint32_t)(VirtAddr)t, 0);
     if (rc != ZUZU_OK) {
-        SysCloseHandle(t->handle);
-        UnmapMem(base);
+        HandleClose(t->handle);
+        MemUnmap(base);
         return (ZTask *)(intptr_t)rc;
     }
     return t;
 }
 
-ZTask *SpawnZTask(void (*entry)(void *), void *arg, size_t stack_size)
+ZTask *ZTaskSpawn(void (*entry)(void *), void *arg, size_t stack_size)
 {
     return Spawn(entry, arg, stack_size, 0);
 }
 
-Err SpawnDetachedZTask(void (*entry)(void *), void *arg, size_t stack_size)
+Err ZTaskSpawnDetached(void (*entry)(void *), void *arg, size_t stack_size)
 {
     Handle h;
     ZTask *t = Spawn(entry, arg, stack_size, 1);
-    if (IsErrPtr(t))
+    if (PtrIsErr(t))
         return (Err)(intptr_t)t;
     h = t->handle;
-    SysCloseHandle(h);
+    HandleClose(h);
     return ZUZU_OK;
 }
 
-Err JoinZTask(ZTask *t, Duration timeout, int32_t *exit_status)
+Err ZTaskJoin(ZTask *t, Duration timeout, int32_t *exit_status)
 {
     TaskWaitResult r = WaitOnTask(t->handle, timeout);
     if (r.status != ZUZU_OK)
@@ -93,7 +88,7 @@ Err JoinZTask(ZTask *t, Duration timeout, int32_t *exit_status)
 
     if (exit_status)
         *exit_status = r.value;
-    SysCloseHandle(t->handle);
-    UnmapMem(t->base);
+    HandleClose(t->handle);
+    MemUnmap(t->base);
     return r.outcome == TASK_EXITED ? ZUZU_OK : ERR_DEAD;
 }

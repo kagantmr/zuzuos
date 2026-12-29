@@ -5,229 +5,406 @@
 
 #include <fs/fsd_client.h>
 #include <string.h>
+#include <zuzu/msg.h>
+#include <zuzu/service.h>
 #include <zuzu/zuzu.h>
 
-/** @brief Page size, in bytes. */
-#define MEM_PAGE 4096u
-
-Err ConnectFsWait(FsdConn *c, uint32_t want_size, Duration timeout)
+/**
+ * @brief Sends a request to fsd and copies the reply out of the message buffer.
+ *
+ * @param[in]  port    Port to call.
+ * @param[in]  req     Request.
+ * @param[out] resp    Reply.
+ * @param[in]  grant   Handle to grant, or -1.
+ * @param[out] granted Handle fsd granted back, or -1; may be NULL.
+ * @return The reply's status, the IPC error, or ERR_MALFORMED for a short reply.
+ */
+static Err FsdCall(Handle port, const FsdRequest *req, FsdResponse *resp, Handle grant,
+                   Handle *granted)
 {
+    memcpy(GetMessageBox(), req, sizeof(*req));
+    uint32_t got = 0;
+    Handle back = -1;
+    Err rc = CallPort(port, sizeof(*req), grant, &got, &back);
+    if (granted)
+        *granted = back;
+    if (rc != ZUZU_OK)
+        return rc;
+    if (got < sizeof(*resp))
+        return ERR_MALFORMED;
+    memcpy(resp, GetMessageBox(), sizeof(*resp));
+    return resp->status;
+}
+
+/**
+ * @brief Zeroes a request and fills in its size, command and default payload offset.
+ *
+ * @param[out] r   Request.
+ * @param[in]  cmd An FsdCommand.
+ */
+static void FsdInitRequest(FsdRequest *r, uint32_t cmd)
+{
+    memset(r, 0, sizeof(*r));
+    r->size = sizeof(*r);
+    r->cmd = cmd;
+    r->data_off = FSD_DATA_OFF;
+}
+
+/**
+ * @brief FsdCall() on the session port, with no grants.
+ *
+ * @param[in]  c    Connection.
+ * @param[in]  req  Request.
+ * @param[out] resp Reply.
+ * @return As FsdCall().
+ */
+static Err FsdTransact(FsdConn *c, const FsdRequest *req, FsdResponse *resp)
+{
+    return FsdCall(c->port, req, resp, -1, NULL);
+}
+
+/**
+ * @brief Unmaps and closes the shared buffer and the liveness port.
+ *
+ * @param[in,out] c Connection.
+ */
+static void FsdTeardown(FsdConn *c)
+{
+    if (c->buf)
+        MemUnmap(c->buf);
+    if (c->shm >= 0)
+        HandleClose(c->shm);
+    c->buf = NULL;
+    c->shm = -1;
+    c->port = -1;
+    if (c->live >= 0)
+        HandleClose(c->live);
+    c->live = -1;
+}
+
+Err FsdAttach(FsdConn *c, Handle port, Spid pid, uint32_t want_size)
+{
+    (void)pid;
     if (c->ready)
         return ZUZU_OK;
+    c->live = -1;
+
+    want_size = (want_size + FSD_PAGE_SIZE - 1) & ~(FSD_PAGE_SIZE - 1);
     if (want_size < FSD_SHM_MIN)
         want_size = FSD_SHM_MIN;
     if (want_size > FSD_SHM_MAX)
         want_size = FSD_SHM_MAX;
-    TRY(OpenConnection(
-        &c->conn, &(ConnSpec){.service = FSD_SERVICE, .timeout = timeout, .shm_size = want_size}));
-    c->buf = c->conn.shm.ptr;
-    c->size = (uint32_t)c->conn.shm.size;
+
+    c->shm = CreateMem(want_size / FSD_PAGE_SIZE, 0);
+    if (c->shm < 0)
+        return c->shm;
+
+    void *va = MemMap(c->shm, 0, PROT_RW);
+    if (PtrIsErr(va)) {
+        HandleClose(c->shm);
+        c->shm = -1;
+        return (Err)(intptr_t)va;
+    }
+    c->buf = (uint8_t *)va;
+    c->size = want_size;
+
+    Handle dup;
+    Err drc = HandleDup(c->shm, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE, &dup);
+    if (drc != ZUZU_OK) {
+        FsdTeardown(c);
+        return drc;
+    }
+
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_ATTACH);
+    req.data_len = want_size;
+    FsdResponse resp;
+    Handle badged = -1;
+    Err rc = FsdCall(port, &req, &resp, dup, &badged);
+    HandleClose(dup);
+    if (rc == ZUZU_OK && badged < 0)
+        rc = ERR_MALFORMED;
+    if (rc != ZUZU_OK) {
+        if (badged >= 0)
+            HandleClose(badged);
+        FsdTeardown(c);
+        return rc;
+    }
+
+    c->port = badged;
     c->ready = true;
+
+    c->live = CreatePort();
+    if (c->live >= 0) {
+        Handle watch;
+        Err wrc = HandleDup(c->live, PERM_WAIT | PERM_TXFR, MARKER_NONE, &watch);
+        if (wrc == ZUZU_OK) {
+            FsdRequest wreq;
+            FsdInitRequest(&wreq, FSD_WATCH);
+            FsdResponse wresp;
+            wrc = FsdCall(c->port, &wreq, &wresp, watch, NULL);
+            HandleClose(watch);
+        }
+        if (wrc != ZUZU_OK) {
+            HandleClose(c->live);
+            c->live = -1;
+        }
+    }
     return ZUZU_OK;
 }
 
-Err ConnectFs(FsdConn *c, uint32_t want_size) { return ConnectFsWait(c, want_size, TIMEOUT_POLL); }
-
-void DisconnectFs(FsdConn *c)
+Err FsdConnect(FsdConn *c, uint32_t want_size)
 {
-    CloseConnection(&c->conn);
-    c->buf = NULL;
-    c->size = 0;
+    if (c->ready)
+        return ZUZU_OK;
+
+    Handle h = LookupService("/svc/fsd");
+    if (h < 0)
+        return h;
+
+    Err rc = FsdAttach(c, h, 0, want_size);
+    HandleClose(h);
+    return rc;
+}
+
+Err FsdDetach(FsdConn *c)
+{
+    if (!c->ready)
+        return ZUZU_OK;
+
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_DETACH);
+    FsdResponse resp;
+    Err rc = FsdTransact(c, &req, &resp);
+    HandleClose(c->port);
+    FsdTeardown(c);
     c->ready = false;
+    return rc;
 }
 
 /**
- * @brief Sends a request on the session.
+ * @brief Sends a command whose payload is a path, copied into the shared buffer.
  *
- * @param[in]  c        Connection.
- * @param[in]  req      Request.
- * @param[out] rep      Receives the reply; NULL to look at the status only.
- * @param[in]  rep_size Its size in bytes.
- * @return As CallService(), or ERR_NOTCONN if the connection is not open.
+ * @param[in]  c     Connection.
+ * @param[in]  cmd   An FsdCommand.
+ * @param[in]  path  NUL-terminated path.
+ * @param[in]  start Value for FsdRequest::offset.
+ * @param[in]  mode  Value for FsdRequest::mode.
+ * @param[out] resp  Reply.
+ * @return As FsdCall(), or ERR_OVERFLOW if the path does not fit in the buffer.
  */
-static Err Send(const FsdConn *c, const FsdRequest *req, void *rep, uint32_t rep_size)
+static Err FsdPathCall(FsdConn *c, uint32_t cmd, const char *path, uint32_t start, uint32_t mode,
+                       FsdResponse *resp)
 {
-    if (!c->ready)
-        return ERR_NOTCONN;
-    return CallService(c->conn.port, req, sizeof(*req), rep, rep_size);
-}
-
-/**
- * @brief Sends a request about a path, copied into the shared memory.
- *
- * @param[in]     c        Connection.
- * @param[in,out] req      Request; its @c len is filled in.
- * @param[in]     path     NUL-terminated path.
- * @param[out]    rep      Receives the reply; NULL to look at the status only.
- * @param[in]     rep_size Its size in bytes.
- * @return As Send(), or ERR_OVERFLOW if the path is too long.
- */
-static Err SendPath(const FsdConn *c, FsdRequest *req, const char *path, void *rep,
-                    uint32_t rep_size)
-{
-    size_t n = strlen(path) + 1;
-    if (n > FSD_PATH_MAX)
+    size_t n = strlen(path);
+    if (FSD_DATA_OFF + n + 1 > c->size)
         return ERR_OVERFLOW;
-    if (!c->ready)
-        return ERR_NOTCONN;
-    memcpy(c->buf, path, n);
-    req->len = (uint32_t)n;
-    return Send(c, req, rep, rep_size);
+
+    FsdRequest req;
+    FsdInitRequest(&req, cmd);
+    req.offset = (int64_t)start;
+    req.mode = mode;
+    req.data_len = (uint32_t)n + 1;
+    memcpy(c->buf + FSD_DATA_OFF, path, n + 1);
+    return FsdTransact(c, &req, resp);
 }
 
-Err OpenFile(FsdConn *c, const char *path, uint32_t mode, uint32_t *fd)
+Err FsdOpen(FsdConn *c, const char *path, uint32_t mode, uint32_t *fd)
 {
-    FsdRequest req = {.op = FSD_OPEN, .mode = mode};
-    FsdOpenReply rep;
-    TRY(SendPath(c, &req, path, &rep, sizeof(rep)));
+    FsdResponse resp;
+    Err rc = FsdPathCall(c, FSD_OPEN, path, 0, mode, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
     if (fd)
-        *fd = rep.fd;
+        *fd = resp.fd;
     return ZUZU_OK;
 }
 
-Err CloseFile(FsdConn *c, uint32_t fd)
+Err FsdClose(FsdConn *c, uint32_t fd)
 {
-    FsdRequest req = {.op = FSD_CLOSE, .fd = fd};
-    return Send(c, &req, NULL, 0);
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_CLOSE);
+    req.fd = fd;
+    FsdResponse resp;
+    return FsdTransact(c, &req, &resp);
 }
 
-Err ReadFile(FsdConn *c, uint32_t fd, void *dst, uint32_t count, uint32_t *got)
+Err FsdRead(FsdConn *c, uint32_t fd, void *dst, uint32_t count, uint32_t *got)
 {
-    if (count > c->size)
-        count = c->size;
-    FsdRequest req = {.op = FSD_READ, .fd = fd, .len = count};
-    FsdCountReply rep;
-    TRY(Send(c, &req, &rep, sizeof(rep)));
-    uint32_t n = rep.count < count ? rep.count : count;
-    if (n && dst)
-        memcpy(dst, c->buf, n);
+    uint32_t cap = c->size - FSD_DATA_OFF;
+    if (count > cap)
+        count = cap;
+
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_READ);
+    req.fd = fd;
+    req.data_len = count;
+    FsdResponse resp;
+    Err rc = FsdTransact(c, &req, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    uint32_t g = resp.count;
+    if (g > count)
+        g = count;
+    if (g && dst)
+        memcpy(dst, c->buf + FSD_DATA_OFF, g);
     if (got)
-        *got = n;
+        *got = g;
     return ZUZU_OK;
 }
 
-Err ReadFileToMem(FsdConn *c, uint32_t fd, Handle obj, uint32_t obj_off, uint32_t count,
-                  uint32_t *got)
+Err FsdReadObj(FsdConn *c, uint32_t fd, Handle obj, uint32_t obj_off, uint32_t count,
+               uint32_t *got)
 {
-    if (!c->ready)
-        return ERR_NOTCONN;
-    FsdRequest req = {.op = FSD_READ_OBJ, .fd = fd, .offset = obj_off, .len = count};
-    FsdCountReply rep;
-    CallSpec call = {.req = &req,
-                     .req_len = sizeof(req),
-                     .rep = &rep,
-                     .rep_size = sizeof(rep),
-                     .give = &obj,
-                     .give_perms = PERM_MAP | PERM_WRITE};
-    TRY(CallServiceEx(c->conn.port, &call));
+    SvcResult dup = HandleDuplicate(obj, PERM_MAP | PERM_WRITE | PERM_TXFR, MARKER_NONE);
+    if (dup.r0 != ZUZU_OK)
+        return (Err)dup.r0;
+
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_READ_OBJ);
+    req.fd = fd;
+    req.data_off = obj_off;
+    req.data_len = count;
+    FsdResponse resp;
+    Err rc = FsdCall(c->port, &req, &resp, (Handle)dup.r1, NULL);
+    HandleClose((Handle)dup.r1);
+    if (rc != ZUZU_OK)
+        return rc;
+
     if (got)
-        *got = rep.count < count ? rep.count : count;
+        *got = resp.count > count ? count : resp.count;
     return ZUZU_OK;
 }
 
-Err WriteFile(FsdConn *c, uint32_t fd, const void *src, uint32_t count, uint32_t *put)
+Err FsdWrite(FsdConn *c, uint32_t fd, const void *src, uint32_t count, uint32_t *put)
 {
-    if (count > c->size)
-        count = c->size;
+    uint32_t cap = c->size - FSD_DATA_OFF;
+    if (count > cap)
+        count = cap;
+
     if (count)
-        memcpy(c->buf, src, count);
-    FsdRequest req = {.op = FSD_WRITE, .fd = fd, .len = count};
-    FsdCountReply rep;
-    TRY(Send(c, &req, &rep, sizeof(rep)));
+        memcpy(c->buf + FSD_DATA_OFF, src, count);
+
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_WRITE);
+    req.fd = fd;
+    req.data_len = count;
+    FsdResponse resp;
+    Err rc = FsdTransact(c, &req, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
     if (put)
-        *put = rep.count;
+        *put = resp.count;
     return ZUZU_OK;
 }
 
-Err SeekFile(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *newpos)
+Err FsdSeek(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *newpos)
 {
-    FsdRequest req = {.op = FSD_SEEK, .fd = fd, .offset = offset, .whence = whence};
-    FsdSeekReply rep;
-    TRY(Send(c, &req, &rep, sizeof(rep)));
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_SEEK);
+    req.fd = fd;
+    req.offset = offset;
+    req.whence = whence;
+    FsdResponse resp;
+    Err rc = FsdTransact(c, &req, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
     if (newpos)
-        *newpos = rep.offset;
+        *newpos = resp.offset;
     return ZUZU_OK;
 }
 
-Err GetFileStat(FsdConn *c, const char *path, FsdStat *st)
+Err FsdGetStat(FsdConn *c, const char *path, FsdStat *st)
 {
-    FsdRequest req = {.op = FSD_STAT};
-    FsdStatReply rep;
-    TRY(SendPath(c, &req, path, &rep, sizeof(rep)));
-    if (st)
-        *st = rep.stat;
+    FsdResponse resp;
+    Err rc = FsdPathCall(c, FSD_STAT, path, 0, 0, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    if (st && resp.data_len >= sizeof(*st) && resp.data_off + sizeof(*st) <= c->size)
+        memcpy(st, c->buf + resp.data_off, sizeof(*st));
     return ZUZU_OK;
 }
 
-Err GetOpenFileStat(FsdConn *c, uint32_t fd, FsdStat *st)
+Err FsdFstat(FsdConn *c, uint32_t fd, FsdStat *st)
 {
-    FsdRequest req = {.op = FSD_FSTAT, .fd = fd};
-    FsdStatReply rep;
-    TRY(Send(c, &req, &rep, sizeof(rep)));
-    if (st)
-        *st = rep.stat;
+    FsdRequest req;
+    FsdInitRequest(&req, FSD_FSTAT);
+    req.fd = fd;
+    FsdResponse resp;
+    Err rc = FsdTransact(c, &req, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    if (st && resp.data_len >= sizeof(*st) && resp.data_off + sizeof(*st) <= c->size)
+        memcpy(st, c->buf + resp.data_off, sizeof(*st));
     return ZUZU_OK;
 }
 
-Err ReadDirectory(FsdConn *c, const char *path, uint32_t start, FsdDirEntry *out, uint32_t max,
-                  uint32_t *count)
+Err FsdReadDir(FsdConn *c, const char *path, uint32_t start, FsdDirEntry *out, uint32_t max,
+               uint32_t *count)
 {
-    FsdRequest req = {.op = FSD_READDIR, .offset = start};
-    FsdCountReply rep;
-    TRY(SendPath(c, &req, path, &rep, sizeof(rep)));
-    uint32_t got = rep.count < max ? rep.count : max;
-    if (got > c->size / sizeof(FsdDirEntry))
-        return ERR_MALFORMED;
-    if (out && got)
-        memcpy(out, c->buf, (size_t)got * sizeof(FsdDirEntry));
+    FsdResponse resp;
+    Err rc = FsdPathCall(c, FSD_READDIR, path, start, 0, &resp);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    uint32_t got = resp.count;
+    if (got > max)
+        got = max;
+    if (out && got && (uint64_t)resp.data_off + ((uint64_t)got * sizeof(FsdDirEntry)) <= c->size)
+        memcpy(out, c->buf + resp.data_off, (size_t)got * sizeof(FsdDirEntry));
     if (count)
         *count = got;
     return ZUZU_OK;
 }
 
-Err DeleteFile(FsdConn *c, const char *path)
+Err FsdUnlink(FsdConn *c, const char *path)
 {
-    FsdRequest req = {.op = FSD_UNLINK};
-    return SendPath(c, &req, path, NULL, 0);
+    FsdResponse resp;
+    return FsdPathCall(c, FSD_UNLINK, path, 0, 0, &resp);
 }
 
-Err RenameFile(FsdConn *c, const char *from, const char *to)
-{
-    size_t a = strlen(from) + 1, b = strlen(to) + 1;
-    if (a > FSD_PATH_MAX || b > FSD_PATH_MAX)
-        return ERR_OVERFLOW;
-    if (!c->ready)
-        return ERR_NOTCONN;
-    memcpy(c->buf, from, a);
-    memcpy(c->buf + a, to, b);
-    FsdRequest req = {.op = FSD_RENAME, .len = (uint32_t)(a + b)};
-    return Send(c, &req, NULL, 0);
-}
-
-Err ReadImageFile(FsdConn *c, const char *path, Handle *obj, size_t *len)
+Err FsdReadImage(FsdConn *c, const char *path, Handle *obj, size_t *len)
 {
     FsdStat st;
-    TRY(GetFileStat(c, path, &st));
+    Err rc = FsdGetStat(c, path, &st);
+    if (rc != ZUZU_OK)
+        return rc;
     if (st.type != FSD_TYPE_FILE || st.size == 0)
         return ERR_BADARG;
 
     uint32_t fd;
-    TRY(OpenFile(c, path, FSD_MODE_READ, &fd));
-    Handle mem = CreateMem((st.size + MEM_PAGE - 1) / MEM_PAGE, 0);
-    Err rc = mem < 0 ? (Err)mem : ZUZU_OK;
-    for (uint32_t off = 0; rc == ZUZU_OK && off < st.size;) {
+    rc = FsdOpen(c, path, FSD_MODE_READ, &fd);
+    if (rc != ZUZU_OK)
+        return rc;
+
+    Handle h = CreateMem((st.size + FSD_PAGE_SIZE - 1) / FSD_PAGE_SIZE, 0);
+    if (h < 0) {
+        FsdClose(c, fd);
+        return (Err)h;
+    }
+
+    uint32_t off = 0;
+    while (off < st.size) {
         uint32_t got = 0;
-        rc = ReadFileToMem(c, fd, mem, off, st.size - off, &got);
-        if (rc == ZUZU_OK && got == 0)
+        rc = FsdReadObj(c, fd, h, off, st.size - off, &got);
+        if (rc != ZUZU_OK)
+            break;
+        if (got == 0) {
             rc = ERR_IO;
+            break;
+        }
         off += got;
     }
-    CloseFile(c, fd);
+    FsdClose(c, fd);
+
     if (rc != ZUZU_OK) {
-        CloseHandle(&mem);
+        HandleClose(h);
         return rc;
     }
-    *obj = mem;
+    *obj = h;
     *len = st.size;
     return ZUZU_OK;
 }

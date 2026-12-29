@@ -3,7 +3,7 @@
  * @brief Bump allocator over a caller-provided buffer.
  *
  * Allocations only move a cursor forward; nothing is freed individually.
- * ResetArena() releases everything at once.
+ * ArenaReset() releases everything at once.
  */
 
 #ifndef ZUZU_ARENA_H
@@ -30,7 +30,7 @@ typedef struct {
  * @param[in]  buf  Backing buffer.
  * @param[in]  size Size of @p buf in bytes.
  */
-void InitArena(Arena *a, void *buf, size_t size);
+void ArenaInit(Arena *a, void *buf, size_t size);
 
 /**
  * @brief Takes @p size bytes from the arena, with no alignment.
@@ -39,7 +39,7 @@ void InitArena(Arena *a, void *buf, size_t size);
  * @param[in]     size Bytes wanted.
  * @return The memory, or NULL if fewer than @p size bytes are left.
  */
-void *AllocArena(Arena *a, size_t size);
+void *ArenaAlloc(Arena *a, size_t size);
 
 /**
  * @brief Takes @p size bytes from the arena, aligned to @p align.
@@ -51,21 +51,21 @@ void *AllocArena(Arena *a, size_t size);
  * @param[in]     align Alignment in bytes; must be a power of two.
  * @return The memory, or NULL if padding plus @p size does not fit.
  */
-void *AllocArenaAligned(Arena *a, size_t size, size_t align);
+void *ArenaAllocAligned(Arena *a, size_t size, size_t align);
 
 /**
  * @brief Releases every allocation at once; the buffer is kept for reuse.
  *
  * @param[in,out] a Arena to reset.
  */
-void ResetArena(Arena *a);
+void ArenaReset(Arena *a);
 
 /**
  * @brief Forgets the buffer and zeroes the arena. The buffer itself is not freed.
  *
  * @param[out] a Arena to clear.
  */
-void DestroyArena(Arena *a);
+void ArenaDestroy(Arena *a);
 
 #ifdef __cplusplus
 }

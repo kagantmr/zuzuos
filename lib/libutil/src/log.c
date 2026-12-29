@@ -4,24 +4,26 @@
  */
 
 #include "ansi.h"
-#include <log/client.h>
+#include <dev/log.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <util/log.h>
 #include <zuzu/syspage.h>
 #include <zuzu/uptime.h>
 
-/** @brief Lowest level WriteLog() prints; set with SetLogLevel(). */
+/** @brief Lowest level LogWrite() prints; set with LogSetLevel(). */
 static LogLevel g_min_level = CONFIG_LOG_LEVEL;
 
 /** @brief How long to wait before looking for logsvc again after it was not there. */
 #define LOGSVC_RETRY_US 1000000U
 
 /** @brief The session with logsvc, once there is one. */
-static LogWriter g_writer;
+static LogConn g_conn;
+/** @brief @c g_conn is open. */
+static bool g_connected;
 /** @brief Earliest time to look for logsvc again. */
 static uint64_t g_retry_us;
-/** @brief WriteLog() is running: a nested call falls back to stdout. */
+/** @brief LogWrite() is running: a nested call falls back to stdout. */
 static bool g_busy;
 
 /**
@@ -31,14 +33,22 @@ static bool g_busy;
  */
 static bool LogsvcEnsure(const char *tag)
 {
-    if (g_writer.conn.open)
+    if (g_connected)
         return true;
-    uint64_t now = GetUptimeUs();
+    uint64_t now = UptimeUs();
     if (now < g_retry_us)
         return false;
     g_retry_us = now + LOGSVC_RETRY_US;
 
-    return OpenLogWriter(&g_writer, tag) == ZUZU_OK;
+    Handle port = LookupService("/svc/log");
+    if (port < 0)
+        return false;
+    Err rc = LogClientConnect(port, tag, &g_conn);
+    HandleClose(port); /* the session has its own handle */
+    if (rc != ZUZU_OK)
+        return false;
+    g_connected = true;
+    return true;
 }
 
 /**
@@ -54,16 +64,24 @@ static bool LogsvcSend(LogLevel level, const char *tag, const char *msg, uint16_
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!LogsvcEnsure(tag))
             return false;
-        Err rc = PutLogRecord(&g_writer, (uint8_t)level, tag, msg, len);
+        Err rc = LogClientWrite(&g_conn, (uint8_t)level, tag, msg, len);
         if (rc != ERR_DEAD)
             return true; /* ERR_BUFFULL is counted in the pipe: the record is dropped by design */
-        CloseLogWriter(&g_writer);
+        ClosePipe(&g_conn.w);
+        HandleClose(g_conn.port);
+        g_connected = false;
         g_retry_us = 0;
     }
     return false;
 }
 
-void ShutdownLog(void) { CloseLogWriter(&g_writer); }
+void LogShutdown(void)
+{
+    if (!g_connected)
+        return;
+    LogClientClose(&g_conn);
+    g_connected = false;
+}
 
 /**
  * @brief Returns the fixed-width label printed for a level.
@@ -117,11 +135,11 @@ static const char *LevelToStyle(LogLevel level)
     }
 }
 
-void SetLogLevel(LogLevel min_level) { g_min_level = min_level; }
+void LogSetLevel(LogLevel min_level) { g_min_level = min_level; }
 
-LogLevel GetLogLevel(void) { return g_min_level; }
+LogLevel LogGetLevel(void) { return g_min_level; }
 
-void WriteLog(LogLevel level, const char *tag, const char *fmt, ...)
+void LogWrite(LogLevel level, const char *tag, const char *fmt, ...)
 {
     if (level < g_min_level)
         return;
@@ -148,7 +166,7 @@ void WriteLog(LogLevel level, const char *tag, const char *fmt, ...)
     const char *lvl_label = LevelToLabel(level);
     const char *lvl_style = LevelToStyle(level);
     const char *safe_tag = tag ? tag : "";
-    unsigned long long ticks = (unsigned long long)GetUptimeMs();
+    unsigned long long ticks = (unsigned long long)UptimeMs();
 
     char line_buf[256];
 #pragma GCC diagnostic push

@@ -1,10 +1,11 @@
 /**
  * @file
- * @brief Client side of the window manager protocol (proto/wm.h).
+ * @brief Client side of the window manager protocol (dev/protocols/wm.h).
  *
- * ConnectWm() finds wm; CreateWindow() opens a window. Draw into Win.px (RGB565, Win.width pixels
- * per row), then call DamageWindow() for the area that changed. wm signals the window's event when
- * input arrives, a frame is shown or the user closes it; GetWindowEvents() tells which.
+ * WinConnect() finds wm and registers the process; WinCreate() opens a window backed by a surface
+ * the library allocates and maps. Draw into Win.px (RGB565, Win.width pixels per row), then call
+ * WinDamage() for the area that changed. wm signals the window's event bits (WM_EVT_* shifted by
+ * the shift given to WinCreate()) when input arrives, a frame is shown or the user closes it.
  */
 
 #ifndef ZGFX_WIN_H
@@ -14,19 +15,21 @@
 extern "C" {
 #endif
 
-#include <msg/client.h>
-#include <proto/wm.h>
+#include <dev/protocols/input.h>
+#include <dev/protocols/wm.h>
 #include <stdint.h>
 #include <zuzu/types.h>
 
-/** @brief wm, for CreateWindow() and the calls that are not about one window. */
+/** @brief A connection to wm. */
 typedef struct {
     Handle port;       /**< wm's service port. */
+    Handle live;       /**< Port wm watches to notice this process is gone. */
+    uint32_t token;    /**< Identifies this client in requests. */
     uint32_t screen_w; /**< Screen width in pixels. */
     uint32_t screen_h; /**< Screen height in pixels. */
 } WinConn;
 
-/** @brief Where and how CreateWindow() opens a window. */
+/** @brief Where and how WinCreate() opens a window. */
 typedef struct {
     uint32_t width;    /**< Surface width in pixels. */
     uint32_t height;   /**< Surface height in pixels. */
@@ -36,16 +39,16 @@ typedef struct {
     const char *title; /**< Window title. */
 } WinSpec;
 
-/** @brief An open window. A zeroed Win is closed. */
+/** @brief An open window. */
 typedef struct {
-    Conn conn;       /**< Its session. */
-    WmShm *shm;      /**< Its page. */
-    Handle event;    /**< Event wm signals; the caller's. */
-    uint32_t bits;   /**< Bits it signals. */
+    WinConn *conn;   /**< The connection it belongs to. */
     uint32_t id;     /**< wm's id for the window. */
-    uint32_t width;  /**< Width in pixels. */
-    uint32_t height; /**< Height in pixels. */
-    uint16_t *px;    /**< width * height RGB565 pixels. */
+    uint32_t width;  /**< Surface width in pixels. */
+    uint32_t height; /**< Surface height in pixels. */
+    uint16_t *px;    /**< The surface: width * height RGB565 pixels. */
+    Handle mem;      /**< Memory object behind @c px. */
+    InputRing *ring; /**< Input for this window, or NULL before WinCreate() succeeds. */
+    Handle ring_mem; /**< Memory object behind @c ring. */
 } Win;
 
 /**
@@ -55,27 +58,19 @@ typedef struct {
  * @param[in]  wait_ms How long to keep looking for /svc/wm.
  * @return ZUZU_OK, ERR_NOENT if wm never appeared, or an error from the request.
  */
-Err ConnectWm(WinConn *conn, uint32_t wait_ms);
+Err WinConnect(WinConn *conn, uint32_t wait_ms);
 
 /**
  * @brief Opens a window.
  *
- * @param[in]  conn  Connection from ConnectWm().
+ * @param[in]  conn  Connection from WinConnect().
  * @param[in]  spec  Size, layer, position and title.
- * @param[in]  event Event wm signals when GetWindowEvents() may return something.
- * @param[in]  bits  Bits it signals on @p event.
+ * @param[in]  event Event wm signals for this window.
+ * @param[in]  shift Bit position of WM_EVT_INPUT in @p event; WM_EVT_BITS bits are used.
  * @param[out] win   Filled in on success.
- * @return ZUZU_OK, ERR_BUSY if there are too many windows, or another error code.
+ * @return ZUZU_OK or an error.
  */
-Err CreateWindow(const WinConn *conn, const WinSpec *spec, Handle event, uint32_t bits, Win *win);
-
-/**
- * @brief Takes the events raised since the last call.
- *
- * @param[in] win The window.
- * @return WM_EVT_* bits.
- */
-uint32_t GetWindowEvents(const Win *win);
+Err WinCreate(WinConn *conn, const WinSpec *spec, Handle event, uint32_t shift, Win *win);
 
 /**
  * @brief Tells wm an area of the surface changed.
@@ -87,22 +82,7 @@ uint32_t GetWindowEvents(const Win *win);
  * @param[in] height Height of the area.
  * @return ZUZU_OK or an error.
  */
-Err DamageWindow(const Win *win, int32_t x, int32_t y, uint32_t width, uint32_t height);
-
-/**
- * @brief Like DamageWindow(), and waits until the area is on the screen. Leaves other events
- * pending.
- *
- * @param[in] win     The window.
- * @param[in] x       Left edge of the area.
- * @param[in] y       Top edge of the area.
- * @param[in] width   Width of the area.
- * @param[in] height  Height of the area.
- * @param[in] timeout Longest wait in milliseconds.
- * @return ZUZU_OK, ERR_TIMEOUT, or another error code.
- */
-Err PresentWindow(const Win *win, int32_t x, int32_t y, uint32_t width, uint32_t height,
-                  Duration timeout);
+Err WinDamage(Win *win, int32_t x, int32_t y, uint32_t width, uint32_t height);
 
 /**
  * @brief Renames a window.
@@ -111,14 +91,14 @@ Err PresentWindow(const Win *win, int32_t x, int32_t y, uint32_t width, uint32_t
  * @param[in] title New title.
  * @return ZUZU_OK or an error.
  */
-Err SetWindowTitle(const Win *win, const char *title);
+Err WinSetTitle(Win *win, const char *title);
 
 /**
  * @brief Closes a window and frees its surface.
  *
  * @param[in,out] win The window; cleared afterwards.
  */
-void CloseWindow(Win *win);
+void WinClose(Win *win);
 
 /**
  * @brief Reads input events waiting for a window.
@@ -128,69 +108,69 @@ void CloseWindow(Win *win);
  * @param[in]  max Room in @p out.
  * @return Events read.
  */
-uint32_t ReadWindowInput(const Win *win, InputEvent *out, uint32_t max);
+uint32_t WinReadInput(Win *win, InputEvent *out, uint32_t max);
 
 /**
  * @brief Lists every window.
  *
- * @param[in]  conn Connection from ConnectWm().
+ * @param[in]  conn Connection from WinConnect().
  * @param[out] out  The list.
  * @return ZUZU_OK or an error.
  */
-Err ListWindows(const WinConn *conn, WmList *out);
+Err WinList(WinConn *conn, WmList *out);
 
 /**
  * @brief Raises and focuses any window, restoring it if minimised.
  *
- * @param[in] conn Connection from ConnectWm().
+ * @param[in] conn Connection from WinConnect().
  * @param[in] id   The window.
  * @return ZUZU_OK or an error.
  */
-Err FocusWindow(const WinConn *conn, uint32_t id);
+Err WinFocusId(WinConn *conn, uint32_t id);
 
 /**
  * @brief Minimises any window.
  *
- * @param[in] conn Connection from ConnectWm().
+ * @param[in] conn Connection from WinConnect().
  * @param[in] id   The window.
  * @return ZUZU_OK or an error.
  */
-Err MinimizeWindow(const WinConn *conn, uint32_t id);
+Err WinMinimizeId(WinConn *conn, uint32_t id);
 
 /**
  * @brief Shows a line of text under the boot splash.
  *
- * @param[in] conn Connection from ConnectWm().
- * @param[in] text The line; longer than WM_TEXT_MAX - 1 is cut.
+ * @param[in] conn Connection from WinConnect().
+ * @param[in] text The line; longer than WM_TITLE_MAX - 1 is cut.
  * @return ZUZU_OK or an error.
  */
-Err SetBootStatus(const WinConn *conn, const char *text);
+Err WinBootStatus(WinConn *conn, const char *text);
 
 /**
  * @brief Ends the boot splash and shows the desktop.
  *
- * @param[in] conn Connection from ConnectWm().
+ * @param[in] conn Connection from WinConnect().
  * @return ZUZU_OK or an error.
  */
-Err FinishBoot(const WinConn *conn);
+Err WinBootDone(WinConn *conn);
 
 /**
  * @brief Reads the current theme.
  *
- * @param[in]  conn  Connection from ConnectWm().
+ * @param[in]  conn  Connection from WinConnect().
  * @param[out] theme The theme.
  * @return ZUZU_OK or an error.
  */
-Err GetWmTheme(const WinConn *conn, Theme *theme);
+Err WinGetTheme(WinConn *conn, Theme *theme);
 
 /**
  * @brief Switches every window to a built-in theme.
  *
- * @param[in] conn Connection from ConnectWm().
- * @param[in] name Theme name, as FindTheme() takes it.
+ * @param[in] conn Connection from WinConnect().
+ * @param[in] name Theme name, as ThemeFind() takes it.
  * @return ZUZU_OK, or ERR_NOENT if there is no such theme.
  */
-Err SetWmTheme(const WinConn *conn, const char *name);
+Err WinSetTheme(WinConn *conn, const char *name);
 
 #ifdef __cplusplus
 }

@@ -12,10 +12,6 @@
 #include <stdint.h>
 #include <util/ansi_parser.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /** @brief Most columns a VTerm holds. */
 #define VTERM_MAX_COLS 128
 /** @brief Most rows a VTerm holds. */
@@ -75,7 +71,7 @@ typedef struct {
  * @param[in]  fg   Default foreground.
  * @param[in]  bg   Default background.
  */
-void InitVTerm(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t rows, uint16_t fg,
+void VTermInit(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t rows, uint16_t fg,
                uint16_t bg);
 
 /**
@@ -84,7 +80,7 @@ void InitVTerm(VTerm *t, const VTermOps *ops, void *ctx, uint32_t cols, uint32_t
  * @param[in,out] t The terminal.
  * @param[in]     b The byte.
  */
-void FeedVTerm(VTerm *t, uint8_t b);
+void VTermFeed(VTerm *t, uint8_t b);
 
 /**
  * @brief Draws or removes the block cursor.
@@ -92,7 +88,7 @@ void FeedVTerm(VTerm *t, uint8_t b);
  * @param[in,out] t  The terminal.
  * @param[in]     on true to draw it in reverse video, false to draw the cell normally.
  */
-void ShowVTermCursor(VTerm *t, bool on);
+void VTermShowCursor(VTerm *t, bool on);
 
 /**
  * @brief Draws every cell again, then the cursor if asked.
@@ -100,7 +96,7 @@ void ShowVTermCursor(VTerm *t, bool on);
  * @param[in,out] t      The terminal.
  * @param[in]     cursor true to draw the cursor too.
  */
-void RepaintVTerm(VTerm *t, bool cursor);
+void VTermRepaint(VTerm *t, bool cursor);
 
 /**
  * @brief Packs an RGB colour into RGB565.
@@ -110,7 +106,7 @@ void RepaintVTerm(VTerm *t, bool cursor);
  * @param[in] b Blue, 0 to 255.
  * @return The RGB565 value.
  */
-uint16_t GetVTermRgb(uint8_t r, uint8_t g, uint8_t b);
+uint16_t VTermRgb(uint8_t r, uint8_t g, uint8_t b);
 
 /**
  * @brief Looks up an entry of the xterm 256-colour palette.
@@ -118,10 +114,6 @@ uint16_t GetVTermRgb(uint8_t r, uint8_t g, uint8_t b);
  * @param[in] index Palette index.
  * @return The RGB565 value.
  */
-uint16_t GetVTermPaletteColor(uint8_t index);
-
-#ifdef __cplusplus
-}
-#endif
+uint16_t VTermPaletteColor(uint8_t index);
 
 #endif /* UTIL_VTERM_H */

@@ -1,3 +1,3 @@
 zuzu_add_program(vt
-  LIBS zuzu::gfx
+  LIBS zuzu::dev
   SOURCES main.c)

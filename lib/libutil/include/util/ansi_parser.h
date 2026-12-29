@@ -10,10 +10,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /** @brief Most numeric parameters kept for one CSI sequence; extra ones are dropped. */
 #define ANSI_MAX_PARAMS 8
 
@@ -52,7 +48,7 @@ typedef struct {
  * @param[in]  handlers Callbacks; must outlive the parser.
  * @param[in]  ctx      Passed to every callback.
  */
-void InitAnsiParser(Ansi *a, const AnsiHandlers *handlers, void *ctx);
+void AnsiInit(Ansi *a, const AnsiHandlers *handlers, void *ctx);
 
 /**
  * @brief Feeds one byte.
@@ -60,10 +56,6 @@ void InitAnsiParser(Ansi *a, const AnsiHandlers *handlers, void *ctx);
  * @param[in,out] a The parser.
  * @param[in]     b The byte.
  */
-void FeedAnsiParser(Ansi *a, uint8_t b);
-
-#ifdef __cplusplus
-}
-#endif
+void AnsiFeed(Ansi *a, uint8_t b);
 
 #endif /* UTIL_ANSI_PARSER_H */

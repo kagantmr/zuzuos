@@ -12,11 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/** @brief Longest byte sequence FeedKeymap() produces for one event. */
+/** @brief Longest byte sequence KeymapFeed() produces for one event. */
 #define KEYMAP_MAX_SEQ 8
 
 /** @brief Modifier bit: left Ctrl. */
@@ -48,7 +44,7 @@ typedef struct {
  *
  * @param[out] s The state to initialise.
  */
-void InitKeymap(KeymapState *s);
+void KeymapInit(KeymapState *s);
 
 /**
  * @brief Handles one key event.
@@ -63,10 +59,6 @@ void InitKeymap(KeymapState *s);
  * @param[in]     cap     Size of @p out; KEYMAP_MAX_SEQ is always enough.
  * @return Number of bytes written to @p out, 0 if the event produces none or @p out is too small.
  */
-size_t FeedKeymap(KeymapState *s, uint8_t usage, bool pressed, uint8_t *out, size_t cap);
-
-#ifdef __cplusplus
-}
-#endif
+size_t KeymapFeed(KeymapState *s, uint8_t usage, bool pressed, uint8_t *out, size_t cap);
 
 #endif /* DEV_KEYMAP_H */

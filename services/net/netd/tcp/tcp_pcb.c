@@ -2,7 +2,6 @@
 #include "tcp/tcp_out.h"
 #include "udp/port.h"
 #include <stdlib.h>
-#include <string.h>
 
 TcpPcb tcp_pcbs[TCP_MAX_PCB];
 

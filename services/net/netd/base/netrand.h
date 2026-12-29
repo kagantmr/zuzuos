@@ -4,7 +4,7 @@
 #include "base/globals.h"
 #include <zuzu/types.h>
 
-Err NetRandInit(void);
+void NetRandInit(void);
 uint32_t NetRandU32(void);
 
 #endif // NETRAND_H
