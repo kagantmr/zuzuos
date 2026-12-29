@@ -3145,7 +3145,7 @@ static int32_t ZoneWorker(void *p)
     return 0;
 }
 
-static Zone g_static_zone = ZONE_INIT;
+static Zone g_static_zone = ZONE_INITIALIZER;
 
 static int32_t StaticZoneWorker(void *p)
 {
