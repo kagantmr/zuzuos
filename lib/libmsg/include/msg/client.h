@@ -98,7 +98,7 @@ typedef struct {
     void *ctx;      /**< Its argument. */
 
     const Handle *event; /**< Without a loop: event the service signals. */
-    uint32_t event_bits; /**< Bits it signals on @c event. */
+    EventWord event_bits; /**< Bits it signals on @c event. */
 } ConnSpec;
 
 /**

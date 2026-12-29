@@ -12,6 +12,8 @@
 #define READER_RING PIPE_SIZE_DEFAULT
 /** @brief Bit of the client's event that logsvc signals. */
 #define BELL_MASK 1u
+/** @brief Longest wait for logsvc to answer an admin call, in milliseconds. */
+#define ADMIN_TIMEOUT_MS 500
 
 /**
  * @brief Copies a tag, padding it with zeros.
@@ -172,7 +174,7 @@ Err ClaimLogAdmin(Handle *admin)
     Handle port;
     TRY(FindService(LOG_SERVICE, TIMEOUT_POLL, &port));
     ProtoRequest req = {.op = LOG_CLAIM};
-    CallSpec call = {.req = &req, .req_len = sizeof(req), .take = admin};
+    CallSpec call = {.req = &req, .req_len = sizeof(req), .take = admin, .timeout = ADMIN_TIMEOUT_MS};
     Err rc = CallServiceEx(port, &call);
     CloseHandle(&port);
     return rc;
@@ -185,5 +187,8 @@ Err LogCrash(Handle admin, uint8_t level, const char *source, const char *msg, u
     LogCrashRequest req = {.op = LOG_CRASH, .level = level, .length = len};
     PutSource(req.source, source);
     memcpy(req.msg, msg, len);
-    return CallService(admin, &req, (uint32_t)offsetof(LogCrashRequest, msg) + len, NULL, 0);
+    CallSpec call = {.req = &req,
+                     .req_len = (uint32_t)offsetof(LogCrashRequest, msg) + len,
+                     .timeout = ADMIN_TIMEOUT_MS};
+    return CallServiceEx(admin, &call);
 }
