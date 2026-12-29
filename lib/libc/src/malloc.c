@@ -23,7 +23,7 @@ typedef struct free_node {
 static uintptr_t brk = 0;   /* frontier within the current sbrk block */
 static uintptr_t limit = 0; /* end of that block */
 static free_node_t *free_list = NULL;
-static Zone heap_zone = ZONE_INIT; /* guards everything above, and sbrk */
+static Zone heap_zone = ZONE_INITIALIZER; /* guards everything above, and sbrk */
 
 static void FreeLocked(void *ptr);
 
@@ -69,9 +69,6 @@ static void *MallocLocked(size_t size)
         if (chunk == (void *)-1)
             return NULL;
 
-        /* Donate the tail of the previous block to the free list rather than
-         * abandoning it. sbrk is contiguous, so the new block starts exactly
-         * at the old limit — but don't rely on that; just bank the leftover. */
         size_t tail = limit - brk;
         if (tail >= HEADER_SIZE + 8) {
             block_header_t *h = (block_header_t *)brk;
