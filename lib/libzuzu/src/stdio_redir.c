@@ -32,24 +32,24 @@ static bool g_has_err; /**< Whether stderr is redirected. */
  */
 static Err GrantTo(Handle space, Handle src, HandlePerms perms, Handle slot)
 {
-    SvcResult dup = HandleDuplicate(src, perms | PERM_TXFR, MARKER_NONE);
+    SvcResult dup = SysDuplicateHandle(src, perms | PERM_TXFR, MARKER_NONE);
     if (dup.r0 != ZUZU_OK)
         return (Err)dup.r0;
     Handle h = (Handle)dup.r1;
 
-    SvcResult g = HandleGrant(h, space, perms);
-    HandleClose(h);
+    SvcResult g = SysGrantHandle(h, space, perms);
+    SysCloseHandle(h);
     if (g.r0 != ZUZU_OK)
         return (Err)g.r0;
     return (Handle)g.r1 == slot ? ZUZU_OK : ERR_BUSY;
 }
 
-Err StdioRedirGrant(Handle space, const PipeEnd *in, const PipeEnd *out, const PipeEnd *err)
+Err GrantStdioRedir(Handle space, const PipeEnd *in, const PipeEnd *out, const PipeEnd *err)
 {
     if (!in && !out && !err)
         return ZUZU_OK;
 
-    Handle none = CreateEvent();
+    Handle none = SysCreateEvent();
     if (none < 0)
         return (Err)none;
 
@@ -67,7 +67,7 @@ Err StdioRedirGrant(Handle space, const PipeEnd *in, const PipeEnd *out, const P
                 rc = GrantTo(space, none, PERM_SEND, mem_slot + 1);
         }
     }
-    HandleClose(none);
+    SysCloseHandle(none);
     return rc;
 }
 
@@ -82,7 +82,7 @@ Err StdioRedirGrant(Handle space, const PipeEnd *in, const PipeEnd *out, const P
 static bool OpenSlots(PipeEnd *e, PipeRole role, Handle mem_slot)
 {
     size_t bytes = 0;
-    if (HandleQuerySize(mem_slot, &bytes) != ZUZU_OK)
+    if (QueryHandleSize(mem_slot, &bytes) != ZUZU_OK)
         return false; /* a placeholder event, not a page */
     return OpenPipe(e, role, mem_slot, mem_slot + 1, PIPE_DEFAULT_DATA_BIT,
                     PIPE_DEFAULT_SPACE_BIT) == ZUZU_OK;
@@ -92,35 +92,35 @@ static bool OpenSlots(PipeEnd *e, PipeRole role, Handle mem_slot)
 static void Scan(void)
 {
     g_scanned = true;
-    if (HandleQuery(STDIO_SLOT_IN_MEM, QUERY_TYPE).r0 != ZUZU_OK)
+    if (QueryHandle(STDIO_SLOT_IN_MEM, QUERY_TYPE).r0 != ZUZU_OK)
         return; /* nothing was granted: the usual case, one failed query */
     g_has_in = OpenSlots(&g_in, PIPE_READER, STDIO_SLOT_IN_MEM);
     g_has_out = OpenSlots(&g_out, PIPE_WRITER, STDIO_SLOT_OUT_MEM);
     g_has_err = OpenSlots(&g_err, PIPE_WRITER, STDIO_SLOT_ERR_MEM);
 }
 
-PipeEnd *StdioRedirIn(void)
+PipeEnd *GetStdioRedirIn(void)
 {
     if (!g_scanned)
         Scan();
     return g_has_in ? &g_in : NULL;
 }
 
-PipeEnd *StdioRedirOut(void)
+PipeEnd *GetStdioRedirOut(void)
 {
     if (!g_scanned)
         Scan();
     return g_has_out ? &g_out : NULL;
 }
 
-PipeEnd *StdioRedirErr(void)
+PipeEnd *GetStdioRedirErr(void)
 {
     if (!g_scanned)
         Scan();
     return g_has_err ? &g_err : NULL;
 }
 
-void StdioRedirClose(void)
+void CloseStdioRedir(void)
 {
     if (!g_scanned)
         return;

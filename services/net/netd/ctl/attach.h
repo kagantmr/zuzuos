@@ -1,13 +1,13 @@
 /**
  * @file attach.h
  *
- * @brief Brings an interface up once its driver has attached: static address or DHCP.
+ * @brief Serves network drivers and brings their interfaces up: static address or DHCP.
  */
 
 #ifndef NETD_ATTACH_H
 #define NETD_ATTACH_H
 
-#include "ctl/ctl.h"
+#include <loop/loop.h>
 #include <stdbool.h>
 
 /**
@@ -18,10 +18,11 @@
 bool AttachParseStatic(const char *arg);
 
 /**
- * @brief tcpip side of a driver handshake: installs the rings the ctl thread mapped, then
- *        configures the interface.
- * @param a The attach message the ctl thread queued.
+ * @brief Starts the service that drivers attach to.
+ * @param loop Loop to run on.
+ * @param service Name of this netd; the drivers' name is made from it.
+ * @return ZUZU_OK, or an error code.
  */
-void AttachApply(const CtlAttach *a);
+Err AttachStart(Loop *loop, const char *service);
 
 #endif

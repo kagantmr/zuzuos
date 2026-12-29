@@ -29,7 +29,7 @@ extern "C" {
  * @param[in]  argbuf     argv strings back to back, each NUL-terminated ("a\0b\0"), or NULL.
  * @param[in]  argbuf_len Length of @p argbuf including the NULs, or 0.
  * @param[in]  argc       Number of strings in @p argbuf, or 0.
- * @param[out] out_pid    Receives the new space's handle. HandleDestroy it once the program has
+ * @param[out] out_pid    Receives the new space's handle. DestroyHandle it once the program has
  *                        exited; if NULL, the space is never torn down and leaks.
  * @param[out] out_task   Receives the new task's handle, to close once done with it; if NULL,
  *                        the handle stays open in the caller's table.
@@ -70,7 +70,7 @@ typedef struct {
  * @param[in]  argbuf_len Length of @p argbuf, or 0.
  * @param[in]  argc       Number of strings in @p argbuf, or 0.
  * @param[in]  attr       Scheduling settings, or NULL to inherit both.
- * @param[out] out_pid    Receives the new space's handle. HandleDestroy it once the program has
+ * @param[out] out_pid    Receives the new space's handle. DestroyHandle it once the program has
  *                        exited; if NULL, the space is never torn down and leaks.
  * @param[out] out_task   Receives the new task's handle, to close once done with it; if NULL,
  *                        the handle stays open in the caller's table.
@@ -82,7 +82,7 @@ Err SpawnProcessAttr(const void *image, size_t size, const char *name, const cha
                      Handle *out_task);
 
 /**
- * @brief SpawnProcess() from an image held in a memory object, e.g. read there by FsdReadObj().
+ * @brief SpawnProcess() from an image held in a memory object, e.g. read there by ReadFileToMem().
  *
  * Read-only segments whose file offset is page-aligned are mapped straight
  * from the object, without copying; the rest is copied. The caller keeps
@@ -95,7 +95,7 @@ Err SpawnProcessAttr(const void *image, size_t size, const char *name, const cha
  * @param[in]  argbuf     argv strings back to back, or NULL.
  * @param[in]  argbuf_len Length of @p argbuf, or 0.
  * @param[in]  argc       Number of strings in @p argbuf, or 0.
- * @param[out] out_pid    Receives the new space's handle. HandleDestroy it once the program has
+ * @param[out] out_pid    Receives the new space's handle. DestroyHandle it once the program has
  *                        exited; if NULL, the space is never torn down and leaks.
  * @param[out] out_task   Receives the new task's handle, to close once done with it; if NULL,
  *                        the handle stays open in the caller's table.
@@ -114,7 +114,7 @@ Err SpawnProcessObj(Handle image_obj, size_t size, const char *name, const char 
  * @param[in]  argbuf_len Length of @p argbuf, or 0.
  * @param[in]  argc       Number of strings in @p argbuf, or 0.
  * @param[in]  attr       Scheduling settings, or NULL to inherit both.
- * @param[out] out_pid    Receives the new space's handle. HandleDestroy it once the program has
+ * @param[out] out_pid    Receives the new space's handle. DestroyHandle it once the program has
  *                        exited; if NULL, the space is never torn down and leaks.
  * @param[out] out_task   Receives the new task's handle, to close once done with it; if NULL,
  *                        the handle stays open in the caller's table.

@@ -247,7 +247,7 @@ static int Glob(const char *word, char **out, int max)
     }
 
     char abs[PATH_MAX_LEN];
-    if (!ShEnsureFsd() || !PathResolve(g_cwd, dir_arg, abs, sizeof(abs)))
+    if (!ShEnsureFsd() || !ResolvePath(g_cwd, dir_arg, abs, sizeof(abs)))
         return 0;
 
     int n = 0;
@@ -255,7 +255,7 @@ static int Glob(const char *word, char **out, int max)
     size_t prefix = slash ? (size_t)(slash - word) + 1 : 0;
     for (uint32_t start = 0;; start += 8) {
         uint32_t got = 0;
-        if (FsdReadDir(ShFsd(), abs, start, ents, 8, &got) != ZUZU_OK || got == 0)
+        if (ReadDirectory(ShFsd(), abs, start, ents, 8, &got) != ZUZU_OK || got == 0)
             break;
         for (uint32_t i = 0; i < got && n < max; i++) {
             if (ents[i].name[0] == '.' && pat[0] != '.')

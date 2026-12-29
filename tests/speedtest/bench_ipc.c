@@ -18,7 +18,7 @@ static void ServerEntry(Server *s)
         if (r.status != ZUZU_OK)
             Quit(r.status);
         if (r.granted >= 0)
-            HandleClose(r.granted);
+            SysCloseHandle(r.granted);
         uint32_t first = 0;
         if (r.xlen >= 4)
             memcpy(&first, GetMessageBox(), 4);
@@ -73,14 +73,14 @@ static void SweepIpc(const char *kind, Handle port)
 
 void RunIpc(void)
 {
-    Server srv = {.port = CreatePort()};
-    uint8_t *stack = MemMapAnon(SERVER_STACK, 0, PROT_RW);
+    Server srv = {.port = SysCreatePort()};
+    uint8_t *stack = MapAnonMem(SERVER_STACK, 0, PROT_RW);
     Handle task = CreateTask(-1);
-    if (srv.port < 0 || PtrIsErr(stack) || task < 0) {
+    if (srv.port < 0 || IsErrPtr(stack) || task < 0) {
         printf("ipc setup failed\n");
         return;
     }
-    if (TaskStart(task, (void *)ServerEntry, stack + SERVER_STACK, (Register)(VirtAddr)&srv, 0) !=
+    if (StartTask(task, (void *)ServerEntry, stack + SERVER_STACK, (Register)(VirtAddr)&srv, 0) !=
         ZUZU_OK) {
         printf("ipc server start failed\n");
         return;
@@ -88,19 +88,19 @@ void RunIpc(void)
 
     SweepIpc("ipc same-space", srv.port);
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     if (ev >= 0) {
         BenchIpc("ipc same-space", srv.port, 4, ev);
-        HandleClose(ev);
+        SysCloseHandle(ev);
     }
 
     uint32_t quit = MSG_QUIT;
     memcpy(GetMessageBox(), &quit, 4);
     Call(srv.port, 4, -1);
     WaitOn(task, 1000);
-    HandleClose(task);
-    HandleClose(srv.port);
-    MemUnmap(stack);
+    SysCloseHandle(task);
+    SysCloseHandle(srv.port);
+    UnmapMem(stack);
 }
 
 #ifdef __aarch64__
@@ -123,7 +123,7 @@ static uint8_t g_code_page[4096] __attribute__((aligned(4096)));
 
 void RunIpcCross(void)
 {
-    Handle port = CreatePort();
+    Handle port = SysCreatePort();
     Handle space = CreateSpace("speedtest-echo");
     if (port < 0 || space < 0) {
         printf("cross-space setup failed\n");
@@ -131,12 +131,12 @@ void RunIpcCross(void)
     }
     memcpy(g_code_page, kEchoCode, sizeof(kEchoCode));
     Handle task = -1;
-    SvcResult g = HandleGrant(port, space, PERM_ALL);
-    Err inj = MemInjectBytes(space, USER_ELF_BASE, g_code_page, sizeof(g_code_page),
+    SvcResult g = SysGrantHandle(port, space, PERM_ALL);
+    Err inj = InjectMemBytes(space, USER_ELF_BASE, g_code_page, sizeof(g_code_page),
                              PROT_READ | PROT_EXEC);
     Err start = ERR_BADARG;
     if (inj == ZUZU_OK && g.r0 == ZUZU_OK && (task = CreateTask(space)) >= 0)
-        start = TaskStart(task, (void *)USER_ELF_BASE, (void *)USR_SP, g.r1, 0);
+        start = StartTask(task, (void *)USER_ELF_BASE, (void *)USR_SP, g.r1, 0);
     if (start == ZUZU_OK) {
         SweepIpc("ipc cross-space", port);
     } else {
@@ -144,7 +144,7 @@ void RunIpcCross(void)
                (int)inj, (int)task, (int)start);
     }
     if (task >= 0)
-        HandleClose(task);
-    HandleDestroy(space);
-    HandleClose(port);
+        SysCloseHandle(task);
+    DestroyHandle(space);
+    SysCloseHandle(port);
 }

@@ -39,14 +39,14 @@ static lv_obj_t *AddRow(const char *symbol, uint32_t color, const char *text)
     lv_obj_set_style_pad_ver(row, 4, 0);
     lv_obj_set_style_pad_hor(row, 6, 0);
     lv_obj_set_style_pad_column(row, 8, 0);
-    lv_obj_set_style_bg_color(row, ZzColor(ZzTheme()->accent), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(row, GetZzColor(GetZzTheme()->accent), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(row, ZzColor(ZzTheme()->text_on_accent), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(row, GetZzColor(GetZzTheme()->text_on_accent), LV_STATE_PRESSED);
     lv_obj_set_clickable(row, true);
     lv_obj_t *icon = lv_label_create(row);
     lv_label_set_text(icon, symbol);
     if (color)
-        lv_obj_set_style_text_color(icon, ZzColor(color), 0);
+        lv_obj_set_style_text_color(icon, GetZzColor(color), 0);
     lv_obj_t *name = lv_label_create(row);
     lv_label_set_text(name, text);
     return row;
@@ -82,17 +82,17 @@ static void Preview(const FsdDirEntry *ent)
     lv_label_set_text_fmt(g_info, "%s, %u bytes", ent->name, (unsigned)ent->size);
     uint32_t fd;
     uint32_t got = 0;
-    if (FsdOpen(&g_fsd, path, FSD_MODE_READ, &fd) != ZUZU_OK) {
+    if (OpenFile(&g_fsd, path, FSD_MODE_READ, &fd) != ZUZU_OK) {
         lv_label_set_text(g_preview, "Cannot open this file.");
         return;
     }
     while (got < PREVIEW_MAX) {
         uint32_t n = 0;
-        if (FsdRead(&g_fsd, fd, g_text + got, PREVIEW_MAX - got, &n) != ZUZU_OK || n == 0)
+        if (ReadFile(&g_fsd, fd, g_text + got, PREVIEW_MAX - got, &n) != ZUZU_OK || n == 0)
             break;
         got += n;
     }
-    FsdClose(&g_fsd, fd);
+    CloseFile(&g_fsd, fd);
     g_text[got] = '\0';
     if (!Printable(g_text, got))
         lv_label_set_text(g_preview, "Binary file, no preview.");
@@ -129,7 +129,8 @@ static void Show(void)
     while (g_nentries < MAX_ENTRIES) {
         uint32_t got = 0;
         uint32_t want = MAX_ENTRIES - g_nentries < BATCH ? MAX_ENTRIES - g_nentries : BATCH;
-        if (FsdReadDir(&g_fsd, g_path, g_nentries, &g_entries[g_nentries], want, &got) != ZUZU_OK ||
+        if (ReadDirectory(&g_fsd, g_path, g_nentries, &g_entries[g_nentries], want, &got) !=
+                ZUZU_OK ||
             got == 0)
             break;
         g_nentries += got;
@@ -174,31 +175,31 @@ static void Build(lv_obj_t *parent)
     lv_obj_set_size(g_list, 260, LV_PCT(100));
     lv_obj_set_flex_flow(g_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(g_list, 0, 0);
-    ZzSunken(g_list);
+    AddZzSunken(g_list);
 
-    lv_obj_t *side = ZzGroup(body, "Preview");
+    lv_obj_t *side = CreateZzGroup(body, "Preview");
     lv_obj_set_height(side, LV_PCT(100));
     lv_obj_set_flex_grow(side, 1);
     g_info = lv_label_create(side);
-    ZzAddStyle(g_info, ZZ_STYLE_DIM);
+    AddZzStyle(g_info, ZZ_STYLE_DIM);
     lv_obj_t *well = lv_obj_create(side);
     lv_obj_set_width(well, LV_PCT(100));
     lv_obj_set_flex_grow(well, 1);
-    ZzSunken(well);
+    AddZzSunken(well);
     g_preview = lv_label_create(well);
     lv_obj_set_width(g_preview, LV_PCT(100));
     lv_label_set_long_mode(g_preview, LV_LABEL_LONG_MODE_WRAP);
 
-    g_fsd_up = FsdConnect(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
+    g_fsd_up = ConnectFs(&g_fsd, FSD_SHM_DEFAULT) == ZUZU_OK;
     Show();
 }
 
 int main(void)
 {
     WinSpec spec = {.width = 780, .height = 520, .layer = WM_LAYER_NORMAL, .title = "Files"};
-    if (LvWinOpen(&spec) != ZUZU_OK)
+    if (OpenLvWin(&spec) != ZUZU_OK)
         return 1;
-    Build(ZzRoot());
-    LvWinRun();
+    Build(CreateZzRoot());
+    RunLvWin();
     return 0;
 }

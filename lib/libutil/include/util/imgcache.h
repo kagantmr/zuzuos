@@ -49,7 +49,7 @@ typedef struct {
  * @param[in]     mtime Current file modification time.
  * @return The image object, still owned by the cache, or -1 on a miss.
  */
-Handle ImgCacheGet(ImgCache *c, const char *path, uint32_t size, uint32_t mtime);
+Handle GetCachedImage(ImgCache *c, const char *path, uint32_t size, uint32_t mtime);
 
 /**
  * @brief Caches @p obj under @p path and takes ownership of it.
@@ -64,7 +64,7 @@ Handle ImgCacheGet(ImgCache *c, const char *path, uint32_t size, uint32_t mtime)
  * @param[in]     obj   Memory object holding the image.
  * @return true if cached; false if @p path is too long, and the caller still owns @p obj.
  */
-bool ImgCachePut(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, Handle obj);
+bool PutCachedImage(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, Handle obj);
 
 /**
  * @brief Closes and forgets the entry for @p path, if any.
@@ -72,7 +72,7 @@ bool ImgCachePut(ImgCache *c, const char *path, uint32_t size, uint32_t mtime, H
  * @param[in,out] c    The cache.
  * @param[in]     path Path of the program.
  */
-void ImgCacheDrop(ImgCache *c, const char *path);
+void DropCachedImage(ImgCache *c, const char *path);
 
 #ifdef __cplusplus
 }

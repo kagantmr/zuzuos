@@ -8,8 +8,8 @@
 #define NETD_NET_ROUTE_H
 
 #include "base/globals.h"
-#include "netif/netif.h"
 #include "base/txframe.h"
+#include "netif/netif.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,10 +18,10 @@
 
 /** @brief Who installed a route. */
 typedef enum {
-    ROUTE_CONNECTED = NETD_ROUTE_CONNECTED, /**< Subnet of an interface address. */
-    ROUTE_DHCP = NETD_ROUTE_DHCP,           /**< Learned from a DHCP lease. */
-    ROUTE_STATIC = NETD_ROUTE_STATIC,       /**< Added by configuration. */
-    ROUTE_LOOPBACK = NETD_ROUTE_LOOPBACK,   /**< 127.0.0.0/8 via lo. */
+    ROUTE_CONNECTED = NET_ROUTE_CONNECTED, /**< Subnet of an interface address. */
+    ROUTE_DHCP = NET_ROUTE_DHCP,           /**< Learned from a DHCP lease. */
+    ROUTE_STATIC = NET_ROUTE_STATIC,       /**< Added by configuration. */
+    ROUTE_LOOPBACK = NET_ROUTE_LOOPBACK,   /**< 127.0.0.0/8 via lo. */
 } RouteOrigin;
 
 /** @brief One route table entry. */

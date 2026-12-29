@@ -192,12 +192,12 @@ static void AddMatch(Matches *m, const char *name, bool isdir, const char *base)
 static void ListDir(Matches *m, const char *dir, const char *base, bool dirs_only)
 {
     char abs[PATH_MAX_LEN];
-    if (!ShEnsureFsd() || !PathResolve(g_cwd, dir, abs, sizeof(abs)))
+    if (!ShEnsureFsd() || !ResolvePath(g_cwd, dir, abs, sizeof(abs)))
         return;
     FsdDirEntry ents[8];
     for (uint32_t start = 0;; start += 8) {
         uint32_t got = 0;
-        if (FsdReadDir(ShFsd(), abs, start, ents, 8, &got) != ZUZU_OK || got == 0)
+        if (ReadDirectory(ShFsd(), abs, start, ents, 8, &got) != ZUZU_OK || got == 0)
             break;
         for (uint32_t i = 0; i < got; i++) {
             bool isdir = ents[i].type == FSD_TYPE_DIR;

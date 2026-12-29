@@ -34,10 +34,7 @@ static inline const SyspageDevEntry *FindDeviceInSyspage(const char *name)
  * @param[in] name Display name to look for.
  * @return 1 if present, 0 otherwise.
  */
-static inline int DevicePresentInSyspage(const char *name)
-{
-    return FindDeviceInSyspage(name) != NULL;
-}
+static inline int IsDeviceInSyspage(const char *name) { return FindDeviceInSyspage(name) != NULL; }
 
 #ifdef __cplusplus
 }

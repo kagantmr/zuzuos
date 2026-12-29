@@ -1,38 +1,26 @@
+/**
+ * @file
+ * @brief PL011 UART driver: provides the terminal "uart0".
+ */
+
 #include "pl011drv.h"
-#include <dev/devm.h>
-#include <zuzu/tty.h>
-#include <string.h>
-#include <zuzu/msg.h>
-#include <zuzu/shm_ring.h>
-#include <zuzu/err.h>
-#include <zuzu/service.h>
+#include <driver/device.h>
+#include <tty/client.h>
 #include <util/udbg.h>
-#include <zuzu/zuzu.h>
 
-#define PL011DRV_COMPATIBLE "arm,pl011"
-
-#define PL011DRV_COMPATIBLE_AXI "arm,pl011-axi"
-
-#define BIT_IRQ 0
-#define BIT_KICK 1 /* ttysvc rings this on our event */
-#define MASK(bit) (1U << (bit))
-
+static Device g_dev;
 static volatile Pl011Mmio *uart;
-static Handle devsvc_port = -1;
-static Handle g_dev = -1;
-static Handle g_event = -1;
-static TtyConn g_tty;
-static bool g_online;
+static TtyConn g_tty; /* closed until the UART is set up: input is thrown away before that */
 
 static bool UartTxPump(void)
 {
-    if (!g_online)
+    if (!g_tty.shm)
         return false;
     TtyShm *shm = g_tty.shm;
     bool popped = false;
     while (!(uart->fr & FR_TXFF)) {
         uint8_t b = 0;
-        if (ShmRingPop(&shm->down_hdr, shm->down_data, &b, 1) == 0) {
+        if (PopShmRing(&shm->down_hdr, shm->down_data, &b, 1) == 0) {
             uart->imsc &= ~IMSC_TXIM;
             return popped;
         }
@@ -47,7 +35,7 @@ static bool UartRxPump(void)
 {
     bool pushed_any = false;
     while (!(uart->fr & FR_RXFE)) {
-        if (g_online && ShmRingFree(&g_tty.shm->up_hdr) == 0) {
+        if (g_tty.shm && GetShmRingFree(&g_tty.shm->up_hdr) == 0) {
             uart->imsc &= ~(IMSC_RXIM | IMSC_RTIM);
             return pushed_any;
         }
@@ -56,62 +44,49 @@ static bool UartRxPump(void)
             uart->rsr = 0xFU;
             continue;
         }
-        if (!g_online)
+        if (!g_tty.shm)
             continue;
         uint8_t b = (uint8_t)(dr & 0xFFU);
-        ShmRingPush(&g_tty.shm->up_hdr, g_tty.shm->up_data, &b, 1);
+        PushShmRing(&g_tty.shm->up_hdr, g_tty.shm->up_data, &b, 1);
         pushed_any = true;
     }
     uart->imsc |= (IMSC_RXIM | IMSC_RTIM);
     return pushed_any;
 }
 
-static Handle WaitForTty(void)
+/** @brief Moves bytes both ways until there is nothing left to do, then tells ttysvc. */
+static void Pump(void)
 {
-    for (;;) {
-        Handle h = LookupService("/svc/tty");
-        if (h >= 0)
-            return h;
-        Sleep(10);
-    }
+    bool moved = false;
+    do {
+        uart->icr = ICR_ALL;
+        moved |= UartRxPump();
+        moved |= UartTxPump();
+        /* Clearing the interrupt can hide a byte that came after the pump, so look again, unless
+         * the byte is only there because ttysvc's ring is full. */
+    } while (!(uart->fr & FR_RXFE) && GetShmRingFree(&g_tty.shm->up_hdr) > 0);
+    if (moved)
+        NotifyTty(&g_tty);
 }
 
-static Err WaitForDevsvc(void)
+static void OnIrq(Device *dev, void *ctx)
 {
-    for (;;) {
-        Handle h = LookupService("/svc/devsvc");
-        if (h >= 0) {
-            devsvc_port = h;
-            return ZUZU_OK;
-        }
-        Sleep(10);
-    }
+    (void)dev;
+    (void)ctx;
+    Pump();
 }
 
-static Handle RequestSerialDevice(void)
+static void OnBell(void *ctx)
 {
-    static const char *const compat[] = {PL011DRV_COMPATIBLE, PL011DRV_COMPATIBLE_AXI};
-    return RequestDevice(devsvc_port, compat, 2, NULL);
+    (void)ctx;
+    Pump();
 }
 
-static Err Pl011DrvSetup(void)
+static Err Start(Loop *loop)
 {
-    Err rc = WaitForDevsvc();
-    UserspaceDebugLog("pl011drv: devsvc lookup rc=%d", rc);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    g_dev = RequestSerialDevice();
-    UserspaceDebugLog("pl011drv: device handle=%d", g_dev);
-    if (g_dev < 0)
-        return (Err)g_dev;
-
-    Pl011Mmio *mmio = MemMap(g_dev, 0, PROT_RW);
-    UserspaceDebugLog("pl011drv: mmio=%p", mmio);
-    if (PtrIsErr(mmio))
-        return (Err)(intptr_t)mmio;
-    uart = (volatile Pl011Mmio *)mmio;
-
+    static const char *const kCompat[] = {"arm,pl011", "arm,pl011-axi"};
+    TRY(OpenDevice(&g_dev, kCompat, 2));
+    uart = (volatile Pl011Mmio *)g_dev.regs;
     uart->imsc = 0;
     uart->cr = 0;
     uart->icr = ICR_ALL;
@@ -120,61 +95,23 @@ static Err Pl011DrvSetup(void)
     uart->cr = CR_UARTEN | CR_TXE | CR_RXE;
     uart->icr = ICR_ALL;
 
-    g_event = CreateEvent();
-    if (g_event < 0)
-        return (Err)g_event;
-    rc = BindIrq(g_event, g_dev, BIT_IRQ);
-    UserspaceDebugLog("pl011drv: irq bind rc=%d", rc);
-    if (rc != ZUZU_OK)
-        return rc;
-
-    Handle tty_port = WaitForTty();
-    rc = TtyClientConnect(tty_port, TTY_PROVIDE, "uart0", g_event, BIT_KICK, &g_tty);
-    UserspaceDebugLog("pl011drv: provide uart0 rc=%d", rc);
-    if (rc != ZUZU_OK)
-        return rc;
-    g_online = true;
-
+    TRY(InitLoop(loop));
+    TRY(OpenTty(&g_tty, &(TtySpec){.kind = TTY_KIND_PROVIDER,
+                                   .name = "uart0",
+                                   .timeout = TIMEOUT_INFINITE,
+                                   .loop = loop,
+                                   .on_bell = OnBell}));
+    TRY(SetDeviceIrqHandler(&g_dev, loop, OnIrq, NULL));
     uart->imsc = (IMSC_RXIM | IMSC_RTIM);
     return ZUZU_OK;
 }
 
-static void KickTty(void)
-{
-    Err rc = Signal(g_tty.doorbell, MASK(g_tty.bit), false);
-    if (rc != ZUZU_OK)
-        UserspaceDebugLog("pl011drv: kick ttysvc failed rc=%d", rc);
-}
-
 int main(void)
 {
-    UserspaceDebugLog("pl011drv: started");
-    Err rc = Pl011DrvSetup();
+    static Loop loop;
+    Err rc = Start(&loop);
+    UserspaceDebugLog("pl011drv: %s rc=%d", rc == ZUZU_OK ? "up" : "cannot start", (int)rc);
     if (rc != ZUZU_OK)
         return rc;
-    UserspaceDebugLog("pl011drv: entering event loop");
-
-    for (;;) {
-        EventWaitResult ev = FormatToEventWait(WaitOn(g_event, TIMEOUT_INFINITE));
-        bool irq = ev.status == ZUZU_OK && (ev.bits & MASK(BIT_IRQ));
-
-        bool rx = false;
-        bool tx = false;
-        for (;;) {
-            uart->icr = ICR_ALL;
-            rx |= UartRxPump();
-            tx |= UartTxPump();
-            if (irq) {
-                IrqRearm(g_dev);
-                irq = false;
-            }
-            /* Re-check after unmasking: a byte that arrived while the line was
-             * masked may not raise a new interrupt. Stop if the FIFO is empty,
-             * or if it isn't only because ttysvc's ring is full. */
-            if ((uart->fr & FR_RXFE) || ShmRingFree(&g_tty.shm->up_hdr) == 0)
-                break;
-        }
-        if (rx || tx)
-            KickTty();
-    }
+    return RunLoop(&loop);
 }

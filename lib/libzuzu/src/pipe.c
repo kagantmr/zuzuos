@@ -56,8 +56,8 @@ static bool BitsOk(size_t data_bit, size_t space_bit)
  */
 static uint32_t RingAvail(const PipeEnd *e)
 {
-    uint32_t head = ShmRingLoadHead(e->ring);
-    uint32_t tail = ShmRingLoadTail(e->ring);
+    uint32_t head = LoadShmRingHead(e->ring);
+    uint32_t tail = LoadShmRingTail(e->ring);
     uint32_t n = head - tail;
     return n > e->size ? (uint32_t)e->size : n;
 }
@@ -106,7 +106,7 @@ static Deadline DeadlineStart(Duration timeout)
 {
     Deadline d = {.timeout = timeout, .deadline_ms = 0};
     if (timeout != TIMEOUT_POLL && timeout != TIMEOUT_INFINITE)
-        d.deadline_ms = UptimeMs() + timeout;
+        d.deadline_ms = GetUptimeMs() + timeout;
     return d;
 }
 
@@ -127,7 +127,7 @@ static bool DeadlineLeft(const Deadline *d, Duration *left)
         *left = TIMEOUT_INFINITE;
         return true;
     }
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     if (now >= d->deadline_ms)
         return false;
     *left = (Duration)(d->deadline_ms - now);
@@ -195,8 +195,8 @@ static void FillEnd(PipeEnd *e, PipeRole role, PipeShm *shm, Handle mem, Handle 
 static Err MapEnd(PipeEnd *e, PipeRole role, Handle mem, Handle event, size_t size, size_t data_bit,
                   size_t space_bit)
 {
-    void *va = MemMap(mem, 0, PROT_RW);
-    if (PtrIsErr(va))
+    void *va = MapMem(mem, 0, PROT_RW);
+    if (IsErrPtr(va))
         return (Err)(intptr_t)va;
     FillEnd(e, role, (PipeShm *)va, mem, event, size, data_bit, space_bit);
     return ZUZU_OK;
@@ -213,37 +213,37 @@ Err CreatePipe(size_t size, PipeEnd *w, PipeEnd *r)
     Handle mem = CreateMem(1 + (size / PIPE_PAGE_SIZE), 0);
     if (mem < 0)
         return (Err)mem;
-    Handle event = CreateEvent();
+    Handle event = SysCreateEvent();
     if (event < 0) {
-        HandleClose(mem);
+        SysCloseHandle(mem);
         return (Err)event;
     }
 
     /* The reader gets its own copies and its own mapping, so closing one end never pulls the
        page out from under the other. */
     Handle mem2 = -1, event2 = -1;
-    Err rc = HandleDup(mem, PIPE_MEM_PERMS, MARKER_NONE, &mem2);
+    Err rc = DuplicateHandle(mem, PIPE_MEM_PERMS, MARKER_NONE, &mem2);
     if (rc == ZUZU_OK)
-        rc = HandleDup(event, PIPE_EVENT_PERMS, MARKER_NONE, &event2);
+        rc = DuplicateHandle(event, PIPE_EVENT_PERMS, MARKER_NONE, &event2);
     if (rc == ZUZU_OK)
         rc =
             MapEnd(w, PIPE_WRITER, mem, event, size, PIPE_DEFAULT_DATA_BIT, PIPE_DEFAULT_SPACE_BIT);
     if (rc == ZUZU_OK) {
-        ShmRingInit(&w->shm->ring, (uint32_t)size);
+        InitShmRing(&w->shm->ring, (uint32_t)size);
         __builtin_memset(&w->shm->ctl, 0, sizeof(w->shm->ctl));
         rc = MapEnd(r, PIPE_READER, mem2, event2, size, PIPE_DEFAULT_DATA_BIT,
                     PIPE_DEFAULT_SPACE_BIT);
         if (rc != ZUZU_OK)
-            MemUnmap(w->shm);
+            UnmapMem(w->shm);
     }
 
     if (rc != ZUZU_OK) {
         if (event2 >= 0)
-            HandleClose(event2);
+            SysCloseHandle(event2);
         if (mem2 >= 0)
-            HandleClose(mem2);
-        HandleClose(event);
-        HandleClose(mem);
+            SysCloseHandle(mem2);
+        SysCloseHandle(event);
+        SysCloseHandle(mem);
         ForgetEnd(w);
         ForgetEnd(r);
     }
@@ -257,7 +257,7 @@ Err OpenPipe(PipeEnd *e, PipeRole role, Handle mem, Handle event, size_t data_bi
         return ERR_BADARG;
 
     size_t bytes = 0;
-    Err rc = HandleQuerySize(mem, &bytes);
+    Err rc = QueryHandleSize(mem, &bytes);
     if (rc != ZUZU_OK)
         return rc;
     if (bytes <= PIPE_HDR_SIZE || !SizeOk(bytes - PIPE_HDR_SIZE))
@@ -266,7 +266,7 @@ Err OpenPipe(PipeEnd *e, PipeRole role, Handle mem, Handle event, size_t data_bi
     return MapEnd(e, role, mem, event, bytes - PIPE_HDR_SIZE, data_bit, space_bit);
 }
 
-void PipeViewInit(PipeEnd *e, PipeRole role, ShmRingHdr *ring, PipeCtl *ctl, uint8_t *data,
+void InitPipeView(PipeEnd *e, PipeRole role, ShmRingHdr *ring, PipeCtl *ctl, uint8_t *data,
                   size_t size, Handle event, EventWord wait_mask, Handle kick, EventWord kick_mask)
 {
     ForgetEnd(e);
@@ -283,26 +283,29 @@ void PipeViewInit(PipeEnd *e, PipeRole role, ShmRingHdr *ring, PipeCtl *ctl, uin
     e->role = role;
 }
 
-bool PipeInterrupted(const PipeEnd *e) { return e && e->ring && e->ctl->intr_seq != e->intr_seen; }
+bool IsPipeInterrupted(const PipeEnd *e)
+{
+    return e && e->ring && e->ctl->intr_seq != e->intr_seen;
+}
 
-void PipeAckInterrupt(PipeEnd *e)
+void AckPipeInterrupt(PipeEnd *e)
 {
     if (e && e->ring)
         e->intr_seen = e->ctl->intr_seq;
 }
 
-Err PipeDupHandles(const PipeEnd *e, HandlePerms event_perms, Handle *mem, Handle *event)
+Err DuplicatePipeHandles(const PipeEnd *e, HandlePerms event_perms, Handle *mem, Handle *event)
 {
     if (!e || !e->shm || !mem || !event)
         return ERR_BADARG;
 
     Handle m = -1, ev = -1;
-    Err rc = HandleDup(e->mem, PIPE_MEM_PERMS, MARKER_NONE, &m);
+    Err rc = DuplicateHandle(e->mem, PIPE_MEM_PERMS, MARKER_NONE, &m);
     if (rc != ZUZU_OK)
         return rc;
-    rc = HandleDup(e->event, event_perms, MARKER_NONE, &ev);
+    rc = DuplicateHandle(e->event, event_perms, MARKER_NONE, &ev);
     if (rc != ZUZU_OK) {
-        HandleClose(m);
+        SysCloseHandle(m);
         return rc;
     }
     *mem = m;
@@ -325,9 +328,9 @@ static size_t WriteSome(PipeEnd *w, const uint8_t *src, size_t n)
     size_t k = n < room ? n : room;
     if (k == 0)
         return 0;
-    uint32_t head = ShmRingLoadHead(w->ring);
-    ShmRingWriteAt(w->data, (uint32_t)w->size, head, src, (uint32_t)k);
-    ShmRingPublishHead(w->ring, head + (uint32_t)k);
+    uint32_t head = LoadShmRingHead(w->ring);
+    WriteShmRingAt(w->data, (uint32_t)w->size, head, src, (uint32_t)k);
+    PublishShmRingHead(w->ring, head + (uint32_t)k);
     Kick(w, w->kick_mask);
     return k;
 }
@@ -347,9 +350,9 @@ static size_t ReadSome(PipeEnd *r, uint8_t *dst, size_t cap)
     size_t k = cap < have ? cap : have;
     if (k == 0)
         return 0;
-    uint32_t tail = ShmRingLoadTail(r->ring);
-    ShmRingReadAt(r->data, (uint32_t)r->size, tail, dst, (uint32_t)k);
-    ShmRingPublishTail(r->ring, tail + (uint32_t)k);
+    uint32_t tail = LoadShmRingTail(r->ring);
+    ReadShmRingAt(r->data, (uint32_t)r->size, tail, dst, (uint32_t)k);
+    PublishShmRingTail(r->ring, tail + (uint32_t)k);
     Kick(r, r->kick_mask);
     return k;
 }
@@ -371,7 +374,7 @@ static bool EofHere(PipeEnd *r)
     return true;
 }
 
-int PipeWrite(PipeEnd *w, const void *buf, size_t len, Duration timeout)
+int WritePipe(PipeEnd *w, const void *buf, size_t len, Duration timeout)
 {
     if (!w || !w->ring || w->role != PIPE_WRITER || (!buf && len))
         return ERR_BADARG;
@@ -393,7 +396,7 @@ int PipeWrite(PipeEnd *w, const void *buf, size_t len, Duration timeout)
         if (put)
             continue; /* room may have opened up while we copied */
 
-        if (PipeInterrupted(w))
+        if (IsPipeInterrupted(w))
             return done ? (int)done : ERR_INTR;
 
         /* The ring is full: wait for the reader to make room. A stale bit only wakes us
@@ -408,7 +411,7 @@ int PipeWrite(PipeEnd *w, const void *buf, size_t len, Duration timeout)
     return done ? (int)done : (len ? ERR_TIMEOUT : 0);
 }
 
-Err PipeTryWriteAll(PipeEnd *w, const void *buf, size_t len)
+Err TryWritePipe(PipeEnd *w, const void *buf, size_t len)
 {
     if (!w || !w->ring || w->role != PIPE_WRITER || (!buf && len))
         return ERR_BADARG;
@@ -427,7 +430,7 @@ Err PipeTryWriteAll(PipeEnd *w, const void *buf, size_t len)
     return ZUZU_OK;
 }
 
-int PipeRead(PipeEnd *r, void *buf, size_t cap, Duration timeout)
+int ReadPipe(PipeEnd *r, void *buf, size_t cap, Duration timeout)
 {
     if (!r || !r->ring || r->role != PIPE_READER || (!buf && cap))
         return ERR_BADARG;
@@ -446,7 +449,7 @@ int PipeRead(PipeEnd *r, void *buf, size_t cap, Duration timeout)
             return (int)got;
         if (closed || EofHere(r))
             return 0;
-        if (PipeInterrupted(r))
+        if (IsPipeInterrupted(r))
             return ERR_INTR;
 
         Duration left = 0;
@@ -458,13 +461,13 @@ int PipeRead(PipeEnd *r, void *buf, size_t cap, Duration timeout)
     }
 }
 
-uint32_t PipeAvail(const PipeEnd *r) { return (r && r->ring) ? RingAvail(r) : 0; }
+uint32_t GetPipeAvail(const PipeEnd *r) { return (r && r->ring) ? RingAvail(r) : 0; }
 
-uint32_t PipeFree(const PipeEnd *w) { return (w && w->ring) ? RingFree(w) : 0; }
+uint32_t GetPipeFree(const PipeEnd *w) { return (w && w->ring) ? RingFree(w) : 0; }
 
-uint32_t PipeDropped(const PipeEnd *e) { return (e && e->ring) ? e->ctl->dropped : 0; }
+uint32_t GetPipeDropped(const PipeEnd *e) { return (e && e->ring) ? e->ctl->dropped : 0; }
 
-bool PipePeerClosed(const PipeEnd *e)
+bool IsPipePeerClosed(const PipeEnd *e)
 {
     if (!e || !e->ring)
         return true;
@@ -472,7 +475,7 @@ bool PipePeerClosed(const PipeEnd *e)
     return (LoadFlags(e) & gone) != 0;
 }
 
-void PipeMarkClosed(PipeEnd *e, PipeRole which)
+void MarkPipeClosed(PipeEnd *e, PipeRole which)
 {
     if (!e || !e->ring || (which != PIPE_WRITER && which != PIPE_READER))
         return;
@@ -482,15 +485,15 @@ void PipeMarkClosed(PipeEnd *e, PipeRole which)
     Kick(e, e->close_mask);
 }
 
-void PipeDetach(PipeEnd *e)
+void DetachPipe(PipeEnd *e)
 {
     if (!e || !e->ring)
         return;
 
     if (e->shm) {
-        MemUnmap(e->shm);
-        HandleClose(e->mem);
-        HandleClose(e->event);
+        UnmapMem(e->shm);
+        SysCloseHandle(e->mem);
+        SysCloseHandle(e->event);
     }
     ForgetEnd(e);
 }
@@ -501,6 +504,6 @@ void ClosePipe(PipeEnd *e)
         return;
 
     if (e->shm)
-        PipeMarkClosed(e, e->role);
-    PipeDetach(e);
+        MarkPipeClosed(e, e->role);
+    DetachPipe(e);
 }

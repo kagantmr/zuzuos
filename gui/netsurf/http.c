@@ -35,8 +35,8 @@
 #define READ_CHUNK 4096U
 #define READS_PER_POLL 16U
 #define MULTIPART_BOUNDARY "----zuzuOSNetSurfBoundary7f3a"
-#define NO_TLS_MESSAGE                                                                            \
-    "zuzuOS cannot open secure (https) pages. Try the same address with http://, or search "     \
+#define NO_TLS_MESSAGE                                                                             \
+    "zuzuOS cannot open secure (https) pages. Try the same address with http://, or search "       \
     "with http://frogfind.com, which serves plain copies of https sites."
 
 typedef enum {
@@ -68,7 +68,6 @@ typedef struct HttpFetch {
 
     char *request;
     size_t request_len;
-    size_t request_sent;
 
     int sock;
     State state;
@@ -424,7 +423,7 @@ static bool Received(HttpFetch *f, const uint8_t *p, size_t n)
 
 static bool Step(HttpFetch *f)
 {
-    uint64_t now = UptimeMs();
+    uint64_t now = GetUptimeMs();
     switch (f->state) {
     case ST_NO_TLS:
         return Fail(f, NO_TLS_MESSAGE);
@@ -442,35 +441,30 @@ static bool Step(HttpFetch *f)
         }
 
     case ST_CONNECT:
-        f->sock = SockOpen(SOCK_KIND_TCP);
-        if (f->sock < 0)
+        if (OpenSocket(SOCK_KIND_TCP, &f->sock) != ZUZU_OK)
             return Fail(f, "Could not open a network socket");
-        if (SockConnect(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
+        if (ConnectSocket(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
             return Fail(f, "Could not connect to the server");
         f->state = ST_SEND;
         f->last_progress = now;
         return true;
 
-    case ST_SEND: {
-        int n = SockSend(f->sock, f->request + f->request_sent,
-                         (uint32_t)(f->request_len - f->request_sent));
-        if (n < 0)
+    case ST_SEND:
+        if (SendSocket(f->sock, f->request, (uint32_t)f->request_len) != ZUZU_OK)
             return Fail(f, "The connection failed while sending");
-        f->request_sent += (size_t)n;
-        if (f->request_sent == f->request_len)
-            f->state = ST_HEADERS;
+        f->state = ST_HEADERS;
         f->last_progress = now;
         return true;
-    }
 
     case ST_HEADERS:
     case ST_BODY: {
         uint8_t buf[READ_CHUNK];
         for (uint32_t i = 0; i < READS_PER_POLL; i++) {
-            int n = SockRecv(f->sock, buf, sizeof(buf), TIMEOUT_POLL);
-            if (n == ERR_TIMEOUT)
+            uint32_t n;
+            Err rc = RecvSocket(f->sock, buf, sizeof(buf), &n, TIMEOUT_POLL);
+            if (rc == ERR_TIMEOUT)
                 break;
-            if (n < 0)
+            if (rc != ZUZU_OK)
                 return f->state == ST_BODY && f->left < 0 && !f->chunked
                            ? Finish(f)
                            : Fail(f, "The connection failed while receiving");
@@ -480,7 +474,7 @@ static bool Step(HttpFetch *f)
                 return Finish(f);
             }
             f->last_progress = now;
-            if (!Received(f, buf, (size_t)n))
+            if (!Received(f, buf, n))
                 return false;
             if (f->state == ST_BODY && BodyDone(f))
                 return Finish(f);
@@ -499,7 +493,7 @@ static bool Step(HttpFetch *f)
 static void Close(HttpFetch *f)
 {
     if (f->sock >= 0) {
-        SockClose(f->sock);
+        CloseSocket(f->sock);
         f->sock = -1;
     }
 }
@@ -567,7 +561,7 @@ static void *HttpSetup(struct fetch *parent, nsurl *url, bool only_2xx, bool dow
 static bool HttpStart(void *handle)
 {
     HttpFetch *f = handle;
-    f->last_progress = UptimeMs();
+    f->last_progress = GetUptimeMs();
     f->started = true;
     RING_INSERT(g_ring, f);
     return true;

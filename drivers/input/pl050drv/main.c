@@ -1,25 +1,26 @@
+/**
+ * @file
+ * @brief PL050 driver: PS/2 keyboard and mouse.
+ */
+
 #include "kmi.h"
 #include "ps2dec.h"
-#include <dev/devm.h>
-#include <dev/protocols/input.h>
-#include <stddef.h>
+#include <driver/device.h>
+#include <gfx/input.h>
 #include <util/log.h>
-#include <zuzu/shm_ring.h>
-#include <zuzu/service.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 #define LOG_TAG "pl050drv"
-static const char *const DEV_COMPAT[] = {"arm,pl050"};
 
 typedef enum { KMI_ROLE_NONE = 0, KMI_ROLE_KBD = 1, KMI_ROLE_MOUSE = 2 } KmiRole;
 
 typedef struct {
+    Device dev;
     volatile Pl050Mmio *kmi;
-    Handle kmi_dev_h;
     Ps2Decoder dec;
     KmiRole role;
-    uint8_t irq_pos;
+    uint8_t index;
     uint8_t pkt[3];
     uint8_t pkt_len;
     uint8_t buttons;
@@ -31,24 +32,16 @@ typedef struct {
 #define MOUSE_OVERFLOW 0xC0u
 #define MOUSE_BUTTONS 0x07u
 
-static Handle g_gfx = -1;
-static InputPush g_push = {.cmd = INPUT_CMD_PUSH};
-
-/**
- * shared, we bind 2 irqs into 1 event
- */
-static Handle g_kmi_irq_ev = -1;
-static KmiPort ports[2];
-static Handle g_devsvc_port = -1;
-
+static InputSender g_sender;
+static KmiPort g_ports[2];
 
 #define KMI_TX_TIMEOUT_MS 20
 
 static Err KmiTx(KmiPort *p, uint8_t byte)
 {
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
     while (!(p->kmi->stat & KMISTAT_TXEMPTY)) {
-        if (UptimeMs() - start > KMI_TX_TIMEOUT_MS)
+        if (GetUptimeMs() - start > KMI_TX_TIMEOUT_MS)
             return ERR_TIMEOUT;
     }
     p->kmi->data = byte;
@@ -57,14 +50,14 @@ static Err KmiTx(KmiPort *p, uint8_t byte)
 
 static int KmiRx(KmiPort *p, Duration to_ms)
 {
-    uint64_t start = UptimeMs();
+    uint64_t start = GetUptimeMs();
     for (;;) {
         uint32_t stat = p->kmi->stat;
         if (stat & KMISTAT_RXFULL) {
             uint8_t byte = (uint8_t)p->kmi->data;
             return byte;
         }
-        if (UptimeMs() - start >= to_ms)
+        if (GetUptimeMs() - start >= to_ms)
             return ERR_TIMEOUT;
         Sleep(1);
     }
@@ -105,29 +98,10 @@ static Err KmiSendAck(KmiPort *p, uint8_t cmd)
 
 static Err PortOpen(KmiPort *p, uint32_t nth)
 {
-    uint32_t matched1;
-    p->kmi_dev_h = RequestDeviceNth(g_devsvc_port, DEV_COMPAT, 1, nth, &matched1);
-    if (p->kmi_dev_h < 0) {
-        LOG_ERROR(LOG_TAG, "Couldn't get device");
-        HandleClose(p->kmi_dev_h);
-        return p->kmi_dev_h;
-    }
-
-    p->kmi = MemMap(p->kmi_dev_h, 0, PROT_RW);
-    if (PtrIsErr((const void *)p->kmi)) {
-        LOG_ERROR(LOG_TAG, "Couldn't map device");
-        HandleClose(p->kmi_dev_h);
-        return (Err)p->kmi;
-    }
-
-    Err rc = BindIrq(g_kmi_irq_ev, p->kmi_dev_h, nth);
-    if (rc < 0) {
-        MemUnmap((void *)p->kmi);
-        HandleClose(p->kmi_dev_h);
-        return rc;
-    }
-
-    p->irq_pos = nth;
+    static const char *const kCompat[] = {"arm,pl050"};
+    TRY(OpenNthDevice(&p->dev, kCompat, 1, nth));
+    p->kmi = (volatile Pl050Mmio *)p->dev.regs;
+    p->index = (uint8_t)nth;
     return ZUZU_OK;
 }
 
@@ -146,7 +120,7 @@ static const char *RoleName(KmiRole role)
 
 static Err PortProbe(KmiPort *p)
 {
-    unsigned n = (unsigned)p->irq_pos;
+    unsigned n = (unsigned)p->index;
     p->role = KMI_ROLE_NONE;
 
     p->kmi->cr = 0;
@@ -222,33 +196,6 @@ static Err PortProbe(KmiPort *p)
     return ZUZU_OK;
 }
 
-static void FlushInput(void)
-{
-    if (g_push.count == 0)
-        return;
-    if (g_gfx < 0)
-        g_gfx = LookupService("/svc/gfx");
-    if (g_gfx >= 0) {
-        uint32_t len = (uint32_t)(offsetof(InputPush, ev) + g_push.count * sizeof(InputEvent));
-        MsgWrite(&g_push, len);
-        uint32_t got = 0;
-        Err rc = CallPort(g_gfx, len, -1, &got, NULL);
-        if (rc != ZUZU_OK) {
-            HandleClose(g_gfx);
-            g_gfx = -1;
-        }
-    }
-    g_push.count = 0;
-}
-
-static void QueueInput(uint16_t type, uint16_t code, int32_t value)
-{
-    if (g_push.count == INPUT_PUSH_MAX)
-        FlushInput();
-    g_push.ev[g_push.count++] =
-        (InputEvent){.type = type, .code = code, .value = value, .time_ms = (uint32_t)UptimeMs()};
-}
-
 static void MouseFeed(KmiPort *p, uint8_t byte)
 {
     if (p->pkt_len == 0 && !(byte & MOUSE_SYNC))
@@ -269,17 +216,17 @@ static void MouseFeed(KmiPort *p, uint8_t byte)
     p->buttons = buttons;
 
     if (dx)
-        QueueInput(INPUT_EV_REL, INPUT_REL_X, dx);
+        SendInput(&g_sender, INPUT_EV_REL, INPUT_REL_X, dx);
     if (dy)
-        QueueInput(INPUT_EV_REL, INPUT_REL_Y, -dy);
+        SendInput(&g_sender, INPUT_EV_REL, INPUT_REL_Y, -dy);
     if (changed & 0x01u)
-        QueueInput(INPUT_EV_BTN, INPUT_BTN_LEFT, (buttons & 0x01u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_LEFT, (buttons & 0x01u) != 0);
     if (changed & 0x02u)
-        QueueInput(INPUT_EV_BTN, INPUT_BTN_RIGHT, (buttons & 0x02u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_RIGHT, (buttons & 0x02u) != 0);
     if (changed & 0x04u)
-        QueueInput(INPUT_EV_BTN, INPUT_BTN_MIDDLE, (buttons & 0x04u) != 0);
+        SendInput(&g_sender, INPUT_EV_BTN, INPUT_BTN_MIDDLE, (buttons & 0x04u) != 0);
     if (dx || dy || changed)
-        QueueInput(INPUT_EV_SYN, 0, 0);
+        SendInput(&g_sender, INPUT_EV_SYN, 0, 0);
 }
 
 static void PortDrain(KmiPort *p)
@@ -296,63 +243,50 @@ static void PortDrain(KmiPort *p)
         Ps2KeyEvent ev;
         if (!Ps2DecoderFeed(&p->dec, byte, &ev))
             continue;
-        QueueInput(INPUT_EV_KEY, ev.usage, ev.pressed ? 1 : 0);
-        QueueInput(INPUT_EV_SYN, 0, 0);
+        SendInput(&g_sender, INPUT_EV_KEY, ev.usage, ev.pressed ? 1 : 0);
+        SendInput(&g_sender, INPUT_EV_SYN, 0, 0);
     }
-    FlushInput();
+    FlushInput(&g_sender);
 }
 
-int main()
+static void OnIrq(Device *dev, void *ctx)
 {
-    for (;;) {
-        g_devsvc_port = LookupService("/svc/devsvc");
-        if (g_devsvc_port >= 0)
-            break;
-        Sleep(10);
-    }
+    (void)dev;
+    PortDrain(ctx);
+}
 
-    g_kmi_irq_ev = CreateEvent();
-    if (g_kmi_irq_ev < 0)
-        return g_kmi_irq_ev;
-
+static Err Start(Loop *loop)
+{
+    TRY(InitLoop(loop));
+    for (uint32_t i = 0; i < 2; i++)
+        TRY(PortOpen(&g_ports[i], i));
     for (uint32_t i = 0; i < 2; i++) {
-        Err rc = PortOpen(&ports[i], i);
-        if (rc != ZUZU_OK) {
-            LOG_ERROR(LOG_TAG, "Couldn't open KMI port %u: %s", (unsigned)i, StrToError(rc));
-            return rc;
-        }
-    }
-
-    for (uint32_t i = 0; i < 2; i++) {
-        Err rc = PortProbe(&ports[i]);
+        Err rc = PortProbe(&g_ports[i]);
         if (rc != ZUZU_OK)
-            LOG_ERROR(LOG_TAG, "KMI port %u unusable: %s", (unsigned)i, StrToError(rc));
+            LOG_ERROR(LOG_TAG, "port %u unusable: %s", (unsigned)i, StrToError(rc));
     }
+    LOG_INFO(LOG_TAG, "port 0: %s, port 1: %s", RoleName(g_ports[0].role),
+             RoleName(g_ports[1].role));
 
-    LOG_INFO(LOG_TAG, "port 0: %s, port 1: %s", RoleName(ports[0].role), RoleName(ports[1].role));
-    if (ports[0].role == KMI_ROLE_NONE && ports[1].role == KMI_ROLE_NONE) {
-        LOG_ERROR(LOG_TAG, "no keyboard or mouse found");
-        return ERR_NOENT;
-    }
-
-    if (ports[0].role) ports[0].kmi->cr = KMICR_EN | KMICR_RXINTREN;
-    if (ports[1].role) ports[1].kmi->cr = KMICR_EN | KMICR_RXINTREN;
-        
-    for (;;) {
-        EventWaitResult r = WaitOnEvent(g_kmi_irq_ev, TIMEOUT_INFINITE, 0, false);
-        if (r.status != ZUZU_OK)
+    bool any = false;
+    for (uint32_t i = 0; i < 2; i++) {
+        KmiPort *p = &g_ports[i];
+        if (p->role == KMI_ROLE_NONE)
             continue;
-
-        if (r.bits & (1U << 0)) {
-            PortDrain(&ports[0]);
-            IrqRearm(ports[0].kmi_dev_h);
-        }
-
-        if (r.bits & (1U << 1))  {
-            PortDrain(&ports[1]);
-            IrqRearm(ports[1].kmi_dev_h);
-        }
-        
+        TRY(SetDeviceIrqHandler(&p->dev, loop, OnIrq, p));
+        p->kmi->cr = KMICR_EN | KMICR_RXINTREN;
+        any = true;
     }
-    return 0;
+    return any ? ZUZU_OK : ERR_NOENT;
+}
+
+int main(void)
+{
+    static Loop loop;
+    Err rc = Start(&loop);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "cannot start: %s", StrToError(rc));
+        return rc;
+    }
+    return RunLoop(&loop);
 }

@@ -2,6 +2,8 @@
 #define USER_DRIVERS_GENETV5DRV_GENET_H
 
 #include "genetv5.h"
+#include <driver/device.h>
+#include <net/nic.h>
 #include <zuzu/zuzu.h>
 
 #define LOG_TAG "genetv5drv"
@@ -10,10 +12,6 @@
 #define GENET_BUF_SIZE 2048
 /** @brief Bytes of DMA buffer behind one ring. */
 #define GENET_BUF_BYTES (GENET_RING_SIZE * GENET_BUF_SIZE)
-/** @brief Page size the DMA buffers are allocated in. */
-#define GENET_PAGE_SIZE 4096
-/** @brief Pages of DMA buffer behind one ring. */
-#define GENET_BUF_PAGES (GENET_BUF_BYTES / GENET_PAGE_SIZE)
 /** @brief Cache line size; DMA syncs are rounded up to whole lines. */
 #define GENET_CACHE_LINE 64
 /** @brief Round @p len up to a whole number of cache lines. */
@@ -46,8 +44,6 @@
 #define GENET_LINK_POLL_MS 250
 /** @brief Queued TX frames with no completion for this long mean the ring is stuck. */
 #define GENET_TX_TIMEOUT_MS 2000
-#define GENET_IRQ_BIT 2
-#define GENET_IRQ_MASK (1u << GENET_IRQ_BIT)
 /** @brief Most RX frames GenetRxPoll() handles per call. */
 #define GENET_RX_BUDGET 64
 
@@ -61,7 +57,7 @@ typedef void (*GenetRxFn)(const uint8_t *frame, uint32_t len);
 
 /** @brief Driver state shared by all genetv5drv files. */
 typedef struct {
-    Handle dev, event;
+    Device dev;
     uint8_t *base;
     GenetSys *sys;
     GenetExt *ext;
@@ -112,7 +108,7 @@ Err GetMac(void);
 Err DmaStop(void);
 /** @brief Remove DMA mappings attached to the device. */
 Err DmaReclaim(void);
-/** @brief Undo whatever start-up built: stop DMA, drop mappings and buffers, close handles. */
+/** @brief Quiet the hardware after a failed start-up, so that a new driver can begin afresh. */
 void GenetShutdown(void);
 /** @brief Power up the EXT block and reset the PHY. */
 void ExtPowerUp(void);
@@ -125,19 +121,15 @@ void WriteMac(void);
 /** @brief Configure RGMII and the UMAC speed, keeping the TX/RX enables. */
 void SetLink(uint32_t umac_speed);
 
-/** @brief Mask every GENET interrupt, create the shared event and bind the IRQ to GENET_IRQ_BIT. */
-Err GenetIrqInit(void);
 /** @brief Let the given INTRL2_0 sources raise the IRQ. */
 void GenetIrqEnable(uint32_t bits);
 /** @brief Stop the given INTRL2_0 sources from raising the IRQ. */
 void GenetIrqDisable(uint32_t bits);
-/** @brief Acknowledge the IRQ, rearm it and return the unmasked sources that fired. */
+/** @brief Acknowledge the IRQ and return the unmasked sources that fired. */
 uint32_t GenetIrqAck(void);
 
 /** @brief Set up the TX buffers and ring 16, and enable TX. */
 Err GenetTxInit(void);
-/** @brief Unmap and close the TX buffer, whatever state GenetTxInit() reached. */
-void GenetTxFree(void);
 /** @brief Program and enable TX ring 16, starting from the index the hardware already holds. */
 void GenetTxRingStart(void);
 /** @brief Queue one frame on ring 16; ERR_BUSY when the ring is full. */
@@ -149,11 +141,10 @@ bool GenetTxStuck(uint64_t now);
 
 /** @brief Set up the RX buffers and ring 16, and enable RX. */
 Err GenetRxInit(void);
-/** @brief Unmap and close the RX buffer, whatever state GenetRxInit() reached. */
-void GenetRxFree(void);
 /** @brief Re-arm every RX descriptor and enable ring 16 from the hardware's current index. */
 void GenetRxRingStart(void);
-/** @brief Pass up to GENET_RX_BUDGET good frames to @p fn and recycle their buffers; true if frames remain. */
+/** @brief Pass up to GENET_RX_BUDGET good frames to @p fn and recycle their buffers; true if frames
+ * remain. */
 bool GenetRxPoll(GenetRxFn fn);
 
 #endif /* USER_DRIVERS_GENETV5DRV_GENET_H */
