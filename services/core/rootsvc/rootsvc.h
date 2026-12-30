@@ -42,6 +42,7 @@ typedef struct {
     Handle image_obj;  /**< Memory object with the image */
     size_t image_size; /**< Image size in bytes. */
     bool unique;       /**< Refuse if a program with this name runs. */
+    bool restart;      /**< Manifest flag to restart the space or not. */
 } MonProgram;
 
 /** @brief Creates monsvc's port and starts its thread. */

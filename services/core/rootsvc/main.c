@@ -36,7 +36,7 @@ typedef struct {
 } KittenArgs;
 
 static void SpawnKitten(const void *zxf_data, size_t zxf_size, const char *path,
-                        const SpawnAttr *attr, const KittenArgs *args)
+                        const SpawnAttr *attr, const KittenArgs *args, bool restart)
 {
     Err rc = MonitorProgram(&(MonProgram){.path = path,
                                           .argv = args->buf,
@@ -44,7 +44,8 @@ static void SpawnKitten(const void *zxf_data, size_t zxf_size, const char *path,
                                           .argc = args->argc,
                                           .attr = *attr,
                                           .image = zxf_data,
-                                          .image_size = zxf_size});
+                                          .image_size = zxf_size,
+                                          .restart = restart});
     if (rc != ZUZU_OK) {
         UserspaceDebugLog("rootsvc: failed to spawn %s: %d", path, rc);
         return;
@@ -52,7 +53,8 @@ static void SpawnKitten(const void *zxf_data, size_t zxf_size, const char *path,
     UserspaceDebugLog("rootsvc: spawned %s", path);
 }
 
-static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const KittenArgs *args)
+static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const KittenArgs *args,
+                              bool restart)
 {
     char sd_path[MANIFEST_PATH_MAX + 1];
     size_t n = strlen(path);
@@ -76,13 +78,15 @@ static void SpawnKittenFromSd(const char *path, const SpawnAttr *attr, const Kit
                                       .attr = *attr,
                                       .image_obj = obj,
                                       .image_size = len,
-                                      .unique = args->argc == 1});
-    SysCloseHandle(obj);
+                                      .unique = args->argc == 1,
+                                      .restart = restart});
     if (rc == ERR_DUPLICATE) {
+        SysCloseHandle(obj);
         UserspaceDebugLog("rootsvc: %s already runs, skipping SD copy", path);
         return;
     }
     if (rc != ZUZU_OK) {
+        SysCloseHandle(obj);
         UserspaceDebugLog("rootsvc: failed to spawn %s: %d", sd_path, rc);
         return;
     }
@@ -254,6 +258,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
         SpawnAttr attr = {.prio = SPAWN_PRIO_INHERIT, .max_prio = SPAWN_PRIO_INHERIT};
         const char *colon = memchr(role, ':', (size_t)(field_end - role));
         bool late = false;
+        bool restart = false;
         if (colon) {
             if (!ParseFlags(colon + 1, field_end, &attr)) {
                 UserspaceDebugLog("rootsvc: bad flags for %s, skipping", path);
@@ -261,6 +266,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
                 continue;
             }
             late = FlagSet(colon + 1, field_end, "late");
+            restart = FlagSet(colon + 1, field_end, "restart");
         }
 
         if (strncmp(role, "file", 4) == 0 || late != late_pass) {
@@ -269,7 +275,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
         }
 
         if (source == SOURCE_SD) {
-            SpawnKittenFromSd(path, &attr, &args);
+            SpawnKittenFromSd(path, &attr, &args, restart);
         } else {
             const void *zxf_data;
             size_t zxf_size;
@@ -278,7 +284,7 @@ static void SpawnPass(const char *manifest, size_t manifest_size, ImageSource so
                 line = next;
                 continue;
             }
-            SpawnKitten(zxf_data, zxf_size, path, &attr, &args);
+            SpawnKitten(zxf_data, zxf_size, path, &attr, &args, restart);
         }
 
         if (!late_pass && svc_path && svc_path < svc_end && g_awaited_count < MAX_AWAITED) {
