@@ -111,6 +111,13 @@ Err CreateDmaBuffer(DmaBuf *buf, Device *dev, size_t size, DmaDir dir, bool cach
     }
     buf->bus = map.bus_addr;
     buf->id = map.id;
+    if (cached) {
+        Err rc = SyncDmaBufferToDevice(buf, 0, buf->shm.size);
+        if (rc != ZUZU_OK) {
+            FreeDmaBuffer(buf);
+            return rc;
+        }
+    }
     return ZUZU_OK;
 }
 
