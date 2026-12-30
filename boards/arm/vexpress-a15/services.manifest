@@ -5,7 +5,7 @@
 # A service-path is awaited before the initrd's "late" entries are spawned.
 # An entry whose name already runs from the initrd is skipped.
 
-sbin/lan9118drv|none:prio=5,maxprio=5
+sbin/lan9118drv|none:prio=5,maxprio=5,restart
 sbin/netd|none:prio=4,maxprio=4|/svc/netd
 # Test LAN host: a second netd joined to the router by a pseudo wire.
 sbin/netd|none:prio=4,maxprio=4|/svc/netd2|/svc/netd2 pwire0=192.168.50.2/24
