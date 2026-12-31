@@ -7,6 +7,7 @@
 #define ZUZU_NETSURF_H
 
 #include <stdint.h>
+#include <zgfx/win.h>
 
 /** @brief What ResolverLookup() found. */
 typedef enum {
@@ -44,5 +45,12 @@ struct plot_style_s;
  */
 void PathPlot(struct nsfb_s *nsfb, const struct plot_style_s *style, const float *p, unsigned int n,
               const float transform[6]);
+
+/**
+ * @brief Makes NetSurf copy to and paste from wm's clipboard.
+ *
+ * @param[in] conn Connection to wm; must stay valid.
+ */
+void UseZuzuClipboard(const WinConn *conn);
 
 #endif

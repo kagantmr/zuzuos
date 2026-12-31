@@ -6,7 +6,8 @@
  * into the window's surface, and adds a pointer and a keypad (the keypad feeds the default group).
  * RunLvWin() runs LVGL until the user closes the window. Event bits below
  * LVWIN_FIRST_USER_BIT belong to the window; a program may wait on bits from LVWIN_FIRST_USER_BIT
- * up with SetLvWinWakeHandler().
+ * up with SetLvWinWakeHandler(). Text fields select with the mouse or Ctrl+A and use wm's clipboard
+ * with Ctrl+C, Ctrl+X and Ctrl+V.
  */
 
 #ifndef ZGFX_LV_WIN_H
@@ -16,6 +17,7 @@
 extern "C" {
 #endif
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <zuzu/types.h>
 #include <zgfx/win.h>
@@ -58,6 +60,17 @@ void SetLvWinWindowsHandler(LvWinWake fn);
  * @param[in] fn Function to call, or NULL to stop.
  */
 void SetLvWinThemeHandler(LvWinWake fn);
+
+/** @brief Called when a mouse button other than the left goes down or up over the window: an
+ * INPUT_BTN_* code, whether it went down, and where in the window. */
+typedef void (*LvWinButton)(uint16_t code, bool down, int32_t x, int32_t y);
+
+/**
+ * @brief Calls @p fn for the mouse buttons LVGL does not handle itself.
+ *
+ * @param[in] fn Function to call, or NULL to stop.
+ */
+void SetLvWinButtonHandler(LvWinButton fn);
 
 /**
  * @brief Runs LVGL until the user closes the window, then closes it.

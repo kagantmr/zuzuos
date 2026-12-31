@@ -7,6 +7,7 @@
 
 #include <msg/server.h>
 #include <string.h>
+#include <zuzu/zuzu.h>
 
 #define LOG_TAG "wm"
 #include <util/log.h>
@@ -100,7 +101,7 @@ void WinFocus(int i)
         return;
     if (w->minimized) {
         w->minimized = false;
-        Damage(WinOuter(w));
+        AnimShow(w, true);
     }
     WinRaise(i);
     if (g_focus != i) {
@@ -133,6 +134,7 @@ void WinMinimize(int i)
     if (w->layer != WM_LAYER_NORMAL || w->minimized)
         return;
     w->minimized = true;
+    AnimHide(w);
     Damage(WinOuter(w));
     if (g_focus == i)
         WinFocusTopmost();
@@ -145,6 +147,7 @@ void WinDestroy(int i)
     if (!w->used)
         return;
     Damage(WinOuter(w));
+    AnimClose(w, g_focus == i);
     InputWindowGone(i);
     StackRemove(i);
     *w = (Window){0};
@@ -180,18 +183,21 @@ static void Place(Window *w, const WmStartRequest *req)
         return;
     }
     int32_t left = 60;
+    int32_t bottom = g_screen_h;
     for (int i = 0; i < (int)WM_MAX_WINDOWS; i++) {
         const Window *d = &g_win[i];
         if (d->used && d->layer == WM_LAYER_DESKTOP && d->surf.x + d->surf.w + 16 > left)
             left = d->surf.x + d->surf.w + 16;
+        if (d->used && d->layer == WM_LAYER_PANEL && d->surf.y > 0 && d->surf.y < bottom)
+            bottom = d->surf.y;
     }
     int32_t step = (int32_t)(g_cascade++ % CASCADE_SLOTS) * CASCADE_STEP;
     int32_t x = left + step;
     int32_t y = WM_TITLE_H + 24 + step;
     if (x + w->surf.w > g_screen_w)
         x = g_screen_w - w->surf.w - WM_BORDER;
-    if (y + w->surf.h > g_screen_h)
-        y = g_screen_h - w->surf.h - WM_BORDER;
+    if (y + w->surf.h + WM_BORDER > bottom)
+        y = bottom - w->surf.h - WM_BORDER;
     w->surf.x = x < WM_BORDER ? WM_BORDER : x;
     w->surf.y = y < WM_TITLE_H + WM_BORDER ? WM_TITLE_H + WM_BORDER : y;
 }
@@ -207,7 +213,8 @@ static Err OnStart(Request *r, const void *msg)
     const Shm *shm = &r->session->shm;
     if (req->width == 0 || req->height == 0 || req->width > (uint32_t)g_screen_w ||
         req->height > (uint32_t)g_screen_h || req->layer > WM_LAYER_PANEL ||
-        shm->size - WM_PIXELS_OFFSET < (size_t)req->width * req->height * sizeof(uint16_t))
+        shm->size - WM_PIXELS_OFFSET <
+            (size_t)req->width * req->height * ((req->flags & WM_WINDOW_ALPHA) ? 3U : 2U))
         return ERR_BADARG;
     int i = 0;
     while (i < (int)WM_MAX_WINDOWS && g_win[i].used)
@@ -224,6 +231,8 @@ static Err OnStart(Request *r, const void *msg)
                   .session = r->session,
                   .shm = shm->ptr,
                   .px = (const uint16_t *)((const uint8_t *)shm->ptr + WM_PIXELS_OFFSET)};
+    if (req->flags & WM_WINDOW_ALPHA)
+        w->alpha = (const uint8_t *)(w->px + ((size_t)req->width * req->height));
     w->shm->events = WM_EVT_FRAME;
     InitInputWriter(&w->input, &w->shm->input);
     memcpy(w->title, req->title, WM_TEXT_MAX - 1);
@@ -250,6 +259,11 @@ static Err OnDamage(Request *r, const void *msg)
         return ERR_BADARG;
     Rect rect = RectIntersect((Rect){d->x, d->y, (int32_t)d->width, (int32_t)d->height},
                               (Rect){0, 0, w->surf.w, w->surf.h});
+    if (!w->drawn) {
+        w->drawn = true;
+        AnimShow(w, false);
+        Damage(WinOuter(w));
+    }
     if (RectEmpty(rect) || !WinVisible(w)) {
         WinSignal(i, WM_EVT_FRAME);
         return ZUZU_OK;
@@ -353,6 +367,72 @@ static Err OnBootDone(Request *r, const void *msg)
     return ZUZU_OK;
 }
 
+/** @brief The clipboard's text; empty until something is copied. */
+static Shm g_clip;
+static uint32_t g_clip_len;
+
+static Err OnSetClipboard(Request *r, const void *msg)
+{
+    const WmClipboardRequest *req = msg;
+    uint32_t len = req->len;
+    if (len == 0 || len > WM_CLIPBOARD_MAX)
+        return ERR_BADARG;
+    Handle mem;
+    TRY(TakeRequestHandle(r, &mem));
+    Shm in;
+    Err rc = MapSharedMemory(&in, mem, PROT_READ);
+    if (rc != ZUZU_OK) {
+        SysCloseHandle(mem);
+        return rc;
+    }
+    /* A new object each time: programs may still be reading the old one. */
+    Shm copy = {0};
+    rc = len <= in.size ? CreateSharedMemory(&copy, len) : ERR_BADARG;
+    if (rc == ZUZU_OK) {
+        memcpy(copy.ptr, in.ptr, len);
+        FreeSharedMemory(&g_clip);
+        g_clip = copy;
+        g_clip_len = len;
+    }
+    FreeSharedMemory(&in);
+    return rc;
+}
+
+static Err OnGetClipboard(Request *r, const void *msg)
+{
+    (void)msg;
+    if (g_clip_len == 0)
+        return ERR_NOENT;
+    WmClipboardReply rep = {.len = g_clip_len};
+    return ReplyWithHandle(r, &rep, sizeof(rep), g_clip.mem, PERM_MAP);
+}
+
+static Err OnSetWallpaper(Request *r, const void *msg)
+{
+    const WmWallpaperRequest *req = msg;
+    if (req->kind > WM_WALLPAPER_IMAGE)
+        return ERR_BADARG;
+    Shm shm = {0};
+    if (req->kind == WM_WALLPAPER_IMAGE) {
+        if (req->width == 0 || req->height == 0 || req->width > (uint32_t)g_screen_w ||
+            req->height > (uint32_t)g_screen_h)
+            return ERR_BADARG;
+        Handle mem;
+        TRY(TakeRequestHandle(r, &mem));
+        Err rc = MapSharedMemory(&shm, mem, PROT_READ);
+        if (rc != ZUZU_OK) {
+            SysCloseHandle(mem);
+            return rc;
+        }
+        if (shm.size < (size_t)req->width * req->height * sizeof(uint16_t)) {
+            FreeSharedMemory(&shm);
+            return ERR_BADARG;
+        }
+    }
+    ComposeSetWallpaper(req->kind, &shm, (int32_t)req->width, (int32_t)req->height);
+    return ZUZU_OK;
+}
+
 static const Op kOps[] = {
     {WM_INFO, sizeof(ProtoRequest), 0, OnInfo},
     {WM_LIST, sizeof(ProtoRequest), 0, OnList},
@@ -362,6 +442,9 @@ static const Op kOps[] = {
     {WM_SET_THEME, sizeof(WmTextRequest), 0, OnSetTheme},
     {WM_BOOT_STATUS, sizeof(WmTextRequest), 0, OnBootStatus},
     {WM_BOOT_DONE, sizeof(ProtoRequest), 0, OnBootDone},
+    {WM_SET_CLIPBOARD, sizeof(WmClipboardRequest), OP_HANDLE, OnSetClipboard},
+    {WM_GET_CLIPBOARD, sizeof(ProtoRequest), 0, OnGetClipboard},
+    {WM_SET_WALLPAPER, sizeof(WmWallpaperRequest), 0, OnSetWallpaper},
     {WM_DAMAGE, sizeof(WmDamageRequest), OP_SESSION, OnDamage},
     {WM_SET_TITLE, sizeof(WmTextRequest), OP_SESSION, OnSetTitle},
 };
@@ -377,7 +460,7 @@ Err WmServe(Loop *loop)
         .on_start = OnStart,
         .on_close = OnGone,
     };
-    size_t pixels = (size_t)g_screen_w * (size_t)g_screen_h * sizeof(uint16_t);
+    size_t pixels = (size_t)g_screen_w * (size_t)g_screen_h * 3U;
     windows.shm_max = (WM_PIXELS_OFFSET + pixels + 4095U) & ~(size_t)4095U;
     return StartServer(
         &server, loop,

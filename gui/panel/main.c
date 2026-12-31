@@ -5,7 +5,6 @@
 #include <time/time.h>
 #include <util/tz.h>
 #include <zuzu/syspage.h>
-#include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
 
 #define LOG_TAG "panel"
@@ -56,26 +55,19 @@ static void RefreshTasks(void)
     }
 }
 
-/* Local time once timesvc has synced; time since boot until then. */
+/** @brief Writes the local time, or dashes until timesvc knows it. */
 static void FormatClock(char *buf, size_t size)
 {
-    static char parsed[TIME_ZONE_RULE_MAX];
-    static TzRule rule;
     int64_t us;
     TimeZone zone;
-    if (!ReadTime(&us) || !ReadTimeZone(&zone)) {
-        uint32_t secs = (uint32_t)(GetUptimeMs() / 1000U);
-        lv_snprintf(buf, size, "up %02u:%02u:%02u", (unsigned)(secs / 3600U),
-                    (unsigned)(secs / 60U % 60U), (unsigned)(secs % 60U));
+    TzRule rule;
+    if (!ReadTime(&us) || !ReadTimeZone(&zone) || !ParseTzRule(zone.rule, &rule)) {
+        lv_snprintf(buf, size, "--:--");
         return;
     }
-    if (strcmp(parsed, zone.rule) != 0 && ParseTzRule(zone.rule, &rule))
-        memcpy(parsed, zone.rule, sizeof(parsed));
-    int64_t now = us / 1000000;
     DateTime t;
-    UnixToDateTime(now + GetTzOffset(&rule, now, NULL), &t);
-    lv_snprintf(buf, size, "%04d-%02u-%02u  %02u:%02u:%02u", (int)t.year, (unsigned)t.mon,
-                (unsigned)t.day, (unsigned)t.hour, (unsigned)t.min, (unsigned)t.sec);
+    UnixToDateTime((us / 1000000) + GetTzOffset(&rule, us / 1000000, NULL), &t);
+    lv_snprintf(buf, size, "%02u:%02u", (unsigned)t.hour, (unsigned)t.min);
 }
 
 static void UpdateTray(lv_timer_t *timer)
@@ -83,7 +75,7 @@ static void UpdateTray(lv_timer_t *timer)
     (void)timer;
     const Syspage *sp = (const Syspage *)SYSPAGE;
     uint32_t used_mb = (sp->mem_total_kb - sp->mem_free_kb) / 1024U;
-    char clock[40];
+    char clock[8];
     FormatClock(clock, sizeof(clock));
     lv_label_set_text_fmt(g_tray, LV_SYMBOL_SD_CARD " %u MB     %s", (unsigned)used_mb, clock);
 }
