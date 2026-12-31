@@ -27,6 +27,24 @@ SECTIONS
         *(.rodata.*)
     } :text
 
+    /* Unwind tables, for C++ exceptions. */
+    .ARM.extab : { *(.ARM.extab*) } :text
+    .ARM.exidx : {
+        __exidx_start = .;
+        *(.ARM.exidx*)
+        __exidx_end = .;
+    } :text
+
+    .eh_frame : {
+        __eh_frame_start = .;
+        KEEP(*(.eh_frame))
+        LONG(0)
+    } :text
+
+    .gcc_except_table : { *(.gcc_except_table*) } :text
+
+    . = ALIGN(8);
+
     .init_array : {
         __init_array_start = .;
         KEEP(*(SORT(.init_array.*)))
@@ -62,8 +80,6 @@ SECTIONS
     _end = .;
 
     /DISCARD/ : {
-        *(.ARM.exidx*)
-        *(.ARM.extab*)
         *(.comment)
         *(.note.*)
     }

@@ -155,7 +155,7 @@ void ComposeInit(uint16_t *fb, uint32_t stride_px)
     g_stride = stride_px;
     size_t pixels = (size_t)g_screen_w * (size_t)g_screen_h;
     g_shadow = malloc(pixels * sizeof(uint16_t));
-    g_theme = *ThemeAt(0);
+    g_theme = *GetThemeAt(0);
     g_cx = g_screen_w / 2;
     g_cy = g_screen_h / 2;
     DamageAll();

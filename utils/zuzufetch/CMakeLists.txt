@@ -1,3 +1,3 @@
 zuzu_add_program(zuzufetch
-  LIBS zuzu::dev zuzu::util
+  LIBS zuzu::gfx zuzu::util
   SOURCES main.c)

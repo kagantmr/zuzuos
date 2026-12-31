@@ -2,9 +2,9 @@
  * @file
  * @brief The zuzu look for LVGL programs (built into liblvgl, lib/lvgl/zz_theme.c).
  *
- * LvWinOpen() starts it with wm's theme and LvWinRun() follows wm's theme changes, so a program
+ * OpenLvWin() starts it with wm's theme and RunLvWin() follows wm's theme changes, so a program
  * that styles itself through these helpers changes look with the rest of the desktop. Colours
- * a program sets itself from ZzTheme() it sets again in its LvWinOnTheme() callback.
+ * a program sets itself from GetZzTheme() it sets again in its SetLvWinThemeHandler() callback.
  */
 
 #ifndef ZGFX_ZZ_THEME_H
@@ -35,17 +35,17 @@ typedef enum {
  * @param[in] disp  The display.
  * @param[in] theme Colours and metrics to use; copied.
  */
-void ZzThemeInit(lv_display_t *disp, const Theme *theme);
+void InitZzTheme(lv_display_t *disp, const Theme *theme);
 
 /**
  * @brief Switches every widget to another theme.
  *
  * @param[in] theme The new theme; copied.
  */
-void ZzThemeSet(const Theme *theme);
+void SetZzTheme(const Theme *theme);
 
 /** @brief The theme in use. @return The theme. */
-const Theme *ZzTheme(void);
+const Theme *GetZzTheme(void);
 
 /**
  * @brief Adds one of the shared styles to a widget.
@@ -53,21 +53,21 @@ const Theme *ZzTheme(void);
  * @param[in] obj   The widget.
  * @param[in] style Which style.
  */
-void ZzAddStyle(lv_obj_t *obj, ZzStyle style);
+void AddZzStyle(lv_obj_t *obj, ZzStyle style);
 
 /**
  * @brief Draws a widget as a sunken field: a well in the field colour with an inset edge.
  *
  * @param[in] obj The widget.
  */
-void ZzSunken(lv_obj_t *obj);
+void AddZzSunken(lv_obj_t *obj);
 
 /**
  * @brief Prepares the active screen as a window's content area.
  *
  * @return The screen.
  */
-lv_obj_t *ZzRoot(void);
+lv_obj_t *CreateZzRoot(void);
 
 /**
  * @brief Creates a captioned group box that lays its children out in a column.
@@ -76,7 +76,7 @@ lv_obj_t *ZzRoot(void);
  * @param[in] title  Caption, or NULL for none.
  * @return The group.
  */
-lv_obj_t *ZzGroup(lv_obj_t *parent, const char *title);
+lv_obj_t *CreateZzGroup(lv_obj_t *parent, const char *title);
 
 /**
  * @brief Creates a row with a caption on the left and a value on the right.
@@ -85,7 +85,7 @@ lv_obj_t *ZzGroup(lv_obj_t *parent, const char *title);
  * @param[in] key    Caption.
  * @return The value label, for the program to fill in.
  */
-lv_obj_t *ZzKeyValue(lv_obj_t *parent, const char *key);
+lv_obj_t *CreateZzKeyValue(lv_obj_t *parent, const char *key);
 
 /**
  * @brief The theme colour @p rgb as an LVGL colour.
@@ -93,7 +93,7 @@ lv_obj_t *ZzKeyValue(lv_obj_t *parent, const char *key);
  * @param[in] rgb 0xRRGGBB.
  * @return The colour.
  */
-static inline lv_color_t ZzColor(uint32_t rgb) { return lv_color_hex(rgb); }
+static inline lv_color_t GetZzColor(uint32_t rgb) { return lv_color_hex(rgb); }
 
 #ifdef __cplusplus
 }

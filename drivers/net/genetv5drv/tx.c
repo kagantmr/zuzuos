@@ -3,9 +3,7 @@
 #include <util/log.h>
 #include <zuzu/uptime.h>
 
-static Handle g_tx_buf_h = -1;
-static uint8_t *g_tx_buf = NULL;
-static uint32_t g_tx_bus = 0;
+static DmaBuf g_tx_buf;
 static uint32_t g_tx_prod = 0;
 static uint32_t g_tx_slot = 0;
 static uint32_t g_tx_cons_seen;
@@ -13,39 +11,17 @@ static uint64_t g_tx_progress_ms;
 
 Err GenetTxInit(void)
 {
-    g_tx_buf_h = CreateMem(GENET_BUF_PAGES, MEM_CONTIG);
-    if (g_tx_buf_h < 0) {
-        LOG_ERROR(LOG_TAG, "CreateMem failed: %s", StrToError(g_tx_buf_h));
-        return g_tx_buf_h;
+    Err rc = CreateDmaBuffer(&g_tx_buf, &g_genet.dev, GENET_BUF_BYTES, DMA_TO_DEVICE, true);
+    if (rc != ZUZU_OK) {
+        LOG_ERROR(LOG_TAG, "tx buffer failed: %s", StrToError(rc));
+        return rc;
     }
-    DmaMapResult res = DmaMap(g_genet.dev, g_tx_buf_h, 0, GENET_BUF_BYTES, DMA_TO_DEVICE);
-    if (res.status != ZUZU_OK) {
-        LOG_ERROR(LOG_TAG, "DmaMap failed: %s", StrToError(res.status));
-        return res.status;
-    }
-    g_tx_bus = (uint32_t)res.bus_addr;
-    void *va = MemMap(g_tx_buf_h, 0, PROT_RW);
-    if (PtrIsErr(va)) {
-        LOG_ERROR(LOG_TAG, "MemMap of tx buffer failed: %s", StrToError((Err)(VirtAddr)va));
-        return (Err)(VirtAddr)va;
-    }
-    g_tx_buf = va;
 
     g_genet.tx_ring = (GenetTxRing *)(g_genet.base + GENET_TRING16_OFF);
     g_genet.tx_desc = (GenetDesc *)(g_genet.base + GENET_TDESC_OFF);
 
     GenetTxRingStart();
     return ZUZU_OK;
-}
-
-void GenetTxFree(void)
-{
-    if (g_tx_buf)
-        MemUnmap(g_tx_buf);
-    if (g_tx_buf_h >= 0)
-        HandleClose(g_tx_buf_h);
-    g_tx_buf = NULL;
-    g_tx_buf_h = -1;
 }
 
 void GenetTxRingStart(void)
@@ -66,7 +42,7 @@ void GenetTxRingStart(void)
     g_tx_prod = idx;
     g_tx_slot = idx & (GENET_RING_SIZE - 1);
     g_tx_cons_seen = idx;
-    g_tx_progress_ms = UptimeMs();
+    g_tx_progress_ms = GetUptimeMs();
 
     g_genet.tdma->ctrl = DMA_RING16_BUF_EN | DMA_EN;
     g_genet.umac->cmd |= CMD_TX_EN;
@@ -86,22 +62,18 @@ Err GenetTx(const void *frame, uint32_t len)
     }
 
     if (((g_tx_prod - cons) & GENET_IDX_MASK) == 0)
-        g_tx_progress_ms = UptimeMs();
+        g_tx_progress_ms = GetUptimeMs();
 
-    uint8_t *buf = g_tx_buf + (g_tx_slot * GENET_BUF_SIZE);
+    uint8_t *buf = (uint8_t *)g_tx_buf.shm.ptr + (g_tx_slot * GENET_BUF_SIZE);
     memcpy(buf, frame, len);
     if (len < GENET_MIN_FRAME) {
         memset(buf + len, 0, GENET_MIN_FRAME - len);
         len = GENET_MIN_FRAME;
     }
-    Err rc = ZUZU_OK;
-    if ((rc = DmaSync(g_genet.dev, g_tx_bus + (g_tx_slot * GENET_BUF_SIZE), GENET_SYNC_LEN(len),
-                      DMA_SYNC_FOR_DEVICE)) != ZUZU_OK) {
-        return rc;
-    }
+    TRY(SyncDmaBufferToDevice(&g_tx_buf, g_tx_slot * GENET_BUF_SIZE, GENET_SYNC_LEN(len)));
 
     GenetDesc *d = &g_genet.tx_desc[g_tx_slot];
-    d->addr_lo = g_tx_bus + (g_tx_slot * GENET_BUF_SIZE);
+    d->addr_lo = (uint32_t)g_tx_buf.bus + (g_tx_slot * GENET_BUF_SIZE);
     d->addr_hi = 0;
     d->length_status =
         (len << DESC_LEN_SHIFT) | DESC_TX_QTAG | DESC_EOP | DESC_SOP | DESC_TX_APPEND_CRC;
@@ -121,7 +93,7 @@ void GenetTxReclaim(void)
     g_genet.tx_completed += done;
     g_tx_cons_seen = cons;
     if (done > 0)
-        g_tx_progress_ms = UptimeMs();
+        g_tx_progress_ms = GetUptimeMs();
 }
 
 bool GenetTxStuck(uint64_t now)

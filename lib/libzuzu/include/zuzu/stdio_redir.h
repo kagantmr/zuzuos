@@ -41,31 +41,31 @@ extern "C" {
  * @param[in] err    The pipe's writer end for stderr, or NULL.
  * @return ZUZU_OK, or the first error; ERR_BUSY if a handle did not land in its slot.
  */
-Err StdioRedirGrant(Handle space, const PipeEnd *in, const PipeEnd *out, const PipeEnd *err);
+Err GrantStdioRedir(Handle space, const PipeEnd *in, const PipeEnd *out, const PipeEnd *err);
 
 /**
  * @brief The pipe this process reads as stdin.
  *
  * @return The pipe, or NULL if the parent handed none.
  */
-PipeEnd *StdioRedirIn(void);
+PipeEnd *GetStdioRedirIn(void);
 
 /**
  * @brief The pipe this process writes as stdout.
  *
  * @return The pipe, or NULL if the parent handed none.
  */
-PipeEnd *StdioRedirOut(void);
+PipeEnd *GetStdioRedirOut(void);
 
 /**
  * @brief The pipe this process writes as stderr.
  *
  * @return The pipe, or NULL if the parent handed none.
  */
-PipeEnd *StdioRedirErr(void);
+PipeEnd *GetStdioRedirErr(void);
 
 /** @brief Marks this process's redirected ends closed, so the peer sees EOF or a broken pipe. */
-void StdioRedirClose(void);
+void CloseStdioRedir(void);
 
 #ifdef __cplusplus
 }

@@ -1,5 +1,5 @@
 zuzu_add_program(pl050drv
-  LIBS zuzu::dev zuzu::util
+  LIBS zuzu::driver zuzu::gfx zuzu::util
   SOURCES
     main.c
     ps2dec.c

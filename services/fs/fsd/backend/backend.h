@@ -1,7 +1,8 @@
 #ifndef FSD_BACKEND_H
 #define FSD_BACKEND_H
 
-#include <fs/protocols/fsd.h>
+#include <proto/fs.h>
+#include <zuzu/handle.h>
 #include <zuzu/types.h>
 
 #define MAX_BACKEND_FILE_SIZE 2048
@@ -18,9 +19,11 @@ typedef struct {
                    uint32_t *count);
     Err (*unlink)(void *ctx, const char *path);
     Err (*rename)(void *ctx, const char *from, const char *to);
+    Err (*mkdir)(void *ctx, const char *path);
+    Err (*sync)(void *ctx, void *file);
     Err (*mount)(void **ctx_out);
     Err (*unmount)(void *ctx);
-    size_t file_size; /* sizeof(FIL) so fsd can allocate the pool */
+    size_t file_size; /* so fsd can allocate the pool */
 } fs_backend_t;
 
 extern const fs_backend_t fat_backend;

@@ -18,11 +18,11 @@ void BenchTimer(void)
 
     volatile uint64_t sink = 0;
     for (uint32_t i = 0; i < g_n; i++)
-        TIMED(g_samples, i, sink += UptimeCounts());
+        TIMED(g_samples, i, sink += GetUptimeCounts());
     Report("uptime counts read", g_n);
 
     for (uint32_t i = 0; i < g_n; i++)
-        TIMED(g_samples, i, sink += UptimeUs());
+        TIMED(g_samples, i, sink += GetUptimeUs());
     Report("uptime us (with divide)", g_n);
     (void)sink;
 }
@@ -30,19 +30,19 @@ void BenchTimer(void)
 void BenchNullSyscall(void)
 {
     for (uint32_t i = 0; i < g_warmup; i++)
-        (void)HandleQuery(-1, QUERY_TYPE);
+        (void)QueryHandle(-1, QUERY_TYPE);
     for (uint32_t i = 0; i < g_n; i++)
-        TIMED(g_samples, i, (void)HandleQuery(-1, QUERY_TYPE));
+        TIMED(g_samples, i, (void)QueryHandle(-1, QUERY_TYPE));
     Report("syscall (null)", g_n);
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     if (ev >= 0) {
         for (uint32_t i = 0; i < g_warmup; i++)
-            (void)HandleQuery(ev, QUERY_TYPE);
+            (void)QueryHandle(ev, QUERY_TYPE);
         for (uint32_t i = 0; i < g_n; i++)
-            TIMED(g_samples, i, (void)HandleQuery(ev, QUERY_TYPE));
+            TIMED(g_samples, i, (void)QueryHandle(ev, QUERY_TYPE));
         Report("handle query (valid)", g_n);
-        HandleClose(ev);
+        SysCloseHandle(ev);
     }
 }
 
@@ -62,9 +62,9 @@ void BenchSleep(void)
         char name[40];
         uint32_t n = ms[k] >= 5 ? 100 : 200;
         for (uint32_t i = 0; i < n; i++) {
-            uint64_t t0 = UptimeUs();
+            uint64_t t0 = GetUptimeUs();
             Sleep(ms[k]);
-            uint64_t dt = UptimeUs() - t0;
+            uint64_t dt = GetUptimeUs() - t0;
             g_samples_b[i] = (uint32_t)dt;
             uint64_t want = (uint64_t)ms[k] * 1000u;
             g_samples_c[i] = dt > want ? (uint32_t)(dt - want) : 0;
@@ -75,13 +75,13 @@ void BenchSleep(void)
         ReportUnit(name, g_samples_c, n, UNIT_US, false);
     }
 
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     if (ev < 0)
         return;
     for (uint32_t i = 0; i < 200; i++) {
-        uint64_t t0 = UptimeUs();
+        uint64_t t0 = GetUptimeUs();
         WaitOnEvent(ev, 1, 0, false);
-        uint64_t dt = UptimeUs() - t0;
+        uint64_t dt = GetUptimeUs() - t0;
         g_samples_b[i] = dt > 1000u ? (uint32_t)(dt - 1000u) : 0;
     }
     ReportUnit("event wait 1ms timeout overshoot", g_samples_b, 200, UNIT_US, false);
@@ -89,24 +89,24 @@ void BenchSleep(void)
     for (uint32_t i = 0; i < g_n; i++)
         TIMED(g_samples, i, WaitOnEvent(ev, TIMEOUT_POLL, 0, false));
     Report("event wait poll (empty)", g_n);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 void BenchHandleOps(void)
 {
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     if (ev < 0) {
         printf("handle bench setup failed\n");
         return;
     }
     for (uint32_t i = 0; i < g_warmup; i++) {
-        SvcResult d = HandleDuplicate(ev, PERM_SEND, MARKER_NONE);
-        HandleClose((Handle)d.r1);
+        SvcResult d = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE);
+        SysCloseHandle((Handle)d.r1);
     }
     for (uint32_t i = 0; i < g_n; i++) {
         SvcResult d;
-        TIMED(g_samples, i, d = HandleDuplicate(ev, PERM_SEND, MARKER_NONE));
-        TIMED(g_samples_b, i, HandleClose((Handle)d.r1));
+        TIMED(g_samples, i, d = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE));
+        TIMED(g_samples_b, i, SysCloseHandle((Handle)d.r1));
     }
     Report("handle duplicate", g_n);
     ReportBuf("handle close", g_samples_b, g_n);
@@ -124,23 +124,23 @@ void BenchHandleOps(void)
     Report("event wait (bits pending)", g_n);
 
     for (uint32_t i = 0; i < g_n; i++)
-        TIMED(g_samples, i, HandleRestrict(ev, PERM_ALL));
+        TIMED(g_samples, i, RestrictHandle(ev, PERM_ALL));
     Report("handle restrict", g_n);
-    HandleClose(ev);
+    SysCloseHandle(ev);
 }
 
 void BenchHandleScaling(void)
 {
     static const uint32_t held[] = {0, 16, 64, 128, 256, 512, 768};
     static Handle extra[768];
-    Handle ev = CreateEvent();
+    Handle ev = SysCreateEvent();
     if (ev < 0)
         return;
     uint32_t have = 0;
     uint32_t n = Heavy();
     for (uint32_t k = 0; k < ARRAY_LEN(held); k++) {
         while (have < held[k]) {
-            SvcResult d = HandleDuplicate(ev, PERM_SEND, MARKER_NONE);
+            SvcResult d = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE);
             if (d.r0 != ZUZU_OK)
                 break;
             extra[have++] = (Handle)d.r1;
@@ -151,9 +151,9 @@ void BenchHandleScaling(void)
         }
         for (uint32_t i = 0; i < n; i++) {
             SvcResult d;
-            TIMED(g_samples, i, d = HandleDuplicate(ev, PERM_SEND, MARKER_NONE));
-            TIMED(g_samples_b, i, HandleClose((Handle)d.r1));
-            TIMED(g_samples_c, i, (void)HandleQuery(ev, QUERY_TYPE));
+            TIMED(g_samples, i, d = SysDuplicateHandle(ev, PERM_SEND, MARKER_NONE));
+            TIMED(g_samples_b, i, SysCloseHandle((Handle)d.r1));
+            TIMED(g_samples_c, i, (void)QueryHandle(ev, QUERY_TYPE));
         }
         char name[48];
         snprintf(name, sizeof(name), "dup @%u held", (unsigned)held[k]);
@@ -169,8 +169,8 @@ void BenchHandleScaling(void)
               (uint64_t)g_samples[n / 2] * 1000);
     }
     for (uint32_t i = 0; i < have; i++)
-        HandleClose(extra[i]);
-    HandleClose(ev);
+        SysCloseHandle(extra[i]);
+    SysCloseHandle(ev);
 }
 
 void BenchCreateObjects(void)
@@ -178,16 +178,16 @@ void BenchCreateObjects(void)
     uint32_t n = Heavy();
     for (uint32_t i = 0; i < n; i++) {
         Handle h;
-        TIMED(g_samples, i, h = CreatePort());
-        TIMED(g_samples_b, i, HandleClose(h));
+        TIMED(g_samples, i, h = SysCreatePort());
+        TIMED(g_samples_b, i, SysCloseHandle(h));
     }
     Report("create port", n);
     ReportBuf("destroy port (close)", g_samples_b, n);
 
     for (uint32_t i = 0; i < n; i++) {
         Handle h;
-        TIMED(g_samples, i, h = CreateEvent());
-        TIMED(g_samples_b, i, HandleClose(h));
+        TIMED(g_samples, i, h = SysCreateEvent());
+        TIMED(g_samples_b, i, SysCloseHandle(h));
     }
     Report("create event", n);
     ReportBuf("destroy event (close)", g_samples_b, n);
@@ -203,7 +203,7 @@ void BenchCreateObjects(void)
                 printf("create mem %u pages failed: %d\n", (unsigned)pages[k], (int)h);
                 return;
             }
-            TIMED(g_samples_b, i, HandleClose(h));
+            TIMED(g_samples_b, i, SysCloseHandle(h));
         }
         snprintf(name, sizeof(name), "create mem %up", (unsigned)pages[k]);
         Report(name, m);
@@ -215,8 +215,8 @@ void BenchCreateObjects(void)
     }
 
     static const uint32_t contig[] = {1, 16, 64, 256, 1024, 2048};
-    volatile uint8_t *zbuf = MemMapAnon(2048 * PAGE, 0, PROT_RW);
-    if (PtrIsErr((const void *)zbuf)) {
+    volatile uint8_t *zbuf = MapAnonMem(2048 * PAGE, 0, PROT_RW);
+    if (IsErrPtr((const void *)zbuf)) {
         printf("map zero buffer failed\n");
         return;
     }
@@ -232,13 +232,13 @@ void BenchCreateObjects(void)
                 printf("create contig %u pages failed: %d\n", (unsigned)contig[k], (int)h);
                 return;
             }
-            HandleClose(h);
+            SysCloseHandle(h);
             TIMED(g_samples_b, i, h = CreateMem(contig[k], MEM_CONTIG | MEM_UNCACHED));
             if (h < 0) {
                 printf("create uncached %u pages failed: %d\n", (unsigned)contig[k], (int)h);
                 return;
             }
-            HandleClose(h);
+            SysCloseHandle(h);
             TIMED(g_samples_c, i, memset((void *)zbuf, 0, contig[k] * PAGE));
         }
         snprintf(name, sizeof(name), "create contig %up", (unsigned)contig[k]);
@@ -250,7 +250,7 @@ void BenchCreateObjects(void)
         snprintf(name, sizeof(name), "user memset %up", (unsigned)contig[k]);
         ReportBuf(name, g_samples_c, m);
     }
-    MemUnmap((void *)zbuf);
+    UnmapMem((void *)zbuf);
 }
 
 void BenchMemMap(void)
@@ -263,13 +263,13 @@ void BenchMemMap(void)
         char name[40];
         for (uint32_t i = 0; i < m; i++) {
             volatile uint8_t *va;
-            TIMED(g_samples, i, va = MemMapAnon(size, 0, PROT_RW));
-            if (PtrIsErr((const void *)va)) {
+            TIMED(g_samples, i, va = MapAnonMem(size, 0, PROT_RW));
+            if (IsErrPtr((const void *)va)) {
                 printf("map %up failed\n", (unsigned)pages[k]);
                 return;
             }
             TIMED(g_samples_b, i, for (uint32_t o = 0; o < size; o += PAGE) va[o] = 1);
-            TIMED(g_samples_c, i, MemUnmap((void *)va));
+            TIMED(g_samples_c, i, UnmapMem((void *)va));
         }
         snprintf(name, sizeof(name), "mem map anon %up", (unsigned)pages[k]);
         Report(name, m);
@@ -292,16 +292,16 @@ void BenchMemMap(void)
             return;
         for (uint32_t i = 0; i < m; i++) {
             volatile uint8_t *va;
-            TIMED(g_samples, i, va = MemMap(obj, 0, PROT_RW));
-            if (PtrIsErr((const void *)va)) {
+            TIMED(g_samples, i, va = MapMem(obj, 0, PROT_RW));
+            if (IsErrPtr((const void *)va)) {
                 printf("map obj %up failed\n", (unsigned)pages[k]);
-                HandleClose(obj);
+                SysCloseHandle(obj);
                 return;
             }
             TIMED(g_samples_b, i, for (uint32_t o = 0; o < size; o += PAGE) va[o] = 1);
-            TIMED(g_samples_c, i, MemUnmap((void *)va));
+            TIMED(g_samples_c, i, UnmapMem((void *)va));
         }
-        HandleClose(obj);
+        SysCloseHandle(obj);
         snprintf(name, sizeof(name), "mem map obj %up", (unsigned)pages[k]);
         Report(name, m);
         snprintf(name, sizeof(name), "touch obj %up (mapped)", (unsigned)pages[k]);
@@ -310,24 +310,24 @@ void BenchMemMap(void)
         ReportBuf(name, g_samples_c, m);
     }
 
-    uint8_t *va = MemMapAnon(PAGE, 0, PROT_RW);
-    if (PtrIsErr(va))
+    uint8_t *va = MapAnonMem(PAGE, 0, PROT_RW);
+    if (IsErrPtr(va))
         return;
     va[0] = 0;
     for (uint32_t i = 0; i < g_n; i++)
-        TIMED(g_samples, i, MemProtect((VirtAddr)va, PAGE, (i & 1) ? PROT_RW : PROT_READ));
+        TIMED(g_samples, i, ProtectMem((VirtAddr)va, PAGE, (i & 1) ? PROT_RW : PROT_READ));
     Report("mem protect 1p", g_n);
-    MemUnmap(va);
+    UnmapMem(va);
 
-    uint8_t *big = MemMapAnon(64 * PAGE, 0, PROT_RW);
-    if (PtrIsErr(big))
+    uint8_t *big = MapAnonMem(64 * PAGE, 0, PROT_RW);
+    if (IsErrPtr(big))
         return;
     for (uint32_t o = 0; o < 64 * PAGE; o += PAGE)
         big[o] = 0;
     for (uint32_t i = 0; i < n; i++)
-        TIMED(g_samples, i, MemProtect((VirtAddr)big, 64 * PAGE, (i & 1) ? PROT_RW : PROT_READ));
+        TIMED(g_samples, i, ProtectMem((VirtAddr)big, 64 * PAGE, (i & 1) ? PROT_RW : PROT_READ));
     Report("mem protect 64p", n);
-    MemUnmap(big);
+    UnmapMem(big);
 }
 
 static void BlockEntry(Handle *port)
@@ -338,9 +338,9 @@ static void BlockEntry(Handle *port)
 
 void BenchTasks(void)
 {
-    Handle port = CreatePort();
-    uint8_t *stack = MemMapAnon(SERVER_STACK, 0, PROT_RW);
-    if (port < 0 || PtrIsErr(stack)) {
+    Handle port = SysCreatePort();
+    uint8_t *stack = MapAnonMem(SERVER_STACK, 0, PROT_RW);
+    if (port < 0 || IsErrPtr(stack)) {
         printf("task bench setup failed\n");
         return;
     }
@@ -353,26 +353,25 @@ void BenchTasks(void)
             printf("create task failed: %d\n", (int)t);
             return;
         }
-        TIMED(g_samples_b, i, TaskSetPriority(t, 1));
+        TIMED(g_samples_b, i, SetTaskPriority(t, 1));
         TIMED(g_samples_c, i,
-              TaskStart(t, (void *)BlockEntry, stack + SERVER_STACK, (Register)(VirtAddr)&port,
-                        0));
+              StartTask(t, (void *)BlockEntry, stack + SERVER_STACK, (Register)(VirtAddr)&port, 0));
         Yield();
-        TIMED(g_samples_d, i, TaskKill(t));
-        HandleClose(t);
+        TIMED(g_samples_d, i, KillTask(t));
+        SysCloseHandle(t);
     }
     Report("create task", n);
     ReportBuf("task set_priority (frozen)", g_samples_b, n);
     ReportBuf("task start", g_samples_c, n);
     ReportBuf("task kill (blocked)", g_samples_d, n);
-    HandleClose(port);
-    MemUnmap(stack);
+    SysCloseHandle(port);
+    UnmapMem(stack);
 }
 
 void BenchSpaces(void)
 {
-    uint8_t *src = MemMapAnon(INJECT_MAX_PAGES * PAGE, 0, PROT_RW);
-    if (PtrIsErr(src)) {
+    uint8_t *src = MapAnonMem(INJECT_MAX_PAGES * PAGE, 0, PROT_RW);
+    if (IsErrPtr(src)) {
         printf("space bench setup failed\n");
         return;
     }
@@ -387,13 +386,13 @@ void BenchSpaces(void)
         Handle obj = -1;
         if (pages[k]) {
             obj = CreateMem(pages[k], 0);
-            uint8_t *w = MemMap(obj, 0, PROT_RW);
-            if (obj < 0 || PtrIsErr(w)) {
+            uint8_t *w = MapMem(obj, 0, PROT_RW);
+            if (obj < 0 || IsErrPtr(w)) {
                 printf("injectobj setup failed\n");
                 return;
             }
             memcpy(w, src, pages[k] * PAGE);
-            MemUnmap(w);
+            UnmapMem(w);
         }
         for (uint32_t i = 0; i < n; i++) {
             Handle sp;
@@ -404,14 +403,14 @@ void BenchSpaces(void)
             }
             if (pages[k]) {
                 TIMED(g_samples_b, i,
-                      MemInjectObj(sp, obj, USER_ELF_BASE, 0, pages[k] * PAGE, PROT_RW));
+                      InjectMemObj(sp, obj, USER_ELF_BASE, 0, pages[k] * PAGE, PROT_RW));
             } else {
                 g_samples_b[i] = 0;
             }
-            TIMED(g_samples_c, i, HandleDestroy(sp));
+            TIMED(g_samples_c, i, DestroyHandle(sp));
         }
         if (obj >= 0)
-            HandleClose(obj);
+            SysCloseHandle(obj);
         snprintf(name, sizeof(name), "create space (%up mapped)", (unsigned)pages[k]);
         Report(name, n);
         if (pages[k]) {
@@ -436,8 +435,9 @@ void BenchSpaces(void)
                 break;
             Err rc;
             TIMED(g_samples_b, i,
-                  rc = MemInjectBytes(sp, USER_ELF_BASE, src, inj[k] * PAGE, PROT_READ | PROT_EXEC));
-            HandleDestroy(sp);
+                  rc =
+                      InjectMemBytes(sp, USER_ELF_BASE, src, inj[k] * PAGE, PROT_READ | PROT_EXEC));
+            DestroyHandle(sp);
             if (rc != ZUZU_OK) {
                 printf("injectbytes %up failed: %d\n", (unsigned)inj[k], (int)rc);
                 break;
@@ -456,17 +456,17 @@ void BenchSpaces(void)
     for (uint32_t i = 0; i < heavy; i++) {
         Handle sp = CreateSpace("speedtest-bench");
         Handle obj = CreateMem(16, 0);
-        uint8_t *w = MemMap(obj, 0, PROT_RW);
-        if (sp < 0 || obj < 0 || PtrIsErr(w))
+        uint8_t *w = MapMem(obj, 0, PROT_RW);
+        if (sp < 0 || obj < 0 || IsErrPtr(w))
             break;
         memcpy(w, src, 16 * PAGE);
-        MemUnmap(w);
+        UnmapMem(w);
         TIMED(g_samples, i,
-              MemInjectObj(sp, obj, USER_ELF_BASE, 0, 16 * PAGE, PROT_READ | PROT_EXEC));
-        HandleClose(obj);
-        HandleDestroy(sp);
+              InjectMemObj(sp, obj, USER_ELF_BASE, 0, 16 * PAGE, PROT_READ | PROT_EXEC));
+        SysCloseHandle(obj);
+        DestroyHandle(sp);
         got++;
     }
     ReportBuf("injectobj 16p (exec; fresh object)", g_samples, got);
-    MemUnmap(src);
+    UnmapMem(src);
 }

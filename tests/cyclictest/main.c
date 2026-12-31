@@ -87,12 +87,12 @@ static uint32_t ISqrt64(uint64_t v)
 
 static uint32_t MeasureKhz(uint32_t span_ms)
 {
-    uint64_t t1 = UptimeUs();
+    uint64_t t1 = GetUptimeUs();
     uint32_t c0 = ArchMeasure();
-    while (UptimeUs() - t1 < (uint64_t)span_ms * 1000u)
+    while (GetUptimeUs() - t1 < (uint64_t)span_ms * 1000u)
         ;
     uint32_t c1 = ArchMeasure();
-    uint64_t t2 = UptimeUs();
+    uint64_t t2 = GetUptimeUs();
     return (uint32_t)(((uint64_t)(c1 - c0) * 1000u) / (t2 - t1));
 }
 
@@ -212,7 +212,7 @@ static void Progress(uint32_t done, uint32_t n, uint64_t t0_us)
     Us(mx, sizeof(mx), g_max);
     Us(avg, sizeof(avg), (uint32_t)(g_sum / done));
     printf("  %llu min: %u/%u samples, avg %s us, max %s us, overruns %u\n",
-           (unsigned long long)((UptimeUs() - t0_us) / 60000000u), (unsigned)done, (unsigned)n,
+           (unsigned long long)((GetUptimeUs() - t0_us) / 60000000u), (unsigned)done, (unsigned)n,
            avg, mx, (unsigned)g_over);
 }
 
@@ -229,15 +229,15 @@ static uint32_t Measure(uint32_t n)
     g_early = 0;
     for (uint32_t i = 0; i < WARMUP; i++)
         Sleep(g_interval_ms);
-    uint64_t t0_us = UptimeUs();
+    uint64_t t0_us = GetUptimeUs();
     for (uint32_t i = 0; i < n; i++) {
-        uint64_t t0 = UptimeCounts();
+        uint64_t t0 = GetUptimeCounts();
         Sleep(g_interval_ms);
-        uint64_t d = UptimeCounts() - t0;
+        uint64_t d = GetUptimeCounts() - t0;
         /* A wake before the deadline is a timer bug, not zero latency: count it. */
         if (d < want)
             g_early++;
-        uint32_t v = (uint32_t)UptimeCountsTo(d > want ? d - want : 0, 1000000000u);
+        uint32_t v = (uint32_t)ConvertUptimeCounts(d > want ? d - want : 0, 1000000000u);
         if (i < g_cap)
             g_lat[i] = v;
         g_sum += v;
@@ -266,9 +266,9 @@ static void RunLoad(const Load *l, uint32_t n)
     uint32_t khz0 = MeasureKhz(20);
     uint32_t nw = LoadStart(l, g_per_kind, g_load_prio, g_workers, MAX_WORKERS);
     Sleep(SETTLE_MS);
-    uint64_t t0 = UptimeUs();
+    uint64_t t0 = GetUptimeUs();
     Measure(n);
-    uint64_t dt = UptimeUs() - t0;
+    uint64_t dt = GetUptimeUs() - t0;
     uint64_t ops = 0;
     for (uint32_t i = 0; i < nw; i++)
         ops += g_workers[i].ops;
@@ -393,10 +393,10 @@ int main(int argc, char **argv)
     size_t bytes = ((size_t)g_cap * sizeof(uint32_t) + PAGE - 1) & ~(size_t)(PAGE - 1);
     uint32_t nchunks = (n + TIMELINE_CHUNK - 1) / TIMELINE_CHUNK;
     size_t cbytes = ((size_t)nchunks * sizeof(uint32_t) + PAGE - 1) & ~(size_t)(PAGE - 1);
-    g_lat = MemMapAnon(bytes, 0, PROT_RW);
-    g_sorted = MemMapAnon(bytes, 0, PROT_RW);
-    g_chunk_max = MemMapAnon(cbytes, 0, PROT_RW);
-    if (PtrIsErr(g_lat) || PtrIsErr(g_sorted) || PtrIsErr(g_chunk_max)) {
+    g_lat = MapAnonMem(bytes, 0, PROT_RW);
+    g_sorted = MapAnonMem(bytes, 0, PROT_RW);
+    g_chunk_max = MapAnonMem(cbytes, 0, PROT_RW);
+    if (IsErrPtr(g_lat) || IsErrPtr(g_sorted) || IsErrPtr(g_chunk_max)) {
         printf("cyclictest: no memory for %u samples\n", (unsigned)n);
         return 1;
     }
@@ -408,7 +408,7 @@ int main(int argc, char **argv)
     if (out && OutOpen(Absolute(out, pathbuf, sizeof(pathbuf))) != 0)
         printf("cyclictest: continuing without output file\n");
 
-    Err pe = TaskSetPriority(-1, g_prio);
+    Err pe = SetTaskPriority(-1, g_prio);
     if (pe != ZUZU_OK) {
         printf("cyclictest: cannot run at priority %u: %d\n", (unsigned)g_prio, (int)pe);
         return 1;
@@ -435,10 +435,10 @@ int main(int argc, char **argv)
     OutMeta("workers_per_kind", "%u", (unsigned)g_per_kind);
     OutMeta("counter_hz", "%llu",
             (unsigned long long)((const volatile Syspage *)SYSPAGE)->counter_freq);
-    OutMeta("uptime_ms", "%llu", (unsigned long long)UptimeMs());
+    OutMeta("uptime_ms", "%llu", (unsigned long long)GetUptimeMs());
     OutMeta("raw", "%u", g_raw ? 1u : 0u);
 
-    uint64_t t0 = UptimeUs();
+    uint64_t t0 = GetUptimeUs();
     for (uint32_t k = 0; k < LoadCount(); k++) {
         const Load *l = LoadAt(k);
         if (only && !InList(only, l->name))
@@ -456,8 +456,8 @@ int main(int argc, char **argv)
         }
     }
     OutSection("end");
-    OutMeta("total_ms", "%llu", (unsigned long long)((UptimeUs() - t0) / 1000));
-    printf("cyclictest: done in %llu ms\n", (unsigned long long)((UptimeUs() - t0) / 1000));
+    OutMeta("total_ms", "%llu", (unsigned long long)((GetUptimeUs() - t0) / 1000));
+    printf("cyclictest: done in %llu ms\n", (unsigned long long)((GetUptimeUs() - t0) / 1000));
     OutClose();
     return 0;
 }

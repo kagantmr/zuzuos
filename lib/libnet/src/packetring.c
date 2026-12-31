@@ -3,69 +3,52 @@
  * @brief Single-producer, single-consumer frame ring.
  */
 
+#include <cpu/barrier.h>
 #include <net/packetring.h>
-#include <zuzu/err.h>
+#include <string.h>
 
-int PacketRingPush(NicRing *r, void *src, uint16_t len)
+/** @brief Keeps an index inside the ring, whatever the other side wrote. */
+#define SLOT(i) ((i) % NIC_RING_DEPTH)
+
+Err PushPacket(NicRing *r, const void *src, uint32_t len)
 {
     if (!r || !src || len > NIC_FRAME_SIZE)
         return ERR_OVERFLOW;
-
-    if (!((r->head + 1) % NIC_RING_DEPTH == r->tail)) {
-        r->slots[r->head].len = len;
-        memcpy(r->slots[r->head].data, src, len);
-        ArchDmb();
-        r->head = (r->head + 1) % NIC_RING_DEPTH;
-        return 0;
-    }
-    return ERR_BUFFULL;
+    NicFrame *f = ReservePacket(r);
+    if (!f)
+        return ERR_BUFFULL;
+    f->len = len;
+    memcpy(f->data, src, len);
+    CommitPacket(r);
+    return ZUZU_OK;
 }
 
-int PacketRingPop(NicFrame *dst, NicRing *r)
+NicFrame *ReservePacket(NicRing *r)
 {
-    if (!dst || !r)
-        return ERR_BADARG;
-
-    if (r->head != r->tail) {
-        ArchDmb();
-        uint16_t len = r->slots[r->tail].len;
-        if (len > NIC_FRAME_SIZE) {
-            r->tail = (r->tail + 1) % NIC_RING_DEPTH;
-            return ERR_OVERFLOW;
-        }
-
-        dst->len = len;
-        memcpy(dst->data, r->slots[r->tail].data, len);
-        ArchDmb();
-        r->tail = (r->tail + 1) % NIC_RING_DEPTH;
-        return 0;
-    }
-    return ERR_BUFEMPTY;
-}
-
-NicFrame *PacketRingReserve(NicRing *r)
-{
-    if (!r || (r->head + 1) % NIC_RING_DEPTH == r->tail)
+    if (!r || SLOT(r->head + 1) == SLOT(r->tail))
         return NULL;
-    return &r->slots[r->head];
+    return &r->slots[SLOT(r->head)];
 }
 
-void PacketRingCommit(NicRing *r)
+void CommitPacket(NicRing *r)
 {
     ArchDmb();
-    r->head = (r->head + 1) % NIC_RING_DEPTH;
+    r->head = SLOT(r->head + 1);
 }
 
-NicFrame *PacketRingPeek(NicRing *r)
+NicFrame *PeekPacket(NicRing *r)
 {
-    if (!r || r->head == r->tail)
+    if (!r)
+        return NULL;
+    uint32_t tail = SLOT(r->tail);
+    if (SLOT(r->head) == tail)
         return NULL;
     ArchDmb();
-    return &r->slots[r->tail];
+    return &r->slots[tail];
 }
 
-void PacketRingConsume(NicRing *r)
+void ConsumePacket(NicRing *r)
 {
     ArchDmb();
-    r->tail = (r->tail + 1) % NIC_RING_DEPTH;
+    r->tail = SLOT(r->tail + 1);
 }

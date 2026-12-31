@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <zuzu/env.h>
-#include <zuzu/stdio_core.h>
+#include <tty/stdio.h>
 #include <util/path.h>
 
 /** @brief The startup file, relative to $HOME, run before the first prompt. */
@@ -23,18 +23,18 @@ static void RunRc(void)
     const char *home = VarGet("HOME");
     char rel[PATH_MAX_LEN], path[PATH_MAX_LEN];
     if (snprintf(rel, sizeof(rel), "%s/%s", home ? home : "/", RC_FILE) < (int)sizeof(rel) &&
-        PathResolve("/", rel, path, sizeof(path)))
+        ResolvePath("/", rel, path, sizeof(path)))
         ShSource(path);
 }
 
 /** @brief Releases the file service connection at exit. */
-static void __attribute__((destructor)) ShellDetachFsd(void) { FsdDetach(ShFsd()); }
+static void __attribute__((destructor)) ShellDetachFsd(void) { DisconnectFs(ShFsd()); }
 
 /** @brief Exports every variable the shell was started with. */
 static void ImportEnv(void)
 {
     for (uint32_t i = 0;; i++) {
-        const char *e = EnvAt(i);
+        const char *e = GetEnvAt(i);
         if (!e)
             break;
         const char *eq = strchr(e, '=');
@@ -56,7 +56,7 @@ int main(int argc, char **argv)
     if (argc >= 2) {
         /* zzsh <script>: run a file and leave; no terminal editing needed. */
         char path[PATH_MAX_LEN];
-        if (!PathResolve(g_cwd, argv[1], path, sizeof(path)) || !ShEnsureFsd()) {
+        if (!ResolvePath(g_cwd, argv[1], path, sizeof(path)) || !ShEnsureFsd()) {
             printf("zzsh: %s: cannot open\n", argv[1]);
             return 1;
         }
@@ -72,8 +72,8 @@ int main(int argc, char **argv)
     if (stdio_open_tty() != 0)
         return 1;
     g_interactive = true;
-    if (!VarGet("TTY") && StdioTtyAlias()[0])
-        VarExport("TTY", StdioTtyAlias());
+    if (!VarGet("TTY") && GetStdioTtyAlias()[0])
+        VarExport("TTY", GetStdioTtyAlias());
 
     printf("%s", ANSI_BOLD ANSI_CYAN "zzsh " ZZSH_VER "\n" ANSI_RESET);
     RunRc();

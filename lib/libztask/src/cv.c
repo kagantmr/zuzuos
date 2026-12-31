@@ -8,40 +8,40 @@
 #include <ztask/sem.h>
 #include <ztask/zone.h>
 
-Err CondVarInit(CondVariable *cv)
+Err InitCondVar(CondVariable *cv)
 {
     atomic_store(&cv->seq, 0);
     atomic_store(&cv->waiters, 0);
-    return SemInit(&cv->sem, 0);
+    return InitSem(&cv->sem, 0);
 }
 
-Err CondVarDestroy(CondVariable *cv) { return SemDestroy(&cv->sem); }
+Err DestroyCondVar(CondVariable *cv) { return DestroySem(&cv->sem); }
 
-Err CondVarWait(CondVariable *cv, Zone *z)
+Err WaitCondVar(CondVariable *cv, Zone *z)
 {
     uint32_t ticket = atomic_load(&cv->seq);
     atomic_fetch_add(&cv->waiters, 1);
-    ZoneExit(z);
+    ExitZone(z);
     while (atomic_load(&cv->seq) == ticket)
-        SemWait(&cv->sem);
+        WaitSem(&cv->sem);
     atomic_fetch_sub(&cv->waiters, 1);
-    ZoneEnter(z);
+    EnterZone(z);
     return ZUZU_OK;
 }
 
-Err CondVarSignal(CondVariable *cv)
+Err SignalCondVar(CondVariable *cv)
 {
     atomic_fetch_add(&cv->seq, 1);
     if (atomic_load(&cv->waiters) > 0)
-        SemPost(&cv->sem);
+        PostSem(&cv->sem);
     return ZUZU_OK;
 }
 
-Err CondVarBroadcast(CondVariable *cv)
+Err BroadcastCondVar(CondVariable *cv)
 {
     atomic_fetch_add(&cv->seq, 1);
     int n = atomic_load(&cv->waiters);
     for (int i = 0; i < n; i++)
-        SemPost(&cv->sem);
+        PostSem(&cv->sem);
     return ZUZU_OK;
 }

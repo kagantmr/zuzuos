@@ -13,7 +13,11 @@ netbench
 cat
 ls
 rm
+mkdir
 logs
 grep
 logger
+rndstat
 nc
+cxxtest
+cxxhost

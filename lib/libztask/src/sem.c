@@ -9,32 +9,32 @@
 #include <zuzu/tls.h>
 #include <zuzu/zuzu.h>
 
-Err SemInit(Semaphore *s, int initial_count)
+Err InitSem(Semaphore *s, int initial_count)
 {
     s->count = initial_count;
-    s->event = CreateEvent();
+    s->event = SysCreateEvent();
     if (s->event < 0) {
         return s->event;
     }
     return ZUZU_OK;
 }
 
-Err SemDestroy(Semaphore *s)
+Err DestroySem(Semaphore *s)
 {
-    if (HandleDestroy(s->event) != ZUZU_OK)
+    if (DestroyHandle(s->event) != ZUZU_OK)
         return ERR_BUSY;
     s->count = 0;
     return ZUZU_OK;
 }
 
-Err SemPost(Semaphore *s)
+Err PostSem(Semaphore *s)
 {
     atomic_fetch_add(&s->count, 1);
     Signal(s->event, 1, false);
     return ZUZU_OK;
 }
 
-Err SemWait(Semaphore *s)
+Err WaitSem(Semaphore *s)
 {
     while (1) {
         int expected = atomic_load(&s->count);

@@ -6,7 +6,7 @@
  * @brief Minimal opendir/readdir/closedir for tier-2 (newlib) programs.
  *
  * newlib's own <dirent.h> refuses to build on this target, so this header
- * shadows it. lib/posix/dirent.c implements it with FsdReadDir().
+ * shadows it. lib/posix/dirent.c implements it with ReadDirectory().
  */
 
 #ifdef __cplusplus
@@ -19,7 +19,7 @@ typedef struct DIR DIR;
 /** @brief One directory entry. */
 struct dirent {
     unsigned char d_type; /**< An FsdFileType. */
-    char d_name[56];      /**< NUL-terminated name, as in FsdDirEntry. */
+    char d_name[256];     /**< NUL-terminated name, as in FsdDirEntry. */
 };
 
 /**

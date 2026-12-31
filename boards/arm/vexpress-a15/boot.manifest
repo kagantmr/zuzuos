@@ -1,8 +1,8 @@
 # zuzu initrd boot manifest v3
 # format: <program>|<role>[:flags][|<service-path>[|<args>]]
-# args: space-separated argv after the program name; an empty service-path (||) awaits nothing
+# args: space-separated argv after the program name and an empty service-path (||) awaits nothing
 # a service-path is awaited in nsvc before any "late" entry is spawned
-# role: none, file   flags: late, prio=N, maxprio=N (comma separated)
+# role: none, file   flags: late, restart, prio=N, maxprio=N (comma separated)
 # "file" is packed into the initrd but never spawned.
 
 bin/rootsvc
@@ -10,22 +10,22 @@ bin/rootsvc
 bin/logsvc|none:prio=2,maxprio=2|/svc/log
 bin/ttysvc|none:prio=2,maxprio=2|/svc/tty
 # bin/pl011drv|none:prio=2,maxprio=2
-bin/pl111drv|none:prio=1,maxprio=1
+bin/pl111drv|none:prio=1,maxprio=1,restart
 bin/gfxsvc|none:prio=1,maxprio=1|/svc/gfx
 bin/fbcons|none:prio=1,maxprio=1|/svc/fbcons
-bin/pl050drv|none:late,prio=3,maxprio=3
-bin/pl181drv|none:prio=3,maxprio=3|/dev/mmc0
+bin/pl050drv|none:late,prio=3,maxprio=3,restart
+bin/pl181drv|none:prio=3,maxprio=3,restart|/dev/mmc0
 bin/fsd|none:prio=3,maxprio=3|/svc/fsd
-bin/lan9118drv|none:prio=5,maxprio=5
-bin/netd|none:prio=4,maxprio=4|/svc/netd|pwire0=192.168.50.1/24
+bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
+bin/lan9118drv|none:prio=5,maxprio=5,restart
+bin/netd|none:prio=4,maxprio=4|/svc/netd
+bin/timesvc|none:prio=2,maxprio=2|/svc/time
 bin/wm|none:late,prio=1,maxprio=1|/svc/wm
 bin/panel|none:late,prio=1,maxprio=1
 bin/desktop|none:late,prio=1,maxprio=1
-bin/zzsh|none:late,respawn
+bin/zzsh|none:late
 bin/zzsh|none:late||/system/startup
 bin/logsave|none:late
 
-# Everything else is spawned from the SD card: see services.manifest.
-
-# Syscall regression suite (user/test_apps/zztest). Noisy: it faults kittens on purpose.
+# Syscall regression suite (user/test_apps/zztest). Beware that it is noisy
 # bin/zztest|none

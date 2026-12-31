@@ -96,7 +96,7 @@ cmake --build build/hello
 | BSP: Graphics stack & KMI drivers   | done    | zuzuOS v0.8                   |
 | Raspberry Pi 4: Ethernet (GENET)    | done    | zuzuOS v0.8                   |
 | Network stack: multiple devices     | done    | zuzuOS v0.8                   |
-| Resurrection: Driver crash recovery | pending | zuzuOS v0.8                   |
+| Resurrection: Driver crash recovery | done    | zuzuOS v0.8                   |
 | Resurrection: Full crash recovery   | pending | zuzuOS v0.9                   | 
 | User: full user acct support        | pending | zuzuOS v1.0 Sherbet           |  
 
@@ -106,6 +106,7 @@ cmake --build build/hello
 | Component   | Location                   | License       | Upstream                                           |
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
+| Monocypher  | `vendor/monocypher/`       | CC0 / BSD-2   | [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher) (4.0.2) |
 | FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
 
 ## Credits

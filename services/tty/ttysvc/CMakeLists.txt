@@ -1,3 +1,5 @@
 zuzu_add_program(ttysvc
-  LIBS zuzu::util
-  SOURCES main.c)
+  LIBS zuzu::msg zuzu::util
+  SOURCES
+    main.c
+    route.c)

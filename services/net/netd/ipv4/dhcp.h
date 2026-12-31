@@ -58,7 +58,7 @@ _Static_assert(sizeof(DhcpMsg) == 240, "DhcpMsg size");
 
 #define DHCP_FLAG_BROADCAST 0x8000 /* tell server to broadcast replies */
 
-/* retransmit policy, mirrors DNS's tick-driven backoff */
+/* retransmit policy */
 #define DHCP_TIMEOUT_MS 500       /* per-attempt timeout before retransmit */
 #define DHCP_MAX_RETRIES 5        /* retransmits before restarting the DORA */
 #define DHCP_RENEW_RETRY_MS 10000 /* gap between renew/rebind retransmits */
