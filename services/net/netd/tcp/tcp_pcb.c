@@ -33,13 +33,19 @@ static void TcpBufFree(uint8_t **buf, size_t size)
 
 static bool TcpBufAllocFit(uint8_t **buf, size_t *size)
 {
-    if (TcpBufAlloc(buf, *size))
+    if (*buf)
         return true;
-    if (*size <= TCP_BUF_MIN)
-        return false;
-    if (!TcpBufAlloc(buf, TCP_BUF_MIN))
-        return false;
-    *size = TCP_BUF_MIN;
+    /* At most a third of what is left, so a few connections cannot starve the next ones. The
+     * first still gets both buffers at full size. */
+    size_t fit = *size;
+    while (fit > TCP_BUF_MIN && fit > (TCP_BUF_BUDGET - buf_used) / 3)
+        fit /= 2;
+    if (!TcpBufAlloc(buf, fit)) {
+        fit = TCP_BUF_MIN;
+        if (!TcpBufAlloc(buf, fit))
+            return false;
+    }
+    *size = fit;
     return true;
 }
 
