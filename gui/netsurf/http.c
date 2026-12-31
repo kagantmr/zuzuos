@@ -1,10 +1,10 @@
 /**
  * @file
- * @brief NetSurf's http: fetcher on zuzuOS sockets: HTTP/1.0 GET and POST, no TLS.
+ * @brief NetSurf's http: and https: fetcher on zuzuOS sockets: HTTP/1.0 GET and POST.
  *
- * Each fetch walks resolve, connect, send, headers and body from the fetcher's poll. Connecting
- * waits up to CONNECT_WAIT_MS inside the poll; every other step reads or writes only what is
- * ready. https: URLs are taken too, and answered with an error page.
+ * Each fetch walks resolve, connect, handshake (https: only), send, headers and body from the
+ * fetcher's poll. Connecting waits up to CONNECT_WAIT_MS inside the poll; every other step reads
+ * or writes only what is ready.
  */
 
 #include <stdbool.h>
@@ -25,6 +25,7 @@
 #include "utils/useragent.h"
 
 #include <net/socket.h>
+#include <tls/tls.h>
 #include <zuzu/uptime.h>
 
 #include "zuzu_netsurf.h"
@@ -35,14 +36,11 @@
 #define READ_CHUNK 4096U
 #define READS_PER_POLL 16U
 #define MULTIPART_BOUNDARY "----zuzuOSNetSurfBoundary7f3a"
-#define NO_TLS_MESSAGE                                                                             \
-    "zuzuOS cannot open secure (https) pages. Try the same address with http://, or search "       \
-    "with http://frogfind.com, which serves plain copies of https sites."
 
 typedef enum {
-    ST_NO_TLS,
     ST_RESOLVE,
     ST_CONNECT,
+    ST_HANDSHAKE,
     ST_SEND,
     ST_HEADERS,
     ST_BODY,
@@ -68,8 +66,12 @@ typedef struct HttpFetch {
 
     char *request;
     size_t request_len;
+    size_t request_sent;
 
     int sock;
+    bool secure;
+    TlsConn *tls;
+    char tls_error[200];
     State state;
     bool started;
     bool aborted;
@@ -175,7 +177,7 @@ static bool BuildRequest(HttpFetch *f, const char *post_urlenc,
     free(target);
 
     char host[300];
-    if (f->port == 80)
+    if (f->port == (f->secure ? 443 : 80))
         snprintf(host, sizeof(host), "%s", f->host);
     else
         snprintf(host, sizeof(host), "%s:%u", f->host, f->port);
@@ -421,13 +423,35 @@ static bool Received(HttpFetch *f, const uint8_t *p, size_t n)
     return more;
 }
 
+static bool FailTls(HttpFetch *f)
+{
+    snprintf(f->tls_error, sizeof(f->tls_error), "%s", GetTlsErrorText(f->tls));
+    return Fail(f, f->tls_error);
+}
+
+static int ConnSend(HttpFetch *f, const void *buf, size_t len)
+{
+    if (!f->tls) {
+        Err rc = SendSocket(f->sock, buf, (uint32_t)len);
+        return rc == ZUZU_OK ? (int)len : rc;
+    }
+    int n = SendTls(f->tls, buf, len);
+    return n == ERR_TIMEOUT ? 0 : n;
+}
+
+static int ConnRecv(HttpFetch *f, void *buf, size_t cap)
+{
+    if (f->tls)
+        return RecvTls(f->tls, buf, cap);
+    uint32_t n;
+    Err rc = RecvSocket(f->sock, buf, (uint32_t)cap, &n, TIMEOUT_POLL);
+    return rc == ZUZU_OK ? (int)n : rc;
+}
+
 static bool Step(HttpFetch *f)
 {
     uint64_t now = GetUptimeMs();
     switch (f->state) {
-    case ST_NO_TLS:
-        return Fail(f, NO_TLS_MESSAGE);
-
     case ST_RESOLVE:
         switch (ResolverLookup(f->host, &f->ip)) {
         case RESOLVE_DONE:
@@ -446,25 +470,47 @@ static bool Step(HttpFetch *f)
         if (ConnectSocket(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
             return Fail(f, "Could not connect to the server");
         f->state = ST_SEND;
-        f->last_progress = now;
+        if (f->secure) {
+            const char *why;
+            f->tls = OpenTls(f->sock, f->host, &why);
+            if (!f->tls)
+                return Fail(f, why);
+            f->state = ST_HANDSHAKE;
+        }
+        f->last_progress = GetUptimeMs();
         return true;
 
-    case ST_SEND:
-        if (SendSocket(f->sock, f->request, (uint32_t)f->request_len) != ZUZU_OK)
-            return Fail(f, "The connection failed while sending");
-        f->state = ST_HEADERS;
+    case ST_HANDSHAKE: {
+        Err rc = HandshakeTls(f->tls);
+        if (rc == ERR_TIMEOUT)
+            return now - f->last_progress > IDLE_LIMIT_MS ? Fail(f, "The server stopped responding")
+                                                          : true;
+        if (rc != ZUZU_OK)
+            return FailTls(f);
+        f->state = ST_SEND;
         f->last_progress = now;
         return true;
+    }
+
+    case ST_SEND: {
+        int n = ConnSend(f, f->request + f->request_sent, f->request_len - f->request_sent);
+        if (n < 0)
+            return Fail(f, "The connection failed while sending");
+        f->request_sent += (size_t)n;
+        if (f->request_sent == f->request_len)
+            f->state = ST_HEADERS;
+        f->last_progress = now;
+        return true;
+    }
 
     case ST_HEADERS:
     case ST_BODY: {
         uint8_t buf[READ_CHUNK];
         for (uint32_t i = 0; i < READS_PER_POLL; i++) {
-            uint32_t n;
-            Err rc = RecvSocket(f->sock, buf, sizeof(buf), &n, TIMEOUT_POLL);
-            if (rc == ERR_TIMEOUT)
+            int n = ConnRecv(f, buf, sizeof(buf));
+            if (n == ERR_TIMEOUT)
                 break;
-            if (rc != ZUZU_OK)
+            if (n < 0)
                 return f->state == ST_BODY && f->left < 0 && !f->chunked
                            ? Finish(f)
                            : Fail(f, "The connection failed while receiving");
@@ -474,7 +520,7 @@ static bool Step(HttpFetch *f)
                 return Finish(f);
             }
             f->last_progress = now;
-            if (!Received(f, buf, n))
+            if (!Received(f, buf, (size_t)n))
                 return false;
             if (f->state == ST_BODY && BodyDone(f))
                 return Finish(f);
@@ -492,6 +538,8 @@ static bool Step(HttpFetch *f)
 
 static void Close(HttpFetch *f)
 {
+    CloseTls(f->tls);
+    f->tls = NULL;
     if (f->sock >= 0) {
         CloseSocket(f->sock);
         f->sock = -1;
@@ -529,15 +577,12 @@ static void *HttpSetup(struct fetch *parent, nsurl *url, bool only_2xx, bool dow
     f->state = ST_RESOLVE;
 
     lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
-    bool tls = false;
     if (scheme) {
-        lwc_string_caseless_isequal(scheme, corestring_lwc_https, &tls);
+        lwc_string_caseless_isequal(scheme, corestring_lwc_https, &f->secure);
         lwc_string_unref(scheme);
     }
-    if (tls) {
-        f->state = ST_NO_TLS;
-        return f;
-    }
+    if (f->secure)
+        f->port = 443;
 
     lwc_string *host = nsurl_get_component(url, NSURL_HOST);
     if (host) {
@@ -615,7 +660,7 @@ static void HttpPoll(lwc_string *scheme)
 }
 
 /**
- * @brief Registers the http: fetcher with NetSurf; called from fetcher_init().
+ * @brief Registers the http: and https: fetcher with NetSurf; called from fetcher_init().
  *
  * @return NSERROR_OK, or why registering failed.
  */
