@@ -1,5 +1,4 @@
-#include <zgfx/lv_win.h>
-#include <zgfx/zz_theme.h>
+#include "diag.h"
 
 #include <zuzu/syspage.h>
 
@@ -32,7 +31,7 @@ static void Sample(lv_timer_t *timer)
     lv_chart_set_next_value(g_chart, g_series, (int32_t)(used / 1024U));
 }
 
-static void Build(lv_obj_t *parent)
+void BuildMemory(lv_obj_t *parent)
 {
     const Syspage *sp = (const Syspage *)SYSPAGE;
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
@@ -84,18 +83,7 @@ static void Build(lv_obj_t *parent)
     lv_timer_create(Sample, 1000, NULL);
 }
 
-static void Rethemed(void)
+void RethemeMemory(void)
 {
     lv_chart_set_series_color(g_chart, g_series, GetZzColor(GetZzTheme()->accent));
-}
-
-int main(void)
-{
-    WinSpec spec = {.width = 760, .height = 540, .layer = WM_LAYER_NORMAL, .title = "Memory"};
-    if (OpenLvWin(&spec) != ZUZU_OK)
-        return 1;
-    Build(CreateZzRoot());
-    SetLvWinThemeHandler(Rethemed);
-    RunLvWin();
-    return 0;
 }

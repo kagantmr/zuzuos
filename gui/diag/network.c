@@ -1,5 +1,4 @@
-#include <zgfx/lv_win.h>
-#include <zgfx/zz_theme.h>
+#include "diag.h"
 
 #include <net/config.h>
 #include <string.h>
@@ -164,7 +163,7 @@ static lv_obj_t *Legend(lv_obj_t *parent, const char *text)
     return label;
 }
 
-static void Rethemed(void)
+void RethemeNetwork(void)
 {
     const Theme *t = GetZzTheme();
     lv_obj_set_style_text_color(g_rx_legend, GetZzColor(t->good), 0);
@@ -173,7 +172,7 @@ static void Rethemed(void)
     lv_chart_set_series_color(g_chart, g_tx, GetZzColor(t->accent));
 }
 
-static void Build(lv_obj_t *parent)
+void BuildNetwork(lv_obj_t *parent)
 {
     g_have_prev = false;
     g_bytes = false;
@@ -237,21 +236,10 @@ static void Build(lv_obj_t *parent)
     lv_obj_set_style_size(g_chart, 0, 0, LV_PART_INDICATOR);
     g_rx = lv_chart_add_series(g_chart, GetZzColor(GetZzTheme()->good), LV_CHART_AXIS_PRIMARY_Y);
     g_tx = lv_chart_add_series(g_chart, GetZzColor(GetZzTheme()->accent), LV_CHART_AXIS_PRIMARY_Y);
-    Rethemed();
+    RethemeNetwork();
     lv_chart_set_all_values(g_chart, g_rx, LV_CHART_POINT_NONE);
     lv_chart_set_all_values(g_chart, g_tx, LV_CHART_POINT_NONE);
 
     Sample(NULL);
     lv_timer_create(Sample, 1000, NULL);
-}
-
-int main(void)
-{
-    WinSpec spec = {.width = 900, .height = 620, .layer = WM_LAYER_NORMAL, .title = "Netdiag"};
-    if (OpenLvWin(&spec) != ZUZU_OK)
-        return 1;
-    Build(CreateZzRoot());
-    SetLvWinThemeHandler(Rethemed);
-    RunLvWin();
-    return 0;
 }

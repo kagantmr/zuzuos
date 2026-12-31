@@ -2,6 +2,7 @@
 #include <zgfx/zz_theme.h>
 
 #include <fs/fsd_client.h>
+#include <litter/litter.h>
 #include <string.h>
 #include <util/spawn.h>
 #include <zuzu/zuzu.h>
@@ -15,6 +16,9 @@
 #define GLYPH_BOX 36
 #define FIRST_CHILD_BIT 10
 #define MAX_CHILDREN 16
+#define LITTER_CLEAN 0xb0a8a2
+#define LITTER_FULL 0xe2c64c
+#define LITTER_CHECK_MS 2000
 #define SETUP_DONE_PATH "/settings/setup"
 
 typedef struct {
@@ -30,14 +34,15 @@ typedef struct {
 } Child;
 
 static const Program k_programs[] = {
-    {"Files", LV_SYMBOL_DIRECTORY, 0xf2c94c, "/bin/files"},
-    {"Web", LV_SYMBOL_GPS, 0x6ec6f0, "/bin/netsurf"},
-    {"Terminal", LV_SYMBOL_KEYBOARD, 0xd8d8d8, "/bin/term"},
-    {"Network", LV_SYMBOL_WIFI, 0x6ec6f0, "/bin/netdiag"},
-    {"Memory", LV_SYMBOL_SD_CARD, 0x9ccc65, "/bin/memory"},
-    {"Logs", LV_SYMBOL_LIST, 0xf0f0f0, "/bin/logview"},
-    {"Appearance", LV_SYMBOL_IMAGE, 0xf2a65a, "/bin/appearance"},
+    {"Filebox", LV_SYMBOL_DIRECTORY, 0xf2c94c, "/bin/files"},
+    {"NetSurf", LV_SYMBOL_GPS, 0xd5cbc4, "/bin/netsurf"},
+    {"zzsh", LV_SYMBOL_KEYBOARD, 0xd8d8d8, "/bin/term"},
+    {"Pictures", LV_SYMBOL_IMAGE, 0x7fc8a9, "/bin/viewer"},
+    {"Mines", LV_SYMBOL_WARNING, 0xef6a5a, "/bin/mines"},
+    {"Diagnostics", LV_SYMBOL_WIFI, 0x9ccc65, "/bin/diag"},
+    {"Settings", LV_SYMBOL_SETTINGS, 0xf2a65a, "/bin/settings"},
     {"Welcome", LV_SYMBOL_HOME, 0xf2b324, "/bin/oobe"},
+    {"Litterbox", LV_SYMBOL_TRASH, LITTER_CLEAN, "/bin/litterbox"},
 };
 
 #define PROGRAMS (sizeof(k_programs) / sizeof(k_programs[0]))
@@ -47,6 +52,7 @@ static FsdConn g_fsd;
 static bool g_fsd_up;
 static lv_obj_t *g_cells[PROGRAMS];
 static lv_obj_t *g_names[PROGRAMS];
+static lv_obj_t *g_litter;
 static int g_selected = -1;
 
 static void ReapChild(uint32_t slot)
@@ -128,18 +134,31 @@ static void Launch(const char *path)
 static void Paint(void)
 {
     const Theme *t = GetZzTheme();
-    lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, GetZzColor(t->desktop), 0);
+    bool glass = t->shape == THEME_SHAPE_GLASS;
+    lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_TRANSP, 0);
     for (int i = 0; i < (int)PROGRAMS; i++) {
         bool on = i == g_selected;
-        lv_obj_set_style_bg_opa(g_names[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_color(g_names[i], GetZzColor(t->title), 0);
-        lv_obj_set_style_text_color(g_names[i], GetZzColor(on ? t->title_text : t->desktop_text),
-                                    0);
-        lv_obj_set_style_outline_width(g_names[i], on ? 1 : 0, 0);
+        lv_obj_set_state(g_names[i], LV_STATE_CHECKED, on);
+        lv_obj_set_style_radius(g_names[i], glass ? 6 : 0, 0);
+        lv_obj_set_style_bg_opa(g_names[i], glass ? 90 : LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(g_names[i], GetZzColor(glass ? 0 : t->desktop), 0);
+        lv_obj_set_style_text_color(g_names[i], GetZzColor(t->desktop_text), 0);
+        lv_obj_set_style_outline_width(g_names[i], on && !glass ? 1 : 0, 0);
         lv_obj_set_style_outline_color(g_names[i], GetZzColor(t->accent), 0);
         lv_obj_set_style_outline_pad(g_names[i], 0, 0);
     }
+}
+
+/** @brief Colours the Litterbox by whether there is something in it. */
+static void CheckLitter(lv_timer_t *timer)
+{
+    (void)timer;
+    static int full = -1;
+    int now = FsdUp() && !IsLitterEmpty(&g_fsd);
+    if (now == full)
+        return;
+    full = now;
+    lv_obj_set_style_text_color(g_litter, GetZzColor(now ? LITTER_FULL : LITTER_CLEAN), 0);
 }
 
 static void Select(int i)
@@ -166,9 +185,9 @@ static void Background(lv_event_t *e)
 static void Build(void)
 {
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(scr, 6, 0);
     lv_obj_set_style_pad_bottom(scr, PANEL_H + 6, 0);
+    lv_obj_set_style_pad_column(scr, 0, 0);
     lv_obj_set_scrollable(scr, false);
     lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN_WRAP);
     lv_obj_add_event_cb(scr, Background, LV_EVENT_PRESSED, NULL);
@@ -193,10 +212,13 @@ static void Build(void)
         lv_obj_set_style_text_align(glyph, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(glyph, GetZzColor(p->color), 0);
         lv_label_set_text(glyph, p->symbol);
+        if (strcmp(p->path, "/bin/litterbox") == 0)
+            g_litter = glyph;
 
         lv_obj_t *name = lv_label_create(cell);
         lv_label_set_text(name, p->name);
-        lv_obj_set_style_pad_hor(name, 2, 0);
+        lv_obj_set_style_pad_hor(name, 4, 0);
+        AddZzSelectable(name);
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         g_cells[i] = cell;
         g_names[i] = name;
@@ -226,6 +248,8 @@ int main(void)
         SetLvWinWakeHandler(FIRST_CHILD_BIT + i, k_reapers[i]);
     SetLvWinThemeHandler(Paint);
     Build();
+    CheckLitter(NULL);
+    lv_timer_create(CheckLitter, LITTER_CHECK_MS, NULL);
     FirstBoot();
     RunLvWin();
     return 0;
