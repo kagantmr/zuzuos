@@ -7,6 +7,7 @@
 #include <log/client.h>
 #include <malloc.h>
 #include <msg/client.h>
+#include <proto/mon.h>
 #include <stdio.h>
 #include <string.h>
 #include <util/log.h>
@@ -81,14 +82,14 @@ static bool WantsRestart(const Kitten *k)
     return k->death != DEATH_EXIT || (k->value != ZUZU_OK && k->value != ERR_NOENT);
 }
 
-/** @brief Whether a program with the same base name as @p path runs. */
-static bool KittenNamed(const char *path)
+/** @brief The program with the same base name as @p path, or NULL. */
+static const Kitten *FindKitten(const char *path)
 {
     for (const Kitten *k = g_kittens; k; k = k->next) {
         if (strcmp(BaseName(k->path), BaseName(path)) == 0)
-            return true;
+            return k;
     }
-    return false;
+    return NULL;
 }
 
 /** @brief Starts a kitten from its stored image. */
@@ -116,7 +117,7 @@ static Err OnStart(Request *r, const void *msg)
 {
     (void)r;
     const MonProgram *p = ((const MonStartRequest *)msg)->program;
-    if (p->unique && KittenNamed(p->path))
+    if (p->unique && FindKitten(p->path))
         return ERR_DUPLICATE;
 
     size_t path_size = strlen(p->path) + 1;
@@ -283,6 +284,52 @@ static void OnClaim(void *ctx)
         SetLoopTimer(&g_loop, &g_claim_timer, CLAIM_RETRY_MS, OnClaim, ctx);
 }
 
+#ifdef CONFIG_CRASH_TOOL
+static char g_crash_name[MON_NAME_MAX];
+static LoopTimer g_crash_timer;
+
+/** @brief Timer callback: kills the chosen driver. */
+static void OnCrashTimer(void *ctx)
+{
+    (void)ctx;
+    const Kitten *k = FindKitten(g_crash_name);
+    if (k && k->running)
+        KillTask(k->task);
+}
+
+/** @brief Handles MON_CRASH. */
+static Err OnCrash(Request *r, const void *msg)
+{
+    (void)r;
+    const MonCrashRequest *req = msg;
+    if (strnlen(req->name, sizeof(req->name)) == sizeof(req->name))
+        return ERR_BADARG;
+    const Kitten *k = FindKitten(req->name);
+    if (!k)
+        return ERR_NOENT;
+    if (!k->restart)
+        return ERR_NOPERM;
+    strcpy(g_crash_name, req->name);
+    SetLoopTimer(&g_loop, &g_crash_timer, req->delay_ms, OnCrashTimer, NULL);
+    return ZUZU_OK;
+}
+
+static const Op kCrashOps[] = {
+    {MON_CRASH, sizeof(MonCrashRequest), 0, OnCrash},
+};
+
+/** @brief Serves MON_SERVICE. */
+static Err StartCrashServer(void)
+{
+    static Server server;
+    return StartServer(
+        &server, &g_loop,
+        &(ServerSpec){.name = MON_SERVICE, .ops = kCrashOps, .op_count = OP_COUNT(kCrashOps)});
+}
+#else
+static Err StartCrashServer(void) { return ZUZU_OK; }
+#endif
+
 /** @brief The monitor thread. */
 static void MonitorMain(void *arg)
 {
@@ -295,6 +342,9 @@ static void MonitorMain(void *arg)
         rc = StartServer(&server, &g_loop,
                          &(ServerSpec){.port = &g_port, .ops = kOps, .op_count = OP_COUNT(kOps)});
     if (rc == ZUZU_OK) {
+        Err crash_rc = StartCrashServer();
+        if (crash_rc != ZUZU_OK)
+            UserspaceDebugLog("monsvc: no crash tool: %s", StrToError(crash_rc));
         SetLoopTimer(&g_loop, &g_claim_timer, CLAIM_RETRY_MS, OnClaim, NULL);
         rc = RunLoop(&g_loop);
     }
