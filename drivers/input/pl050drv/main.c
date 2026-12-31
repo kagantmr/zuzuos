@@ -5,6 +5,7 @@
 
 #include "kmi.h"
 #include "ps2dec.h"
+#include <dev/hid.h>
 #include <driver/device.h>
 #include <gfx/input.h>
 #include <util/log.h>
@@ -255,6 +256,18 @@ static void OnIrq(Device *dev, void *ctx)
     PortDrain(ctx);
 }
 
+/** @brief Releases the modifiers and buttons that the last run may have left held. */
+static void ReleaseHeld(void)
+{
+    static const uint16_t kButtons[] = {INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_MIDDLE};
+    for (uint16_t key = HID_KEY_LCTRL; key <= HID_KEY_RGUI; key++)
+        SendInput(&g_sender, INPUT_EV_KEY, key, 0);
+    for (uint32_t i = 0; i < sizeof(kButtons) / sizeof(kButtons[0]); i++)
+        SendInput(&g_sender, INPUT_EV_BTN, kButtons[i], 0);
+    SendInput(&g_sender, INPUT_EV_SYN, 0, 0);
+    FlushInput(&g_sender);
+}
+
 static Err Start(Loop *loop)
 {
     TRY(InitLoop(loop));
@@ -267,6 +280,8 @@ static Err Start(Loop *loop)
     }
     LOG_INFO(LOG_TAG, "port 0: %s, port 1: %s", RoleName(g_ports[0].role),
              RoleName(g_ports[1].role));
+
+    ReleaseHeld();
 
     bool any = false;
     for (uint32_t i = 0; i < 2; i++) {
