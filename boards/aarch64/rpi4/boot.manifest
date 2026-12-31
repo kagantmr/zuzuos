@@ -14,7 +14,7 @@ bin/emmc2drv|none:prio=3,maxprio=3,restart|/dev/mmc0
 bin/fsd|none:prio=3,maxprio=3|/svc/fsd
 bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
 bin/rng200drv|none:prio=2,maxprio=2,restart
-bin/mboxdrv|none:prio=1,maxprio=1|/svc/mbox
+bin/mboxdrv|none:prio=1,maxprio=1,restart|/svc/mbox
 bin/genetv5drv|none:prio=4,maxprio=4,restart
 bin/netd|none:prio=5,maxprio=5|/svc/netd
 bin/timesvc|none:prio=2,maxprio=2|/svc/time

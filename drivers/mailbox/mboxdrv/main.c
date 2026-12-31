@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <util/log.h>
+#include <zuzu/zuzu.h>
 
 #define LOG_TAG "mboxdrv"
 
@@ -70,7 +71,27 @@ static Err MboxCall(void)
         LOG_WARN(LOG_TAG, "dropping stray reply 0x%08x", got);
     }
     DsbSy();
+    g_buf[0] = 0;
     return ZUZU_OK;
+}
+
+#define MBOX_FINISH_MS 1000u
+
+/** @brief Waits for the reply to a request that was cut off, so the buffer is free again. */
+static void FinishLastCall(void)
+{
+    uint32_t msg = g_buf_bus | MBOX_CH_PROPERTY;
+    for (uint32_t ms = 0; g_buf[0] != 0 && ms < MBOX_FINISH_MS; ms++) {
+        while (!(RegRead(MBOX0_STATUS) & MBOX_EMPTY)) {
+            if (RegRead(MBOX0_READ) == msg)
+                g_buf[0] = 0;
+        }
+        if (g_buf[0] != 0)
+            Sleep(1);
+    }
+    if (g_buf[0] != 0)
+        LOG_WARN(LOG_TAG, "no reply to the last request");
+    g_buf[0] = 0;
 }
 
 static Err RunTag(uint32_t tag, const uint8_t *in, uint32_t buf_len, uint32_t req_len,
@@ -79,7 +100,7 @@ static Err RunTag(uint32_t tag, const uint8_t *in, uint32_t buf_len, uint32_t re
     uint32_t value_words = (buf_len + 3u) / 4u;
     uint32_t total_words = 2u + 3u + value_words + 1u;
 
-    g_buf[0] = total_words * 4u;
+    FinishLastCall();
     g_buf[1] = MBOX_REQUEST;
     g_buf[2] = tag;
     g_buf[3] = value_words * 4u;
@@ -95,6 +116,7 @@ static Err RunTag(uint32_t tag, const uint8_t *in, uint32_t buf_len, uint32_t re
     }
     g_buf[5u + value_words] = 0;
 
+    g_buf[0] = total_words * 4u;
     Err rc = MboxCall();
     if (rc != ZUZU_OK)
         return rc;
@@ -134,7 +156,8 @@ static Err MboxInit(void)
     TRY(OpenDevice(&g_dev, kCompat, 1));
     g_regs = (volatile uint8_t *)g_dev.regs + MBOX_REG_OFFSET;
 
-    TRY(CreateDmaBuffer(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL, false));
+    if (AdoptDmaBuffer(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL) != ZUZU_OK)
+        TRY(CreateDmaBuffer(&g_dma, &g_dev, 4096, DMA_BIDIRECTIONAL, false));
     if (g_dma.bus >= VC_RAM_LIMIT) {
         LOG_ERROR(LOG_TAG, "buffer at 0x%lx is out of VideoCore reach", (unsigned long)g_dma.bus);
         return ERR_NOMEM;
