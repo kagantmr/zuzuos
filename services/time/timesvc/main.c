@@ -11,6 +11,8 @@
 #include <proto/time.h>
 #include <rnd/rnd.h>
 #include <string.h>
+#include <util/tz.h>
+#include <ztask/zone.h>
 #include <ztask/ztask.h>
 #include <zuzu/uptime.h>
 #include <zuzu/zuzu.h>
@@ -51,17 +53,31 @@ _Static_assert(sizeof(NtpPacket) == 48, "NtpPacket size");
 static Ipv4Addr g_server; /* network byte order */
 static Shm g_shm;         /* holds the TimePage */
 static TimePage *g_page;
+static Zone g_write_zone; /* the sync task and the loop both write the page */
+
+/** @brief Start changing the page; readers wait until EndWrite(). */
+static void BeginWrite(void)
+{
+    EnterZone(&g_write_zone);
+    __atomic_store_n(&g_page->seq, g_page->seq + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+/** @brief Publish the changes made since BeginWrite(). */
+static void EndWrite(void)
+{
+    __atomic_store_n(&g_page->seq, g_page->seq + 1, __ATOMIC_RELEASE);
+    ExitZone(&g_write_zone);
+}
 
 /** @brief Publish a new offset between Unix time and uptime. */
 static void SetOffset(int64_t offset_us)
 {
     volatile TimePage *p = g_page;
-    uint32_t seq = p->seq;
-    __atomic_store_n(&g_page->seq, seq + 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+    BeginWrite();
     p->offset_us = offset_us;
     p->synced = 1;
-    __atomic_store_n(&g_page->seq, seq + 2, __ATOMIC_RELEASE);
+    EndWrite();
 }
 
 /** @brief Unix time in microseconds from an NTP timestamp; small seconds are after 2036. */
@@ -171,8 +187,25 @@ static Err OnGetPage(Request *r, const void *msg)
     return ReplyWithHandle(r, NULL, 0, g_shm.mem, PERM_MAP);
 }
 
+/** @brief Publish a new system time zone. */
+static Err OnSetZone(Request *r, const void *msg)
+{
+    (void)r;
+    const TimeZone *zone = &((const TimeSetZoneRequest *)msg)->zone;
+    TzRule rule;
+    if (!zone->name[0] || !memchr(zone->name, '\0', sizeof(zone->name)) ||
+        !memchr(zone->rule, '\0', sizeof(zone->rule)) || !ParseTzRule(zone->rule, &rule))
+        return ERR_BADARG;
+
+    BeginWrite();
+    memcpy(&g_page->zone, zone, sizeof(*zone));
+    EndWrite();
+    return ZUZU_OK;
+}
+
 static const Op kOps[] = {
     {TIME_GET_PAGE, sizeof(ProtoRequest), 0, OnGetPage},
+    {TIME_SET_ZONE, sizeof(TimeSetZoneRequest), 0, OnSetZone},
 };
 
 /** @brief Create the page, then serve it and start syncing. */
@@ -180,6 +213,8 @@ static Err Start(Server *server, Loop *loop)
 {
     TRY(CreateSharedMemory(&g_shm, sizeof(TimePage)));
     g_page = g_shm.ptr;
+    g_page->zone = (TimeZone){.name = "UTC", .rule = "UTC0"};
+    TRY(InitZone(&g_write_zone));
     TRY(InitLoop(loop));
     TRY(StartServer(server, loop,
                     &(ServerSpec){.name = TIME_SERVICE, .ops = kOps, .op_count = OP_COUNT(kOps)}));

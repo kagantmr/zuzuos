@@ -18,6 +18,8 @@ logs
 grep
 logger
 rndstat
+date
+timezone
 nc
 cxxtest
 cxxhost
