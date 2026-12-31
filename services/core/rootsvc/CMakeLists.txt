@@ -3,4 +3,5 @@ zuzu_add_program(rootsvc
   SOURCES
     devices.c
     main.c
-    names.c)
+    names.c
+    monsvc.c)

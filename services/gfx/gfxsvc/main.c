@@ -37,7 +37,7 @@ Client *g_vts[GFX_MAX_VTS];
 int g_active = NO_VT;
 int g_switch_to = NO_VT;
 
-static Display g_disp;
+static Display g_disp = {.fb = HANDLE_NONE};
 static Loop g_loop;
 static LoopTimer g_switch_timer;
 
@@ -289,36 +289,59 @@ static bool ModeIsSane(const GfxMode *m)
            m->stride <= m->image_size / m->height;
 }
 
-static Err OnDriverStart(Request *r, const void *msg)
+/** @brief Ends every client's session. */
+static void DropClients(void)
 {
-    const GfxDrvStartRequest *req = msg;
-    size_t size = 0;
-    if (r->grant < 0 || !ModeIsSane(&req->mode))
-        return ERR_BADARG;
-    TRY(QueryHandleSize(r->grant, &size));
-    if (size < (size_t)req->mode.image_size * req->mode.images)
-        return ERR_BADARG;
-    g_disp = (Display){
-        .session = r->session, .shm = r->session->shm.ptr, .mode = req->mode, .want = NO_IMAGE};
-    TakeRequestHandle(r, &g_disp.fb);
-    LOG_INFO(LOG_TAG, "display up: %ux%u, %u image(s)", (unsigned)g_disp.mode.width,
-             (unsigned)g_disp.mode.height, (unsigned)g_disp.mode.images);
-    return ZUZU_OK;
-}
-
-static void OnDriverGone(Session *s)
-{
-    (void)s;
-    LOG_INFO(LOG_TAG, "display driver gone");
     g_active = g_switch_to = NO_VT;
-    CancelLoopTimer(&g_loop, &g_switch_timer);
     for (uint32_t vt = 0; vt < GFX_MAX_VTS; vt++) {
         if (g_vts[vt])
             EndSession(g_vts[vt]->session);
         g_vts[vt] = NULL;
     }
-    CloseHandle(&g_disp.fb);
-    g_disp = (Display){0};
+}
+
+static Err OnDriverStart(Request *r, const void *msg)
+{
+    const GfxDrvStartRequest *req = msg;
+    bool keep = r->grant < 0;
+    if (!ModeIsSane(&req->mode))
+        return ERR_BADARG;
+    if (keep) {
+        if (g_disp.fb < 0 || memcmp(&g_disp.mode, &req->mode, sizeof(req->mode)) != 0)
+            return ERR_BADARG;
+    } else {
+        size_t size = 0;
+        TRY(QueryHandleSize(r->grant, &size));
+        if (size < (size_t)req->mode.image_size * req->mode.images)
+            return ERR_BADARG;
+        DropClients();
+        CloseHandle(&g_disp.fb);
+    }
+    g_disp = (Display){.session = r->session,
+                       .shm = r->session->shm.ptr,
+                       .mode = req->mode,
+                       .fb = g_disp.fb,
+                       .want = NO_IMAGE};
+    if (!keep)
+        TakeRequestHandle(r, &g_disp.fb);
+    LOG_INFO(LOG_TAG, "display up: %ux%u, %u image(s)", (unsigned)g_disp.mode.width,
+             (unsigned)g_disp.mode.height, (unsigned)g_disp.mode.images);
+    if (keep && g_active != NO_VT)
+        Activate(g_active);
+    return ZUZU_OK;
+}
+
+static void OnDriverGone(Session *s)
+{
+    if (s != g_disp.session)
+        return;
+    LOG_INFO(LOG_TAG, "display driver gone");
+    CancelLoopTimer(&g_loop, &g_switch_timer);
+    if (g_switch_to != NO_VT)
+        g_active = g_switch_to;
+    g_switch_to = NO_VT;
+    g_disp.session = NULL;
+    g_disp.shm = NULL;
 }
 
 static void OnDriverBell(Session *s)

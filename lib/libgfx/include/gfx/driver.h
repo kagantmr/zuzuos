@@ -22,7 +22,7 @@ typedef struct {
 /** @brief What a driver hands to gfxsvc. */
 typedef struct {
     GfxMode mode;   /**< The display. */
-    Handle fb;      /**< Its framebuffer; stays the driver's. */
+    Handle fb;      /**< Its framebuffer; stays the driver's. HANDLE_NONE: the last driver's. */
     Loop *loop;     /**< Loop to run @c on_bell on. */
     LoopFn on_bell; /**< Called when gfxsvc has changed the page. */
     void *ctx;      /**< Its argument. */
@@ -33,7 +33,9 @@ typedef struct {
  *
  * @param[out] drv  Receives the session.
  * @param[in]  spec The display.
- * @return ZUZU_OK, ERR_BUSY if there is a display already, or another error code.
+ * @return ZUZU_OK, or an error code.
+ * @retval ERR_BUSY   There is a display already.
+ * @retval ERR_BADARG No framebuffer was given and gfxsvc has none for this mode.
  */
 Err OpenDisplayDriver(GfxDrv *drv, const GfxDrvSpec *spec);
 

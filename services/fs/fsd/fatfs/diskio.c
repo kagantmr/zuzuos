@@ -14,16 +14,41 @@
 
 /* The block driver and fsd start in the same boot batch, so the first mount can come before the
  * driver has registered. */
-#define DISK_WAIT_MS 2000
+#define DISK_WAIT_MS 5000
 
 static bool g_open;
+static bool g_missing;
 static BlockDev g_disk;
 
+/** @brief Opens the block device; waits for its driver unless the last try failed. */
 static bool DiskOpen(void)
 {
-    if (!g_open)
-        g_open = OpenBlockDevice(&g_disk, BLOCK_SD_CARD, DISK_WAIT_MS) == ZUZU_OK;
+    if (g_open)
+        return true;
+    Duration wait = g_missing ? TIMEOUT_POLL : DISK_WAIT_MS;
+    g_open = OpenBlockDevice(&g_disk, BLOCK_SD_CARD, wait) == ZUZU_OK;
+    g_missing = !g_open;
     return g_open;
+}
+
+/** @brief Moves sectors that fit the buffer; tries again once if the driver died. */
+static Err MoveSectors(uint32_t lba, uint32_t n, BYTE *in, const BYTE *out)
+{
+    size_t len = n * FAT32D_SECTOR_SIZE;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!DiskOpen())
+            return ERR_NOENT;
+        if (out)
+            memcpy(g_disk.buf.ptr, out, len);
+        Err rc = out ? WriteBlocks(&g_disk, lba, n) : ReadBlocks(&g_disk, lba, n);
+        if (rc == ZUZU_OK && in)
+            memcpy(in, g_disk.buf.ptr, len);
+        if (rc != ERR_DEAD)
+            return rc;
+        CloseBlockDevice(&g_disk);
+        g_open = false;
+    }
+    return ERR_DEAD;
 }
 
 DSTATUS disk_status(BYTE pdrv)
@@ -54,10 +79,10 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     uint32_t per = (uint32_t)g_disk.buf.size / FAT32D_SECTOR_SIZE;
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
-        if (ReadBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
+        if (MoveSectors((uint32_t)(sector + done), n, buff + (done * FAT32D_SECTOR_SIZE), NULL) !=
+            ZUZU_OK) {
             return RES_ERROR;
         }
-        memcpy(buff + (done * FAT32D_SECTOR_SIZE), g_disk.buf.ptr, n * FAT32D_SECTOR_SIZE);
         done += n;
     }
 
@@ -77,8 +102,8 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
     uint32_t per = (uint32_t)g_disk.buf.size / FAT32D_SECTOR_SIZE;
     for (UINT done = 0; done < count;) {
         uint32_t n = count - done < per ? count - done : per;
-        memcpy(g_disk.buf.ptr, buff + (done * FAT32D_SECTOR_SIZE), n * FAT32D_SECTOR_SIZE);
-        if (WriteBlocks(&g_disk, (uint32_t)(sector + done), n) != ZUZU_OK) {
+        if (MoveSectors((uint32_t)(sector + done), n, NULL, buff + (done * FAT32D_SECTOR_SIZE)) !=
+            ZUZU_OK) {
             return RES_ERROR;
         }
         done += n;

@@ -25,3 +25,7 @@ config LOG_LEVEL
 	int "Log level (0 = everything incl. trace, 5 = fatal only)"
 	range 0 5
 	default 1
+
+config CRASH_TOOL
+	bool "Crash tool (lets any program kill a driver, for testing)"
+	default n

@@ -2,20 +2,20 @@
 # format: <program>|<role>[:flags][|<service-path>[|<args>]]
 # args: space-separated argv after the program name; an empty service-path (||) awaits nothing
 # a service-path is awaited in nsvc before any "late" entry is spawned
-# role: none, file   flags: late, prio=N, maxprio=N (comma separated)
+# role: none, file   flags: late, restart, prio=N, maxprio=N (comma separated)
 # "file" is packed into the initrd but never spawned.
 
 bin/rootsvc
 
 bin/logsvc|none:prio=2,maxprio=2|/svc/log
 bin/ttysvc|none:prio=2,maxprio=2|/svc/tty
-bin/pl011drv|none:prio=2,maxprio=2
-bin/emmc2drv|none:prio=3,maxprio=3|/dev/mmc0
+bin/pl011drv|none:prio=2,maxprio=2,restart
+bin/emmc2drv|none:prio=3,maxprio=3,restart|/dev/mmc0
 bin/fsd|none:prio=3,maxprio=3|/svc/fsd
 bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
-bin/rng200drv|none:prio=2,maxprio=2
-bin/mboxdrv|none:prio=1,maxprio=1|/svc/mbox
-bin/genetv5drv|none:prio=4,maxprio=4
+bin/rng200drv|none:prio=2,maxprio=2,restart
+bin/mboxdrv|none:prio=1,maxprio=1,restart|/svc/mbox
+bin/genetv5drv|none:prio=4,maxprio=4,restart
 bin/netd|none:prio=5,maxprio=5|/svc/netd
 bin/timesvc|none:prio=2,maxprio=2|/svc/time
 # Test LAN host: a second netd joined to the router by a pseudo wire.

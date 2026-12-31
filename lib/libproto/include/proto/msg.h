@@ -38,6 +38,7 @@ typedef enum {
     PROTO_WM = 15,       /**< wm: windows. */
     PROTO_BLOCK = 16,    /**< Block device drivers. */
     PROTO_MBOX = 17,     /**< mboxdrv: firmware properties. */
+    PROTO_MON = 18,      /**< monsvc: crashing drivers for testing. */
     PROTO_USER = 0x8000, /**< First number free for programs outside zuzuOS. */
 } ProtoId;
 

@@ -14,7 +14,10 @@
 /** @brief Service name for display drivers. */
 #define GFXDRV_SERVICE "/svc/gfxdrv"
 
-/** @brief SESSION_START request; it comes with the framebuffer. */
+/**
+ * @brief SESSION_START request; it comes with the framebuffer. A restarted driver that took over
+ * the last one's framebuffer sends none, and gfxsvc keeps its clients.
+ */
 typedef struct {
     uint32_t op;  /**< SESSION_START. */
     GfxMode mode; /**< The display. */

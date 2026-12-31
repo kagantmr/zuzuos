@@ -13,7 +13,7 @@ Err OpenDisplayDriver(GfxDrv *drv, const GfxDrvSpec *spec)
     GfxDrvStartRequest req = {.op = SESSION_START, .mode = spec->mode};
     CallSpec start = {.req = &req,
                       .req_len = sizeof(req),
-                      .give = &spec->fb,
+                      .give = spec->fb >= 0 ? &spec->fb : NULL,
                       .give_perms = PERM_MAP | PERM_WRITE};
     TRY(OpenConnection(&drv->conn, &(ConnSpec){.service = GFXDRV_SERVICE,
                                                .timeout = TIMEOUT_INFINITE,

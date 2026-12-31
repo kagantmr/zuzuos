@@ -26,6 +26,7 @@ static const Pl111Mode kMode = {
 static Device g_dev;
 static volatile Pl111Mmio *pl111;
 static DmaBuf g_fb;
+static bool g_fb_kept;
 static uint32_t g_images;
 static uint32_t g_image_size;
 static bool g_scanout_on;
@@ -42,6 +43,7 @@ static Err AllocFramebuffer(void)
     for (g_images = FB_MAX_BUFFERS; g_images >= 1; g_images--) {
         size_t size = (size_t)g_image_size * g_images;
         rc = AdoptDmaBuffer(&g_fb, &g_dev, size, DMA_TO_DEVICE);
+        g_fb_kept = rc == ZUZU_OK;
         if (rc != ZUZU_OK)
             rc = CreateDmaBuffer(&g_fb, &g_dev, size, DMA_TO_DEVICE, false);
         if (rc == ZUZU_OK)
@@ -51,7 +53,8 @@ static Err AllocFramebuffer(void)
         LOG_ERROR(LOG_TAG, "no framebuffer: %s", StrToError(rc));
         return rc;
     }
-    memset(g_fb.shm.ptr, 0, g_fb.shm.size);
+    if (!g_fb_kept)
+        memset(g_fb.shm.ptr, 0, g_fb.shm.size);
     LOG_INFO(LOG_TAG, "%u x %u, %u image(s) at bus address %x", kMode.width, kMode.height,
              (unsigned)g_images, (unsigned)g_fb.bus);
     return ZUZU_OK;
@@ -181,10 +184,12 @@ static Err Start(void)
                                                          .format = GFX_FMT_RGB565,
                                                          .images = g_images,
                                                          .image_size = g_image_size},
-                                                .fb = g_fb.shm.mem,
+                                                .fb = g_fb_kept ? HANDLE_NONE : g_fb.shm.mem,
                                                 .loop = &g_loop,
                                                 .on_bell = OnBell}));
-    return SetDeviceIrqHandler(&g_dev, &g_loop, OnIrq, NULL);
+    TRY(SetDeviceIrqHandler(&g_dev, &g_loop, OnIrq, NULL));
+    OnBell(NULL);
+    return ZUZU_OK;
 }
 
 int main(void)
