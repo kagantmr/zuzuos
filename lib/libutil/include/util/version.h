@@ -13,13 +13,13 @@ extern "C" {
 /** @brief zuzuOS major version. */
 #define ZUZUOS_VERSION_MAJOR 0
 /** @brief zuzuOS minor version. */
-#define ZUZUOS_VERSION_MINOR 7
+#define ZUZUOS_VERSION_MINOR 8
 /** @brief zuzuOS patch version. */
 #define ZUZUOS_VERSION_PATCH 0
 /** @brief zuzuOS version as a display string. */
-#define ZUZUOS_VERSION "v0.7.0"
+#define ZUZUOS_VERSION "v0.8.0"
 /** @brief Oldest kernel major version this userspace runs on. */
-#define ZUZUOS_MIN_KERNEL_MAJOR 1
+#define ZUZUOS_MIN_KERNEL_MAJOR 2
 
 #ifdef __cplusplus
 }

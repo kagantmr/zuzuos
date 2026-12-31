@@ -96,7 +96,7 @@ cmake --build build/hello
 | BSP: Graphics stack & KMI drivers   | done    | zuzuOS v0.8                   |
 | Raspberry Pi 4: Ethernet (GENET)    | done    | zuzuOS v0.8                   |
 | Network stack: multiple devices     | done    | zuzuOS v0.8                   |
-| Resurrection: Driver crash recovery | pending | zuzuOS v0.8                   |
+| Resurrection: Driver crash recovery | done    | zuzuOS v0.8                   |
 | Resurrection: Full crash recovery   | pending | zuzuOS v0.9                   | 
 | User: full user acct support        | pending | zuzuOS v1.0 Sherbet           |  
 
