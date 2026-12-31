@@ -64,6 +64,9 @@ zuzu_add_library(util SOURCES ${_util_src} INCLUDE libutil/include DEPS dev log
 file(GLOB_RECURSE _fs_src CONFIGURE_DEPENDS libfs/src/*.c)
 zuzu_add_library(fs SOURCES ${_fs_src} INCLUDE libfs/include DEPS msg)
 
+file(GLOB _litter_src CONFIGURE_DEPENDS liblitter/src/*.c)
+zuzu_add_library(litter SOURCES ${_litter_src} INCLUDE liblitter/include DEPS fs)
+
 file(GLOB_RECURSE _net_src CONFIGURE_DEPENDS libnet/src/*.c)
 zuzu_add_library(net SOURCES ${_net_src} INCLUDE libnet/include DEPS msg)
 
@@ -85,17 +88,46 @@ zuzu_add_library(monocypher NOINSTALL
   SOURCES ${CMAKE_SOURCE_DIR}/vendor/monocypher/monocypher.c
   INCLUDE ${CMAKE_SOURCE_DIR}/vendor/monocypher)
 
-# LVGL builds only for a program that links it. lv_conf.h and the OS glue are ours.
+# LVGL builds only for a program that links it
 set(_lvgl ${CMAKE_SOURCE_DIR}/vendor/lvgl)
 if(EXISTS ${_lvgl}/src)
   file(GLOB_RECURSE _lvgl_src ${_lvgl}/src/*.c)
   list(FILTER _lvgl_src EXCLUDE REGEX "^${_lvgl}/src/(drivers|libs)/")
   file(GLOB _lvgl_glue CONFIGURE_DEPENDS liblvgl/src/*.c)
-  zuzu_add_library(lvgl LIBC zlibc NOINSTALL DEPS ztask zgfx
+  zuzu_add_library(lvgl LIBC zlibc NOINSTALL DEPS fs time util ztask zgfx
     SOURCES ${_lvgl_src} ${_lvgl_glue}
     INCLUDE liblvgl/include ${_lvgl})
   set_target_properties(zuzu_lvgl PROPERTIES EXCLUDE_FROM_ALL ON)
   target_include_directories(zuzu_lvgl PRIVATE ${_lvgl}/src/osal)
   target_compile_options(zuzu_lvgl PRIVATE -w)
   target_compile_definitions(zuzu_lvgl PRIVATE LV_CONF_PATH="lv_conf.h")
+
+  # Pictures. Uses LVGL's PNG and JPEG decoders but none of its other code.
+  file(GLOB _img_src CONFIGURE_DEPENDS libimg/src/*.c)
+  zuzu_add_library(img LIBC zlibc NOINSTALL DEPS fs zgfx
+    SOURCES ${_img_src} INCLUDE libimg/include)
+  target_include_directories(zuzu_img PRIVATE liblvgl/include libztask/include ${_lvgl})
+  set_source_files_properties(libimg/src/jpeg.c libimg/src/png.c PROPERTIES COMPILE_OPTIONS -w)
 endif()
+
+# TLS client. Mbed TLS builds only for a program that links tls.
+include(${CMAKE_SOURCE_DIR}/cmake/mbedtls.cmake)
+set(_tls ${CMAKE_CURRENT_SOURCE_DIR}/libtls)
+set(_tls_defs MBEDTLS_USER_CONFIG_FILE="tls_mbedtls_config.h"
+  TF_PSA_CRYPTO_USER_CONFIG_FILE="tls_crypto_config.h")
+set(_mbed_inc ${ZUZUOS_MBEDTLS_SRC}/include ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/include
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/drivers/builtin/include ${_tls}/config)
+zuzu_add_library(mbedtls LIBC newlib NOINSTALL SOURCES ${ZUZUOS_MBEDTLS_C})
+target_include_directories(zuzu_mbedtls_newlib PRIVATE ${_mbed_inc} ${ZUZUOS_MBEDTLS_SRC}/library
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/core ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/dispatch
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/drivers/builtin/src
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/extras ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/platform
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/utilities)
+target_compile_options(zuzu_mbedtls_newlib PRIVATE -w)
+zuzu_add_library(tls LIBC newlib NOINSTALL SOURCES libtls/src/tls.c INCLUDE libtls/include
+  DEPS mbedtls net rnd time)
+target_include_directories(zuzu_tls_newlib SYSTEM PRIVATE ${_mbed_inc})
+foreach(_t zuzu_mbedtls_newlib zuzu_tls_newlib)
+  target_compile_definitions(${_t} PRIVATE ${_tls_defs})
+  set_target_properties(${_t} PROPERTIES EXCLUDE_FROM_ALL ON)
+endforeach()

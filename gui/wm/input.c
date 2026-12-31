@@ -40,7 +40,7 @@ static int SurfaceAt(int32_t x, int32_t y)
 static void MoveDragged(void)
 {
     Window *w = &g_win[g_drag];
-    Rect before = WinOuter(w);
+    Rect before = AnimReach(w);
     int32_t x = g_px - g_drag_dx;
     int32_t y = g_py - g_drag_dy;
     int32_t min_y = WM_TITLE_H + WM_BORDER;
@@ -56,7 +56,7 @@ static void MoveDragged(void)
         return;
     w->surf.x = x;
     w->surf.y = y;
-    Damage(RectUnion(before, WinOuter(w)));
+    Damage(RectUnion(before, AnimReach(w)));
 }
 
 void InputPointer(int32_t x, int32_t y)

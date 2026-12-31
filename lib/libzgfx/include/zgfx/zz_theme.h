@@ -26,6 +26,7 @@ typedef enum {
     ZZ_STYLE_GOOD,    /**< Text in the theme's "good" colour. */
     ZZ_STYLE_BAD,     /**< Text in the theme's "bad" colour. */
     ZZ_STYLE_TASKBAR, /**< The panel's background. */
+    ZZ_STYLE_POPUP,   /**< Something drawn over the window, such as a dialog. */
     ZZ_STYLE_COUNT,   /**< Number of styles. */
 } ZzStyle;
 
@@ -61,6 +62,13 @@ void AddZzStyle(lv_obj_t *obj, ZzStyle style);
  * @param[in] obj The widget.
  */
 void AddZzSunken(lv_obj_t *obj);
+
+/**
+ * @brief Shows a widget as a selection bar while it is LV_STATE_CHECKED or LV_STATE_PRESSED.
+ *
+ * @param[in] obj The widget, such as a row of a list.
+ */
+void AddZzSelectable(lv_obj_t *obj);
 
 /**
  * @brief Prepares the active screen as a window's content area.

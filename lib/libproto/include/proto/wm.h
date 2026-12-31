@@ -12,6 +12,9 @@
  * down.
  *
  * The ops that are not about one of the caller's own windows need no session.
+ *
+ * wm also keeps the clipboard: one piece of UTF-8 text, passed in memory objects because it does not
+ * fit a message.
  */
 
 #ifndef PROTO_WM_H
@@ -43,6 +46,31 @@
 #define WM_DAMAGE PROTO_OP(PROTO_WM, 9)
 /** @brief Rename the session's window: WmTextRequest in, ProtoReply out. */
 #define WM_SET_TITLE PROTO_OP(PROTO_WM, 10)
+/** @brief Replace the clipboard: WmClipboardRequest and a mappable memory object in, ProtoReply
+ * out. wm copies the text before it replies. */
+#define WM_SET_CLIPBOARD PROTO_OP(PROTO_WM, 11)
+/** @brief Read the clipboard: ProtoRequest in, WmClipboardReply and a mappable memory object out;
+ * ERR_NOENT if it is empty. */
+#define WM_GET_CLIPBOARD PROTO_OP(PROTO_WM, 12)
+
+/** @brief Change the wallpaper: WmWallpaperRequest in, with a mappable memory object for
+ * WM_WALLPAPER_IMAGE; ProtoReply out. wm keeps using the object. */
+#define WM_SET_WALLPAPER PROTO_OP(PROTO_WM, 13)
+
+/** @brief Wallpaper: the zuzu logo on the desktop colour. */
+#define WM_WALLPAPER_LOGO 0u
+/** @brief Wallpaper: the desktop colour. */
+#define WM_WALLPAPER_PLAIN 1u
+/** @brief Wallpaper: small dots. */
+#define WM_WALLPAPER_DOTS 2u
+/** @brief Wallpaper: a basket weave. */
+#define WM_WALLPAPER_WEAVE 3u
+/** @brief Wallpaper: a brick wall. */
+#define WM_WALLPAPER_BRICKS 4u
+/** @brief Wallpaper: a grid of diamonds. */
+#define WM_WALLPAPER_DIAMONDS 5u
+/** @brief Wallpaper: RGB565 pixels from the client, centred on the screen. */
+#define WM_WALLPAPER_IMAGE 6u
 
 /** @brief Event: the window's input ring has new events. */
 #define WM_EVT_INPUT (1u << 0)
@@ -62,12 +90,23 @@
 /** @brief Above every normal window, no frame (the taskbar). */
 #define WM_LAYER_PANEL 2u
 
+/** @brief Window flag: one alpha byte per pixel follows the pixels; 0 is see-through. */
+#define WM_WINDOW_ALPHA 1u
+
+/** @brief Theme shape: square corners and Windows 98 bevels. */
+#define THEME_SHAPE_BEVEL 0u
+/** @brief Theme shape: see-through panes with round corners and glossy bars. */
+#define THEME_SHAPE_GLASS 1u
+
 /** @brief Most windows wm keeps at once. */
 #define WM_MAX_WINDOWS 16u
 /** @brief Longest window title or other text, with its NUL. */
 #define WM_TEXT_MAX 32u
 /** @brief Longest title in a WmList, with its NUL. */
 #define WM_LIST_TITLE_MAX 20u
+
+/** @brief Most bytes of text the clipboard holds. */
+#define WM_CLIPBOARD_MAX 65536u
 
 /** @brief Longest theme name, including the NUL. */
 #define THEME_NAME_MAX 16u
@@ -100,6 +139,12 @@ typedef struct {
     uint32_t edge;             /**< Outermost dark edge of a bevel or frame. */
     uint32_t taskbar;          /**< Panel background. */
     uint32_t taskbar_text;     /**< Panel text. */
+    uint32_t shape;            /**< A THEME_SHAPE_* value. */
+    uint32_t opacity;          /**< Opacity of window backgrounds, 0 to 255. */
+    uint32_t desktop_end;      /**< Bottom of the desktop's gradient; glass only. */
+    uint32_t select;           /**< Top of a selection bar; glass only. */
+    uint32_t select_end;       /**< Bottom of a selection bar; glass only. */
+    uint32_t taskbar_end;      /**< Bottom of the panel's gradient; glass only. */
 } Theme;
 
 /** @brief The first page a window's session shares with wm. */
@@ -120,6 +165,7 @@ typedef struct {
     int32_t y;               /**< Desktop and panel layers: top edge on screen. */
     uint32_t width;          /**< Width in pixels. */
     uint32_t height;         /**< Height in pixels. */
+    uint32_t flags;          /**< WM_WINDOW_* flags. */
     char title[WM_TEXT_MAX]; /**< NUL-terminated title. */
 } WmStartRequest;
 PROTO_REQUEST(WmStartRequest);
@@ -169,6 +215,29 @@ typedef struct {
     Theme theme; /**< The current theme. */
 } WmThemeReply;
 PROTO_REPLY(WmThemeReply);
+
+/** @brief A WM_SET_CLIPBOARD request. */
+typedef struct {
+    uint32_t op;  /**< WM_SET_CLIPBOARD. */
+    uint32_t len; /**< Bytes of text at the start of the memory object, 1 to WM_CLIPBOARD_MAX. */
+} WmClipboardRequest;
+PROTO_REQUEST(WmClipboardRequest);
+
+/** @brief A WM_GET_CLIPBOARD reply. */
+typedef struct {
+    Err status;   /**< ZUZU_OK, or an error code. */
+    uint32_t len; /**< Bytes of text at the start of the memory object. */
+} WmClipboardReply;
+PROTO_REPLY(WmClipboardReply);
+
+/** @brief A WM_SET_WALLPAPER request. */
+typedef struct {
+    uint32_t op;     /**< WM_SET_WALLPAPER. */
+    uint32_t kind;   /**< A WM_WALLPAPER_* value. */
+    uint32_t width;  /**< WM_WALLPAPER_IMAGE: width in pixels, at most the screen's. */
+    uint32_t height; /**< WM_WALLPAPER_IMAGE: height in pixels, at most the screen's. */
+} WmWallpaperRequest;
+PROTO_REQUEST(WmWallpaperRequest);
 
 /** @brief One window in a WmList. */
 typedef struct {

@@ -1,9 +1,9 @@
 #include "wm.h"
 
 #include <string.h>
-#include <util/font12x16.h>
 
 #include "logo.h"
+#include "ui_font.h"
 
 #define LOG_TAG "wm"
 #include <util/log.h>
@@ -14,7 +14,6 @@
 #define GIVE_UP_MS 30000U
 #define PANEL_WAIT_MS 3000U
 #define LOGO_LIFT 90
-#define WORD_SCALE 3
 #define WORD_BELOW 28
 #define STATUS_BELOW 32
 #define BAR_BELOW 18
@@ -46,14 +45,14 @@ static Rect LogoRect(void)
 static Rect WordRect(void)
 {
     Rect logo = LogoRect();
-    int32_t w = 6 * FONT_GLYPH_W * WORD_SCALE;
-    return (Rect){(g_screen_w - w) / 2, logo.y + logo.h + WORD_BELOW, w, FONT_GLYPH_H * WORD_SCALE};
+    int32_t w = WORD_ZUZU_W + WORD_OS_W;
+    return (Rect){(g_screen_w - w) / 2, logo.y + logo.h + WORD_BELOW, w, WORD_H_ZUZU};
 }
 
 static Rect StatusRect(void)
 {
     Rect word = WordRect();
-    return (Rect){0, word.y + word.h + STATUS_BELOW, g_screen_w, FONT_GLYPH_H};
+    return (Rect){0, word.y + word.h + STATUS_BELOW, g_screen_w, UI_FONT_H};
 }
 
 static Rect BarRect(void)
@@ -63,23 +62,6 @@ static Rect BarRect(void)
 }
 
 static uint16_t Faded(uint32_t rgb) { return Lerp565(COL_BG, rgb, (int32_t)g_fade, 255); }
-
-static void BigText(Rect clip, int32_t x, int32_t y, const char *s, uint32_t rgb)
-{
-    uint16_t c = Faded(rgb);
-    for (; *s; s++, x += FONT_GLYPH_W * WORD_SCALE) {
-        const uint16_t *glyph = FONT12X16[(uint8_t)*s - FONT_FIRST_CHAR];
-        for (int32_t gy = 0; gy < FONT_GLYPH_H; gy++) {
-            for (int32_t gx = 0; gx < FONT_GLYPH_W; gx++) {
-                if ((glyph[gy] >> (FONT_GLYPH_W - 1 - gx)) & 1U)
-                    Fill(clip,
-                         (Rect){x + (gx * WORD_SCALE), y + (gy * WORD_SCALE), WORD_SCALE,
-                                WORD_SCALE},
-                         c);
-            }
-        }
-    }
-}
 
 static void PaintBar(Rect clip)
 {
@@ -192,12 +174,13 @@ void SplashPaint(Rect clip)
     Blend(clip, logo.x, logo.y, k_logo, LOGO_W, LOGO_H, 0xFFFFFFU, g_fade);
 
     Rect word = WordRect();
-    BigText(clip, word.x, word.y, "zuzu", 0xFFFFFFU);
-    BigText(clip, word.x + (4 * FONT_GLYPH_W * WORD_SCALE), word.y, "OS", g_theme.accent);
+    Blend(clip, word.x, word.y, k_word_zuzu, WORD_ZUZU_W, WORD_H_ZUZU, 0xFFFFFFU, g_fade);
+    Blend(clip, word.x + WORD_ZUZU_W, word.y, k_word_os, WORD_OS_W, WORD_H_OS, g_theme.accent,
+          g_fade);
 
     Rect status = StatusRect();
-    int32_t w = (int32_t)strlen(g_status) * FONT_GLYPH_W;
-    Text(clip, (g_screen_w - w) / 2, status.y, g_status, w, Faded(COL_STATUS));
+    int32_t w = TextWidth(g_status);
+    Text(clip, (g_screen_w - w) / 2, status.y, g_status, w, COL_STATUS, g_fade);
 
     PaintBar(clip);
 }

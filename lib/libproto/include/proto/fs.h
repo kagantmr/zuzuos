@@ -57,6 +57,8 @@
  * Op 8 was the same with 55-character names; it is retired so old programs get an error.
  */
 #define FSD_READDIR PROTO_OP(PROTO_FS, 14)
+/** @brief How big and how full the disk is: FsdSpaceReply out. */
+#define FSD_SPACE PROTO_OP(PROTO_FS, 15)
 
 /** @brief Least shared memory of a session, in bytes. */
 #define FSD_SHM_MIN 4096u
@@ -145,6 +147,22 @@ typedef struct {
     FsdStat stat; /**< The file. */
 } FsdStatReply;
 PROTO_REPLY(FsdStatReply);
+
+/** @brief Room on the disk. */
+typedef struct {
+    uint64_t total;      /**< Bytes files can take up in all. */
+    uint64_t free;       /**< Bytes of that not in use. */
+    uint32_t block_size; /**< Bytes a file's size is rounded up to on the disk. */
+    uint32_t zero;       /**< 0. */
+} FsdSpace;
+
+/** @brief An FSD_SPACE reply. */
+typedef struct {
+    Err status;     /**< ZUZU_OK, or an error code. */
+    uint32_t zero;  /**< 0. */
+    FsdSpace space; /**< The disk. */
+} FsdSpaceReply;
+PROTO_REPLY(FsdSpaceReply);
 
 /** @brief One directory entry. */
 typedef struct {

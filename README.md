@@ -107,6 +107,11 @@ cmake --build build/hello
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
 | Monocypher  | `vendor/monocypher/`       | CC0 / BSD-2   | [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher) (4.0.2) |
+| Mbed TLS    | fetched by `cmake/mbedtls.cmake` | Apache-2.0 / GPL-2.0+ | [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls) (4.1.2 LTS) |
+| Root certificates | `sdroot/system/tls/` | MPL 2.0       | Mozilla, from [certifi](https://github.com/certifi/python-certifi) |
+| libpng, libjpeg-turbo | fetched by `scripts/netsurf.sh`, for NetSurf | libpng-2.0; IJG, BSD-3 | [pnggroup/libpng](https://github.com/pnggroup/libpng), [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo) |
+| FreeType, libwebp, expat | fetched by `scripts/netsurf.sh`, for NetSurf | FTL, BSD-3, MIT | [freetype](https://github.com/freetype/freetype), [libwebp](https://github.com/webmproject/libwebp), [libexpat](https://github.com/libexpat/libexpat) |
+| DejaVu fonts | fetched by `scripts/netsurf.sh`, for NetSurf | Bitstream Vera, public domain | [dejavu-fonts](https://github.com/dejavu-fonts/dejavu-fonts) |
 | FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
 
 ## Credits

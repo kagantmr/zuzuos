@@ -1,10 +1,13 @@
 /**
  * @file
- * @brief NetSurf's http: fetcher on zuzuOS sockets: HTTP/1.0 GET and POST, no TLS.
+ * @brief NetSurf's http: and https: fetcher on zuzuOS sockets: HTTP/1.1 GET and POST.
  *
- * Each fetch walks resolve, connect, send, headers and body from the fetcher's poll. Connecting
- * waits up to CONNECT_WAIT_MS inside the poll; every other step reads or writes only what is
- * ready. https: URLs are taken too, and answered with an error page.
+ * Each fetch walks resolve, connect, handshake (https: only), send, headers and body from the
+ * fetcher's poll. Connecting waits up to CONNECT_WAIT_MS inside the poll; every other step reads
+ * or writes only what is ready.
+ *
+ * Connections are kept after a response and reused for later fetches from the same server. Bodies
+ * may arrive gzip-compressed; NetSurf gets them unpacked.
  */
 
 #include <stdbool.h>
@@ -25,6 +28,8 @@
 #include "utils/useragent.h"
 
 #include <net/socket.h>
+#include <tls/tls.h>
+#include <zlib.h>
 #include <zuzu/uptime.h>
 
 #include "zuzu_netsurf.h"
@@ -34,15 +39,15 @@
 #define HEADER_MAX 32768U
 #define READ_CHUNK 4096U
 #define READS_PER_POLL 16U
+#define UNPACK_CHUNK 16384U
+#define IDLE_CONNS 6U
+#define IDLE_KEEP_MS 60000U
 #define MULTIPART_BOUNDARY "----zuzuOSNetSurfBoundary7f3a"
-#define NO_TLS_MESSAGE                                                                             \
-    "zuzuOS cannot open secure (https) pages. Try the same address with http://, or search "       \
-    "with http://frogfind.com, which serves plain copies of https sites."
 
 typedef enum {
-    ST_NO_TLS,
     ST_RESOLVE,
     ST_CONNECT,
+    ST_HANDSHAKE,
     ST_SEND,
     ST_HEADERS,
     ST_BODY,
@@ -57,6 +62,16 @@ typedef enum {
     CHUNK_DONE,
 } ChunkState;
 
+/** @brief A connection to a server. */
+typedef struct {
+    char *host;          /**< Server name; NULL marks an unused slot in g_idle. */
+    uint16_t port;       /**< Server port. */
+    bool secure;         /**< It carries TLS. */
+    int sock;            /**< The socket, or -1. */
+    TlsConn *tls;        /**< TLS on top of the socket, or NULL. */
+    uint64_t idle_since; /**< When it went into g_idle. */
+} HttpConn;
+
 typedef struct HttpFetch {
     struct fetch *parent;
     nsurl *url;
@@ -68,8 +83,15 @@ typedef struct HttpFetch {
 
     char *request;
     size_t request_len;
+    size_t request_sent;
 
-    int sock;
+    bool secure;
+    HttpConn conn;
+    bool reused; /**< conn served an earlier fetch. */
+    bool tried_idle;
+    bool answered; /**< The server has sent something for this fetch. */
+    bool keep;     /**< conn may serve another fetch once this body is complete. */
+    char tls_error[200];
     State state;
     bool started;
     bool aborted;
@@ -82,6 +104,11 @@ typedef struct HttpFetch {
     char *location;
     bool chunked;
     long long left;
+    bool discard; /**< Read the body without passing it on. */
+    bool gzip;    /**< The body is gzip-compressed. */
+    bool unpacking;
+    bool unpacked;
+    z_stream z;
 
     ChunkState chunk;
     size_t chunk_left;
@@ -93,6 +120,7 @@ typedef struct HttpFetch {
 } HttpFetch;
 
 static HttpFetch *g_ring;
+static HttpConn g_idle[IDLE_CONNS];
 
 typedef struct {
     char *buf;
@@ -171,17 +199,17 @@ static bool BuildRequest(HttpFetch *f, const char *post_urlenc,
     Buf r = {0};
     PutStr(&r, f->is_post ? "POST " : "GET ");
     PutStr(&r, target_len ? target : "/");
-    PutStr(&r, " HTTP/1.0\r\n");
+    PutStr(&r, " HTTP/1.1\r\n");
     free(target);
 
     char host[300];
-    if (f->port == 80)
+    if (f->port == (f->secure ? 443 : 80))
         snprintf(host, sizeof(host), "%s", f->host);
     else
         snprintf(host, sizeof(host), "%s:%u", f->host, f->port);
     PutLine(&r, "Host", host);
     PutLine(&r, "User-Agent", user_agent_string());
-    PutLine(&r, "Connection", "close");
+    PutLine(&r, "Accept-Encoding", "gzip");
     for (size_t i = 0; headers && headers[i]; i++) {
         PutStr(&r, headers[i]);
         PutStr(&r, "\r\n");
@@ -238,11 +266,41 @@ static bool Data(HttpFetch *f, const uint8_t *buf, size_t len)
     return Send(f, &msg);
 }
 
+/** @brief Passes on a piece of the body, unpacked if it is compressed. */
+static bool Content(HttpFetch *f, const uint8_t *buf, size_t len)
+{
+    if (f->discard)
+        return true;
+    if (!f->gzip)
+        return Data(f, buf, len);
+    if (!f->unpacking) {
+        if (inflateInit2(&f->z, 16 + MAX_WBITS) != Z_OK)
+            return Fail(f, "Out of memory");
+        f->unpacking = true;
+    }
+    f->z.next_in = (z_const Bytef *)buf;
+    f->z.avail_in = (uInt)len;
+    while (!f->unpacked) {
+        uint8_t out[UNPACK_CHUNK];
+        f->z.next_out = out;
+        f->z.avail_out = sizeof(out);
+        int rc = inflate(&f->z, Z_NO_FLUSH);
+        if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR)
+            return Fail(f, "The server sent damaged data");
+        f->unpacked = rc == Z_STREAM_END;
+        if (!Data(f, out, sizeof(out) - f->z.avail_out))
+            return false;
+        if (f->z.avail_out != 0)
+            break;
+    }
+    return true;
+}
+
 static bool Finish(HttpFetch *f)
 {
     fetch_msg msg = {.type = FETCH_FINISHED};
-    Send(f, &msg);
     f->state = ST_FINISHED;
+    Send(f, &msg);
     return false;
 }
 
@@ -263,8 +321,13 @@ static bool Headers(HttpFetch *f, char *head)
     if (next)
         *next++ = '\0';
     int code = 0;
-    if (sscanf(line, "HTTP/%*u.%*u %d", &code) != 1)
+    unsigned major = 0;
+    unsigned minor = 0;
+    if (sscanf(line, "HTTP/%u.%u %d", &major, &minor, &code) != 3)
         return Fail(f, "Bad HTTP response");
+    if (code >= 100 && code < 200)
+        return true;
+    f->keep = major == 1 && minor >= 1;
     f->code = code;
     fetch_set_http_code(f->parent, code);
 
@@ -296,31 +359,45 @@ static bool Headers(HttpFetch *f, char *head)
             f->left = atoll(value);
         } else if (strcasecmp(line, "Transfer-Encoding") == 0) {
             f->chunked = strcasecmp(value, "chunked") == 0;
+        } else if (strcasecmp(line, "Content-Encoding") == 0) {
+            f->gzip = strcasecmp(value, "gzip") == 0 || strcasecmp(value, "x-gzip") == 0;
+        } else if (strcasecmp(line, "Connection") == 0) {
+            if (strcasestr(value, "close"))
+                f->keep = false;
+            else if (strcasestr(value, "keep-alive"))
+                f->keep = true;
         } else if (strcasecmp(line, "Set-Cookie") == 0) {
             fetch_set_cookie(f->parent, value);
         }
     }
 
-    fetch_msg msg = {0};
-    if (code == 304 && !f->is_post) {
-        msg.type = FETCH_NOTMODIFIED;
-        Send(f, &msg);
-        f->state = ST_FINISHED;
-        return false;
-    }
-    if (code >= 300 && code < 400 && f->location) {
-        msg.type = FETCH_REDIRECT;
-        msg.data.redirect = f->location;
-        Send(f, &msg);
-        f->state = ST_FINISHED;
-        return false;
-    }
-    if (f->only_2xx && (code < 200 || code > 299))
-        return Fail(f, messages_get("Not2xx"));
-    if (f->chunked)
+    if (code == 204 || code == 304) {
+        f->chunked = false;
+        f->left = 0;
+    } else if (f->chunked) {
         f->left = -1;
+    }
+    f->discard = code == 304 || (code >= 300 && code < 400 && f->location) ||
+                 (f->only_2xx && (code < 200 || code > 299));
     f->state = ST_BODY;
     return true;
+}
+
+/** @brief Ends a fetch whose body NetSurf does not want: not modified, redirected or refused. */
+static bool Discarded(HttpFetch *f)
+{
+    fetch_msg msg = {0};
+    if (f->code == 304 && !f->is_post) {
+        msg.type = FETCH_NOTMODIFIED;
+    } else if (f->code >= 300 && f->code < 400 && f->location) {
+        msg.type = FETCH_REDIRECT;
+        msg.data.redirect = f->location;
+    } else {
+        return Fail(f, messages_get("Not2xx"));
+    }
+    f->state = ST_FINISHED;
+    Send(f, &msg);
+    return false;
 }
 
 static bool Chunked(HttpFetch *f, const uint8_t *p, size_t n)
@@ -352,7 +429,7 @@ static bool Chunked(HttpFetch *f, const uint8_t *p, size_t n)
         }
         case CHUNK_DATA: {
             size_t take = n < f->chunk_left ? n : f->chunk_left;
-            if (!Data(f, p, take))
+            if (!Content(f, p, take))
                 return false;
             p += take;
             n -= take;
@@ -362,6 +439,7 @@ static bool Chunked(HttpFetch *f, const uint8_t *p, size_t n)
             break;
         }
         case CHUNK_DONE:
+            f->keep = false;
             return true;
         }
     }
@@ -372,9 +450,11 @@ static bool Body(HttpFetch *f, const uint8_t *p, size_t n)
 {
     if (f->chunked)
         return Chunked(f, p, n);
-    if (f->left >= 0 && (long long)n > f->left)
+    if (f->left >= 0 && (long long)n > f->left) {
         n = (size_t)f->left;
-    if (!Data(f, p, n))
+        f->keep = false;
+    }
+    if (!Content(f, p, n))
         return false;
     if (f->left >= 0)
         f->left -= (long long)n;
@@ -415,20 +495,139 @@ static bool Received(HttpFetch *f, const uint8_t *p, size_t n)
     f->head_len = 0;
     head[head_end - sep] = '\0';
     bool more = Headers(f, head);
-    if (more && rest)
-        more = Body(f, (const uint8_t *)head + head_end, rest);
+    const uint8_t *after = (const uint8_t *)head + head_end;
+    if (more && f->state == ST_HEADERS) {
+        /* That was an interim (1xx) response; the real one follows. */
+        if (rest)
+            more = Received(f, after, rest);
+    } else if (more) {
+        if (rest)
+            more = Body(f, after, rest);
+        /* The rest of an unwanted body is not worth waiting for: the connection goes instead. */
+        if (more && f->discard) {
+            f->keep = f->keep && BodyDone(f);
+            more = Discarded(f);
+        }
+    }
     free(head);
     return more;
+}
+
+static void ConnClose(HttpConn *c)
+{
+    CloseTls(c->tls);
+    if (c->sock >= 0)
+        CloseSocket(c->sock);
+    free(c->host);
+    *c = (HttpConn){.sock = -1};
+}
+
+/** @brief Keeps a fetch's connection for the next one, in place of the oldest if there is no room.
+ */
+static void ConnKeep(HttpFetch *f)
+{
+    HttpConn *slot = &g_idle[0];
+    for (size_t i = 0; i < IDLE_CONNS; i++) {
+        if (!g_idle[i].host) {
+            slot = &g_idle[i];
+            break;
+        }
+        if (g_idle[i].idle_since < slot->idle_since)
+            slot = &g_idle[i];
+    }
+    if (slot->host)
+        ConnClose(slot);
+    *slot = f->conn;
+    slot->idle_since = GetUptimeMs();
+    f->conn = (HttpConn){.sock = -1};
+}
+
+/** @brief Reads what is ready on a connection: bytes, 0 at its end, ERR_TIMEOUT or an error. */
+static int ConnRecv(HttpConn *c, void *buf, size_t cap)
+{
+    if (c->tls)
+        return RecvTls(c->tls, buf, cap);
+    uint32_t n;
+    Err rc = RecvSocket(c->sock, buf, (uint32_t)cap, &n, TIMEOUT_POLL);
+    return rc == ZUZU_OK ? (int)n : rc;
+}
+
+/** @brief Closes idle connections that are too old or that the server has ended. */
+static void ConnExpire(void)
+{
+    uint64_t now = GetUptimeMs();
+    for (size_t i = 0; i < IDLE_CONNS; i++) {
+        uint8_t byte;
+        HttpConn *c = &g_idle[i];
+        if (c->host &&
+            (now - c->idle_since > IDLE_KEEP_MS || ConnRecv(c, &byte, sizeof(byte)) != ERR_TIMEOUT))
+            ConnClose(c);
+    }
+}
+
+/** @brief Gives a fetch an idle connection to its server, if there is one. */
+static bool ConnReuse(HttpFetch *f)
+{
+    ConnExpire();
+    for (size_t i = 0; i < IDLE_CONNS; i++) {
+        HttpConn *c = &g_idle[i];
+        if (c->host && c->port == f->port && c->secure == f->secure &&
+            strcasecmp(c->host, f->host) == 0) {
+            f->conn = *c;
+            *c = (HttpConn){.sock = -1};
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool FailTls(HttpFetch *f)
+{
+    snprintf(f->tls_error, sizeof(f->tls_error), "%s", GetTlsErrorText(f->conn.tls));
+    return Fail(f, f->tls_error);
+}
+
+static int ConnSend(HttpFetch *f, const void *buf, size_t len)
+{
+    if (!f->conn.tls) {
+        Err rc = SendSocket(f->conn.sock, buf, (uint32_t)len);
+        return rc == ZUZU_OK ? (int)len : rc;
+    }
+    int n = SendTls(f->conn.tls, buf, len);
+    return n == ERR_TIMEOUT ? 0 : n;
+}
+
+/**
+ * @brief Handles a connection that broke before the answer.
+ *
+ * A server may drop a kept connection just as it is reused, so the request is then sent again on a
+ * new one. Only GETs reuse connections, so repeating the request is safe.
+ */
+static bool Lost(HttpFetch *f, const char *why)
+{
+    if (!f->reused || f->answered)
+        return Fail(f, why);
+    ConnClose(&f->conn);
+    f->reused = false;
+    f->request_sent = 0;
+    f->state = ST_RESOLVE;
+    return true;
 }
 
 static bool Step(HttpFetch *f)
 {
     uint64_t now = GetUptimeMs();
     switch (f->state) {
-    case ST_NO_TLS:
-        return Fail(f, NO_TLS_MESSAGE);
-
     case ST_RESOLVE:
+        if (!f->is_post && !f->tried_idle) {
+            f->tried_idle = true;
+            if (ConnReuse(f)) {
+                f->reused = true;
+                f->state = ST_SEND;
+                f->last_progress = now;
+                return true;
+            }
+        }
         switch (ResolverLookup(f->host, &f->ip)) {
         case RESOLVE_DONE:
             f->state = ST_CONNECT;
@@ -441,40 +640,69 @@ static bool Step(HttpFetch *f)
         }
 
     case ST_CONNECT:
-        if (OpenSocket(SOCK_KIND_TCP, &f->sock) != ZUZU_OK)
+        f->conn.host = strdup(f->host);
+        f->conn.port = f->port;
+        f->conn.secure = f->secure;
+        if (!f->conn.host)
+            return Fail(f, "Out of memory");
+        if (OpenSocket(SOCK_KIND_TCP, &f->conn.sock) != ZUZU_OK)
             return Fail(f, "Could not open a network socket");
-        if (ConnectSocket(f->sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
+        if (ConnectSocket(f->conn.sock, f->ip, f->port, CONNECT_WAIT_MS) != ZUZU_OK)
             return Fail(f, "Could not connect to the server");
+        f->state = ST_SEND;
+        if (f->secure) {
+            const char *why;
+            f->conn.tls = OpenTls(f->conn.sock, f->host, &why);
+            if (!f->conn.tls)
+                return Fail(f, why);
+            f->state = ST_HANDSHAKE;
+        }
+        f->last_progress = GetUptimeMs();
+        return true;
+
+    case ST_HANDSHAKE: {
+        Err rc = HandshakeTls(f->conn.tls);
+        if (rc == ERR_TIMEOUT)
+            return now - f->last_progress > IDLE_LIMIT_MS ? Fail(f, "The server stopped responding")
+                                                          : true;
+        if (rc != ZUZU_OK)
+            return FailTls(f);
         f->state = ST_SEND;
         f->last_progress = now;
         return true;
+    }
 
-    case ST_SEND:
-        if (SendSocket(f->sock, f->request, (uint32_t)f->request_len) != ZUZU_OK)
-            return Fail(f, "The connection failed while sending");
-        f->state = ST_HEADERS;
+    case ST_SEND: {
+        int n = ConnSend(f, f->request + f->request_sent, f->request_len - f->request_sent);
+        if (n < 0)
+            return Lost(f, "The connection failed while sending");
+        f->request_sent += (size_t)n;
+        if (f->request_sent == f->request_len)
+            f->state = ST_HEADERS;
         f->last_progress = now;
         return true;
+    }
 
     case ST_HEADERS:
     case ST_BODY: {
         uint8_t buf[READ_CHUNK];
         for (uint32_t i = 0; i < READS_PER_POLL; i++) {
-            uint32_t n;
-            Err rc = RecvSocket(f->sock, buf, sizeof(buf), &n, TIMEOUT_POLL);
-            if (rc == ERR_TIMEOUT)
+            int n = ConnRecv(&f->conn, buf, sizeof(buf));
+            if (n == ERR_TIMEOUT)
                 break;
-            if (rc != ZUZU_OK)
+            if (n < 0)
                 return f->state == ST_BODY && f->left < 0 && !f->chunked
                            ? Finish(f)
-                           : Fail(f, "The connection failed while receiving");
+                           : Lost(f, "The connection failed while receiving");
             if (n == 0) {
                 if (f->state == ST_HEADERS)
-                    return Fail(f, "The server closed the connection without answering");
+                    return Lost(f, "The server closed the connection without answering");
+                f->keep = false;
                 return Finish(f);
             }
             f->last_progress = now;
-            if (!Received(f, buf, n))
+            f->answered = true;
+            if (!Received(f, buf, (size_t)n))
                 return false;
             if (f->state == ST_BODY && BodyDone(f))
                 return Finish(f);
@@ -490,12 +718,17 @@ static bool Step(HttpFetch *f)
     }
 }
 
+/** @brief Lets go of the connection. NetSurf aborts even finished fetches, which may still keep it.
+ */
 static void Close(HttpFetch *f)
 {
-    if (f->sock >= 0) {
-        CloseSocket(f->sock);
-        f->sock = -1;
-    }
+    if (f->state == ST_FINISHED && f->keep && f->conn.host && BodyDone(f))
+        ConnKeep(f);
+    else
+        ConnClose(&f->conn);
+    if (f->unpacking)
+        inflateEnd(&f->z);
+    f->unpacking = false;
 }
 
 static bool HttpInitialise(lwc_string *scheme)
@@ -504,7 +737,14 @@ static bool HttpInitialise(lwc_string *scheme)
     return true;
 }
 
-static void HttpFinalise(lwc_string *scheme) { (void)scheme; }
+static void HttpFinalise(lwc_string *scheme)
+{
+    (void)scheme;
+    for (size_t i = 0; i < IDLE_CONNS; i++) {
+        if (g_idle[i].host)
+            ConnClose(&g_idle[i]);
+    }
+}
 
 static bool HttpAcceptable(const nsurl *url)
 {
@@ -523,21 +763,18 @@ static void *HttpSetup(struct fetch *parent, nsurl *url, bool only_2xx, bool dow
     f->parent = parent;
     f->url = nsurl_ref(url);
     f->only_2xx = only_2xx;
-    f->sock = -1;
+    f->conn.sock = -1;
     f->left = -1;
     f->port = 80;
     f->state = ST_RESOLVE;
 
     lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
-    bool tls = false;
     if (scheme) {
-        lwc_string_caseless_isequal(scheme, corestring_lwc_https, &tls);
+        lwc_string_caseless_isequal(scheme, corestring_lwc_https, &f->secure);
         lwc_string_unref(scheme);
     }
-    if (tls) {
-        f->state = ST_NO_TLS;
-        return f;
-    }
+    if (f->secure)
+        f->port = 443;
 
     lwc_string *host = nsurl_get_component(url, NSURL_HOST);
     if (host) {
@@ -615,7 +852,7 @@ static void HttpPoll(lwc_string *scheme)
 }
 
 /**
- * @brief Registers the http: fetcher with NetSurf; called from fetcher_init().
+ * @brief Registers the http: and https: fetcher with NetSurf; called from fetcher_init().
  *
  * @return NSERROR_OK, or why registering failed.
  */

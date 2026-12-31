@@ -19,6 +19,8 @@
 
 #include <dev/hid.h>
 #include <zgfx/win.h>
+#include <zuzu/sbrk.h>
+#include "zuzu_netsurf.h"
 #include <zuzu/zuzu.h>
 
 #define CONNECT_WAIT_MS 2000U
@@ -29,6 +31,9 @@
 #define WIN_MIN_W 320
 #define WIN_MIN_H 240
 #define DESKTOP_MARGIN 64
+
+/* Decoded images and JavaScript heaps outgrow the usual 32 MiB. */
+const size_t zuzu_heap_reserve = 256U * 1024 * 1024;
 
 typedef struct {
     WinConn conn;
@@ -233,6 +238,7 @@ static int ZuzuInitialise(nsfb_t *nsfb)
         return -1;
     }
     s->open = true;
+    UseZuzuClipboard(&s->conn);
 
     nsfb->width = (int)s->win.width;
     nsfb->height = (int)s->win.height;

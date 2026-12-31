@@ -22,6 +22,7 @@ lib/libblock
 lib/libztask
 lib/libnet
 lib/libfs
+lib/liblitter
 lib/libdev
 lib/libutil
 lib/libposix/include

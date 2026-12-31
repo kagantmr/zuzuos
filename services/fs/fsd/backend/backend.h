@@ -21,6 +21,7 @@ typedef struct {
     Err (*rename)(void *ctx, const char *from, const char *to);
     Err (*mkdir)(void *ctx, const char *path);
     Err (*sync)(void *ctx, void *file);
+    Err (*space)(void *ctx, FsdSpace *out);
     Err (*mount)(void **ctx_out);
     Err (*unmount)(void *ctx);
     size_t file_size; /* so fsd can allocate the pool */
