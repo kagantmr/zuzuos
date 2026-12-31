@@ -3164,6 +3164,7 @@ static int32_t StaticZoneWorker(void *p)
 #define HEAP_WORKERS 4
 #define HEAP_SLOTS 16
 #define HEAP_RUN_MS 1500
+#define HEAP_WARM_BYTES (256u * 1024)
 
 /** @brief Whether all @p len bytes of @p p are @p fill. */
 static bool AllBytes(const uint8_t *p, uint8_t fill, size_t len)
@@ -3226,6 +3227,12 @@ static void TestHeap(void)
     }
     volatile size_t huge = SIZE_MAX - 4;
     Check(malloc(huge) == NULL, "malloc(nearly SIZE_MAX) -> NULL");
+
+    p = malloc(HEAP_WARM_BYTES);
+    Check(p != NULL, "malloc(HEAP_WARM_BYTES)");
+    if (p)
+        memset(p, 0, HEAP_WARM_BYTES);
+    free(p);
 
     Worker *w[HEAP_WORKERS];
     for (int i = 0; i < HEAP_WORKERS; i++)
