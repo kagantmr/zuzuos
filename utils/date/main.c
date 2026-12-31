@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief date: print the date and time in the system time zone, or in UTC with -u.
+ * @brief date: print the date and time in the system time zone or in UTC with -u.
  */
 
 #include <stdio.h>

@@ -15,16 +15,38 @@
 /** @brief Largest hour in the time of a change; RFC 8536 allows a week either way. */
 #define CHANGE_HOURS_MAX 167
 
-/** @brief Whether @p c is a letter. */
+/**
+ * @brief Tells whether a character is a letter.
+ *
+ * @param[in] c The character.
+ * @return true if it is.
+ */
 static bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 
-/** @brief Whether @p c is a decimal digit. */
+/**
+ * @brief Tells whether a character is a decimal digit.
+ *
+ * @param[in] c The character.
+ * @return true if it is.
+ */
 static bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
-/** @brief Whether @p y is a leap year. */
+/**
+ * @brief Tells whether a year is a leap year.
+ *
+ * @param[in] y The year.
+ * @return true if it is.
+ */
 static bool IsLeapYear(int64_t y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
 
-/** @brief Days from 1970-01-01 to a date in the proleptic Gregorian calendar. */
+/**
+ * @brief Counts days from 1970-01-01 to a date in the proleptic Gregorian calendar.
+ *
+ * @param[in] y Year.
+ * @param[in] m Month, 1 to 12.
+ * @param[in] d Day of the month.
+ * @return Days; negative before 1970.
+ */
 static int64_t DaysFromCivil(int64_t y, int32_t m, int32_t d)
 {
     y -= m <= 2;
@@ -34,10 +56,23 @@ static int64_t DaysFromCivil(int64_t y, int32_t m, int32_t d)
     return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 
-/** @brief Weekday, 0 for Sunday, of a day counted from 1970-01-01. */
+/**
+ * @brief Finds the weekday of a day.
+ *
+ * @param[in] days Days since 1970-01-01.
+ * @return 0 for Sunday to 6.
+ */
 static int32_t WeekdayOf(int64_t days) { return (int32_t)(((days + 4) % 7 + 7) % 7); }
 
-/** @brief Reads a number from @p min to @p max and moves past it. */
+/**
+ * @brief Reads a number and moves past it.
+ *
+ * @param[in,out] p Where to read; moved past what was read.
+ * @param[in] min Smallest value allowed.
+ * @param[in] max Largest value allowed.
+ * @param[out] out Receives the number.
+ * @return true if it was well formed.
+ */
 static bool ParseNumber(const char **p, int32_t min, int32_t max, int32_t *out)
 {
     if (!IsDigit(**p))
@@ -53,7 +88,14 @@ static bool ParseNumber(const char **p, int32_t min, int32_t max, int32_t *out)
     return v >= min;
 }
 
-/** @brief Reads "[+-]hh[:mm[:ss]]" as seconds and moves past it. */
+/**
+ * @brief Reads "[+-]hh[:mm[:ss]]" as seconds and moves past it.
+ *
+ * @param[in,out] p Where to read; moved past what was read.
+ * @param[in] max_hours Largest hour allowed.
+ * @param[out] out Receives the seconds.
+ * @return true if it was well formed.
+ */
 static bool ParseTime(const char **p, int32_t max_hours, int32_t *out)
 {
     int32_t sign = 1;
@@ -76,7 +118,13 @@ static bool ParseTime(const char **p, int32_t max_hours, int32_t *out)
     return true;
 }
 
-/** @brief Reads an abbreviation, letters or anything alphanumeric in <>, and moves past it. */
+/**
+ * @brief Reads an abbreviation, letters or anything alphanumeric in <>, and moves past it.
+ *
+ * @param[in,out] p Where to read; moved past what was read.
+ * @param[out] out Receives the abbreviation.
+ * @return true if it was well formed.
+ */
 static bool ParseAbbr(const char **p, char out[TZ_ABBR_MAX])
 {
     bool quoted = **p == '<';
@@ -94,7 +142,13 @@ static bool ParseAbbr(const char **p, char out[TZ_ABBR_MAX])
     return n >= 3;
 }
 
-/** @brief Reads ",day[/time]" and moves past it. */
+/**
+ * @brief Reads ",day[/time]" and moves past it.
+ *
+ * @param[in,out] p Where to read; moved past what was read.
+ * @param[out] out Receives the change.
+ * @return true if it was well formed.
+ */
 static bool ParseChange(const char **p, TzChange *out)
 {
     if (*(*p)++ != ',')
@@ -149,7 +203,13 @@ bool ParseTzRule(const char *text, TzRule *out)
     return true;
 }
 
-/** @brief Local time of a change in a year, in seconds since 1970 on the clock before it. */
+/**
+ * @brief Finds when a change happens in a year.
+ *
+ * @param[in] c The change.
+ * @param[in] year The year.
+ * @return Seconds since 1970, on the clock before the change.
+ */
 static int64_t ChangeIn(const TzChange *c, int64_t year)
 {
     int64_t days;
