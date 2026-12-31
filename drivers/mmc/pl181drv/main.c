@@ -64,6 +64,12 @@ static int Pl181Setup(void)
 {
     bool is_v2;
 
+    pl181->MASK[0] = 0;
+    for (uint32_t i = 0; i < MCI_BLOCK_WORDS && (pl181->STATUS & MCI_RXDATAAVLBL); i++)
+        (void)pl181->FIFO;
+    pl181->DATACTRL = 0;
+    pl181->CLEAR = 0xFFFFFFFF;
+
     pl181->POWER = MCI_POWER_UP | MCI_POWER_OPENDRAIN;
     pl181->CLOCK = (1U << 8) | 0x1D; /* enable, ~400 kHz */
     Pl181BusySpin(1000000);

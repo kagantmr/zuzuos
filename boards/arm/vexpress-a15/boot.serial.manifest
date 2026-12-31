@@ -12,7 +12,7 @@ bin/rootsvc
 bin/logsvc|none:prio=2,maxprio=2|/svc/log
 bin/ttysvc|none:prio=2,maxprio=2|/svc/tty
 bin/pl011drv|none:prio=2,maxprio=2,restart
-bin/pl181drv|none:prio=3,maxprio=3|/dev/mmc0
+bin/pl181drv|none:prio=3,maxprio=3,restart|/dev/mmc0
 bin/fsd|none:prio=3,maxprio=3|/svc/fsd
 bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
 bin/lan9118drv|none:prio=5,maxprio=5,restart

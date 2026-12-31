@@ -14,7 +14,7 @@ bin/pl111drv|none:prio=1,maxprio=1
 bin/gfxsvc|none:prio=1,maxprio=1|/svc/gfx
 bin/fbcons|none:prio=1,maxprio=1|/svc/fbcons
 bin/pl050drv|none:late,prio=3,maxprio=3,restart
-bin/pl181drv|none:prio=3,maxprio=3|/dev/mmc0
+bin/pl181drv|none:prio=3,maxprio=3,restart|/dev/mmc0
 bin/fsd|none:prio=3,maxprio=3|/svc/fsd
 bin/rndsvc|none:prio=2,maxprio=2|/svc/rnd
 bin/lan9118drv|none:prio=5,maxprio=5,restart

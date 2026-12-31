@@ -311,10 +311,11 @@ static Err Start(BlockServer *server, Loop *loop)
     if (!g_sdma)
         LOG_INFO(LOG_TAG, "controller has no SDMA, using PIO");
 
-    if (AdoptDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL) == ZUZU_OK)
-        LOG_INFO(LOG_TAG, "took over the DMA buffer of an earlier run");
-    else
-        TRY(CreateDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL, true));
+    if (AdoptDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL) == ZUZU_OK) {
+        LOG_INFO(LOG_TAG, "freeing the DMA buffer of an earlier run");
+        FreeDmaBuffer(&g_buf);
+    }
+    TRY(CreateDmaBuffer(&g_buf, &g_dev, BUF_SIZE, DMA_BIDIRECTIONAL, true));
 
     TRY(InitLoop(loop));
     /* The card's capacity is not queried, so block_count stays unknown. */
