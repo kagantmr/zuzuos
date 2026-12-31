@@ -38,7 +38,7 @@ list(GET _ns_archives 0 _nsfb)
 list(SUBLIST _ns_archives 1 -1 _ns_rest)
 zuzu_add_program(netsurf
   LIBC newlib
-  LIBS zuzu::dev zuzu::net zuzu::zgfx
+  LIBS zuzu::dev zuzu::net zuzu::tls zuzu::zgfx
   SOURCES http.c iconv.c resolve.c surface.c
   LINK -Wl,--gc-sections -Wl,--start-group ${_ns_out}/libnetsurf.a
        -Wl,--whole-archive ${_nsfb} -Wl,--no-whole-archive ${_ns_rest} -lm -Wl,--end-group)
