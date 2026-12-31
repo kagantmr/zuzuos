@@ -1,6 +1,6 @@
 # zuzuOS
 
-![zuzuOS shell](docs/img/shell.png)
+![zuzuOS: the terminal in the night theme, the web browser and theme picker in win98, the file manager in classic, and the full-screen console](docs/img/screenshots.png)
 
 zuzuOS is the userspace that runs on top of the [zuzu microkernel](https://github.com/kagantmr/zuzu). with userspace drivers, services for protocol stacks, shell and other applications. 
 
