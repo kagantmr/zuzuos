@@ -99,3 +99,25 @@ if(EXISTS ${_lvgl}/src)
   target_compile_options(zuzu_lvgl PRIVATE -w)
   target_compile_definitions(zuzu_lvgl PRIVATE LV_CONF_PATH="lv_conf.h")
 endif()
+
+# TLS client. Mbed TLS builds only for a program that links tls.
+include(${CMAKE_SOURCE_DIR}/cmake/mbedtls.cmake)
+set(_tls ${CMAKE_CURRENT_SOURCE_DIR}/libtls)
+set(_tls_defs MBEDTLS_USER_CONFIG_FILE="tls_mbedtls_config.h"
+  TF_PSA_CRYPTO_USER_CONFIG_FILE="tls_crypto_config.h")
+set(_mbed_inc ${ZUZUOS_MBEDTLS_SRC}/include ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/include
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/drivers/builtin/include ${_tls}/config)
+zuzu_add_library(mbedtls LIBC newlib NOINSTALL SOURCES ${ZUZUOS_MBEDTLS_C})
+target_include_directories(zuzu_mbedtls_newlib PRIVATE ${_mbed_inc} ${ZUZUOS_MBEDTLS_SRC}/library
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/core ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/dispatch
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/drivers/builtin/src
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/extras ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/platform
+  ${ZUZUOS_MBEDTLS_SRC}/tf-psa-crypto/utilities)
+target_compile_options(zuzu_mbedtls_newlib PRIVATE -w)
+zuzu_add_library(tls LIBC newlib NOINSTALL SOURCES libtls/src/tls.c INCLUDE libtls/include
+  DEPS mbedtls net rnd time)
+target_include_directories(zuzu_tls_newlib SYSTEM PRIVATE ${_mbed_inc})
+foreach(_t zuzu_mbedtls_newlib zuzu_tls_newlib)
+  target_compile_definitions(${_t} PRIVATE ${_tls_defs})
+  set_target_properties(${_t} PROPERTIES EXCLUDE_FROM_ALL ON)
+endforeach()
