@@ -19,7 +19,7 @@ typedef struct DIR DIR;
 /** @brief One directory entry. */
 struct dirent {
     unsigned char d_type; /**< An FsdFileType. */
-    char d_name[56];      /**< NUL-terminated name, as in FsdDirEntry. */
+    char d_name[256];     /**< NUL-terminated name, as in FsdDirEntry. */
 };
 
 /**

@@ -510,17 +510,47 @@ int _link(const char *existing, const char *newpath)
 
 int mkdir(const char *path, mode_t mode)
 {
-    (void)path;
     (void)mode;
-    errno = ENOSYS;
-    return -1;
+    if (FsdEnsure() < 0)
+        return -1;
+    char abs[PATH_MAX_LEN];
+    if (ResolveCwd(path, abs, sizeof(abs)) != 0)
+        return -1;
+    Err rc = MakeDirectory(&fsd_conn, abs);
+    if (rc != ZUZU_OK) {
+        errno = err_to_errno(rc);
+        return -1;
+    }
+    return 0;
 }
 
 int rmdir(const char *path)
 {
-    (void)path;
-    errno = ENOSYS;
-    return -1;
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return -1;
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    return _unlink(path);
+}
+
+int fsync(int fd)
+{
+    if (fd >= 0 && fd <= 2) {
+        errno = EINVAL;
+        return -1;
+    }
+    int slot = FileSlot(fd);
+    if (slot < 0)
+        return -1;
+    Err rc = SyncFile(&fsd_conn, (uint32_t)slot);
+    if (rc != ZUZU_OK) {
+        errno = err_to_errno(rc);
+        return -1;
+    }
+    return 0;
 }
 
 int dup(int fd)

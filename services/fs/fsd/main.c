@@ -230,6 +230,24 @@ static Err OnUnlink(Request *r, const void *msg)
     return kFs->unlink(g_ctx, path);
 }
 
+static Err OnMkdir(Request *r, const void *msg)
+{
+    const FsdRequest *req = msg;
+    char path[FSD_PATH_MAX];
+    uint32_t off = 0;
+    TRY(TakePath(r, &off, req->len, path));
+    return kFs->mkdir(g_ctx, path);
+}
+
+static Err OnSync(Request *r, const void *msg)
+{
+    const FsdRequest *req = msg;
+    void *file = FileOf(r, req->fd);
+    if (!file)
+        return ERR_NOENT;
+    return kFs->sync(g_ctx, file);
+}
+
 static Err OnRename(Request *r, const void *msg)
 {
     const FsdRequest *req = msg;
@@ -268,6 +286,8 @@ static const Op kOps[] = {
     FS_OP(FSD_UNLINK, 0, OnUnlink),
     FS_OP(FSD_RENAME, 0, OnRename),
     FS_OP(FSD_READ_OBJ, OP_HANDLE, OnReadObj),
+    FS_OP(FSD_MKDIR, 0, OnMkdir),
+    FS_OP(FSD_SYNC, 0, OnSync),
 };
 
 static const SessionClass kSessions = {
