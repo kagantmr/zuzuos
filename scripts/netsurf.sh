@@ -16,6 +16,7 @@ PATCHES=$5
 CFLAGS_TARGET=$6
 
 MAKE=${MAKE:-gmake}
+CMAKE=${CMAKE:-cmake}
 GIT_BASE=https://github.com/netsurf-browser
 
 REPOS=(
@@ -31,26 +32,33 @@ REPOS=(
     "libnspsl release/0.1.7"
     "libutf8proc release/2.4.0-1"
     "libnsfb release/0.2.2"
+    "nsgenbind release/0.10"
     "netsurf release/3.11"
 )
 ZLIB_URL=https://github.com/madler/zlib
 ZLIB_TAG=v1.3.1
+PNG_URL=https://github.com/pnggroup/libpng
+PNG_TAG=v1.6.59
+JPEG_URL=https://github.com/libjpeg-turbo/libjpeg-turbo
+JPEG_TAG=3.2.2
 
 say() { printf '  %-7s %s\n' "$1" "$2"; }
+
+clone() {
+    [ -d "$SRC/$1" ] && return
+    say FETCH "$1 $2"
+    git clone -q -c advice.detachedHead=false --depth 1 -b "$2" "$3" "$SRC/$1"
+}
 
 fetch() {
     mkdir -p "$SRC"
     for entry in "${REPOS[@]}"; do
         set -- $entry
-        if [ ! -d "$SRC/$1" ]; then
-            say FETCH "$1 $2"
-            git clone -q -c advice.detachedHead=false --depth 1 -b "$2" "$GIT_BASE/$1" "$SRC/$1"
-        fi
+        clone "$1" "$2" "$GIT_BASE/$1"
     done
-    if [ ! -d "$SRC/zlib" ]; then
-        say FETCH "zlib $ZLIB_TAG"
-        git clone -q -c advice.detachedHead=false --depth 1 -b "$ZLIB_TAG" "$ZLIB_URL" "$SRC/zlib"
-    fi
+    clone zlib "$ZLIB_TAG" "$ZLIB_URL"
+    clone libpng "$PNG_TAG" "$PNG_URL"
+    clone libjpeg-turbo "$JPEG_TAG" "$JPEG_URL"
     for p in "$PATCHES"/*.patch; do
         repo=$(basename "$p" .patch)
         if git -C "$SRC/$repo" apply --check "$p" 2>/dev/null; then
@@ -65,6 +73,8 @@ fetch() {
 
 PREFIX=$OUT/prefix
 NSSHARED=$PREFIX/share/netsurf-buildsystem
+TOOLS=$OUT/tools
+export PATH=$TOOLS/bin:$PATH
 export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
 export PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig
 
@@ -96,6 +106,54 @@ Cflags: -I\${prefix}/include
 EOF
 }
 
+libpng() {
+    [ -f "$PREFIX/lib/libpng.a" ] && return
+    say NSLIB libpng
+    local src=$SRC/libpng obj=$OUT/libpng
+    mkdir -p "$obj"
+    cp "$src/scripts/pnglibconf.h.prebuilt" "$obj/pnglibconf.h"
+    for f in png pngerror pngget pngmem pngpread pngread pngrio pngrtran pngrutil pngset \
+             pngtrans pngwio pngwrite pngwtran pngwutil; do
+        "${CROSS}gcc" $CFLAGS_TARGET -DPNG_ARM_NEON_OPT=0 -I"$obj" -I"$PREFIX/include" \
+            -c "$src/$f.c" -o "$obj/$f.o"
+    done
+    "${CROSS}ar" rcs "$PREFIX/lib/libpng.a" "$obj"/*.o
+    cp "$src/png.h" "$src/pngconf.h" "$obj/pnglibconf.h" "$PREFIX/include/"
+    cat > "$PREFIX/lib/pkgconfig/libpng.pc" <<EOF
+prefix=$PREFIX
+Name: libpng
+Description: libpng
+Version: ${PNG_TAG#v}
+Requires: zlib
+Libs: -L\${prefix}/lib -lpng
+Cflags: -I\${prefix}/include
+EOF
+}
+
+libjpeg() {
+    [ -f "$PREFIX/lib/libjpeg.a" ] && return
+    say NSLIB libjpeg-turbo
+    local obj=$OUT/libjpeg
+    "$CMAKE" -S "$SRC/libjpeg-turbo" -B "$obj" -G "Unix Makefiles" -DCMAKE_MAKE_PROGRAM="$MAKE" \
+        -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR="${HOST%%-*}" \
+        -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_C_COMPILER="${CROSS}gcc" \
+        -DCMAKE_C_FLAGS="$CFLAGS_TARGET" -DCMAKE_BUILD_TYPE=None \
+        -DENABLE_SHARED=0 -DWITH_SIMD=0 -DWITH_TURBOJPEG=0 >/dev/null
+    "$CMAKE" --build "$obj" --target jpeg-static -j8 >/dev/null
+    cp "$obj/libjpeg.a" "$PREFIX/lib/"
+    cp "$obj/jconfig.h" "$SRC"/libjpeg-turbo/src/{jpeglib,jmorecfg,jerror}.h "$PREFIX/include/"
+}
+
+# Runs on the build machine: makes the JavaScript bindings from their WebIDL. Needs flex and
+# bison 3 (macOS ships 2.3; Homebrew's is found if it is on PATH first).
+nsgenbind() {
+    [ -x "$TOOLS/bin/nsgenbind" ] && return
+    say NSTOOL nsgenbind
+    "$MAKE" -s -C "$SRC/buildsystem" install PREFIX="$TOOLS" >/dev/null
+    "$MAKE" -s -C "$SRC/nsgenbind" install PREFIX="$TOOLS" \
+        NSSHARED="$TOOLS/share/netsurf-buildsystem" CC=cc BUILD_CC=cc >/dev/null
+}
+
 netsurf() {
     say NETSURF "core and framebuffer frontend"
     local ns=$SRC/netsurf
@@ -104,11 +162,11 @@ override NETSURF_USE_CURL := NO
 override NETSURF_USE_OPENSSL := NO
 override NETSURF_USE_BMP := YES
 override NETSURF_USE_GIF := YES
-override NETSURF_USE_JPEG := NO
+override NETSURF_USE_JPEG := YES
 override NETSURF_USE_JPEGXL := NO
-override NETSURF_USE_PNG := NO
+override NETSURF_USE_PNG := YES
 override NETSURF_USE_WEBP := NO
-override NETSURF_USE_DUKTAPE := NO
+override NETSURF_USE_DUKTAPE := YES
 override NETSURF_USE_NSPSL := YES
 override NETSURF_USE_NSLOG := NO
 override NETSURF_USE_LIBICONV_PLUG := NO
@@ -121,6 +179,14 @@ override NETSURF_FB_RESPATH := /system/netsurf
 override NETSURF_FB_FONTPATH := /system/netsurf
 override NETSURF_LOG_LEVEL := WARNING
 EOF
+    # Its objects sit in the source tree, shared by every preset, and do not depend on the options.
+    local stamp=$ns/build/zuzu-stamp want
+    want=$(cat "$ns/Makefile.config"; echo "$CROSS $CFLAGS_TARGET $PREFIX")
+    if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ]; then
+        rm -rf "$ns/build"
+        mkdir -p "$ns/build"
+        printf '%s\n' "$want" > "$stamp"
+    fi
     cat > "$OUT/objects.mk" <<'EOF'
 zuzu-objects: $(OBJECTS) $(MESSAGES)
 	@printf '%s\n' $(OBJECTS) > $(ZUZU_OBJLIST)
@@ -161,4 +227,7 @@ lib libnspsl
 CFLAGS_TARGET="$CFLAGS_TARGET -Wno-incompatible-pointer-types" lib libutf8proc
 lib libnsfb
 zlib
+libpng
+libjpeg
+nsgenbind
 netsurf

@@ -20,13 +20,14 @@ string(JOIN " " _ns_cflags ${_ns_cflags})
 find_program(ZUZUOS_GMAKE NAMES gmake make REQUIRED)
 file(GLOB _ns_patches CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch)
 set(_ns_archives nsfb css dom hubbub parserutils wapcaplet nsgif nsbmp nsutils nspsl
-  utf8proc z)
+  utf8proc png jpeg z)
 list(TRANSFORM _ns_archives PREPEND ${_ns_lib}/lib)
 list(TRANSFORM _ns_archives APPEND .a)
 add_custom_command(
   OUTPUT ${_ns_out}/libnetsurf.a
   BYPRODUCTS ${_ns_archives}
   COMMAND ${CMAKE_COMMAND} -E env MAKE=${ZUZUOS_GMAKE}
+          CMAKE=${CMAKE_COMMAND}
           ${CMAKE_SOURCE_DIR}/scripts/netsurf.sh ${_ns_src} ${_ns_out} ${ZUZU_CROSS}
           ${ZUZU_NEWLIB_TRIPLE} ${CMAKE_CURRENT_SOURCE_DIR}/patches "${_ns_cflags}"
   DEPENDS ${CMAKE_SOURCE_DIR}/scripts/netsurf.sh ${_ns_patches}
