@@ -124,9 +124,27 @@ Err SeekFile(FsdConn *c, uint32_t fd, int64_t offset, uint32_t whence, int64_t *
  *
  * @param[in,out] c An attached connection.
  * @param[in] path Path to remove.
- * @return ZUZU_OK, or an error code.
+ * @return ZUZU_OK, ERR_BUSY if the file is open, or an error code.
  */
 Err DeleteFile(FsdConn *c, const char *path);
+
+/**
+ * @brief Creates a directory.
+ *
+ * @param[in,out] c An attached connection.
+ * @param[in] path Its path; the parent must exist.
+ * @return ZUZU_OK, ERR_DUPLICATE if the path exists, or an error code.
+ */
+Err MakeDirectory(FsdConn *c, const char *path);
+
+/**
+ * @brief Writes everything about an open file to the disk.
+ *
+ * @param[in,out] c An attached connection.
+ * @param[in] fd Its descriptor.
+ * @return ZUZU_OK, or an error code.
+ */
+Err SyncFile(FsdConn *c, uint32_t fd);
 
 /**
  * @brief Renames or moves a file or directory.

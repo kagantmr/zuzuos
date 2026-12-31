@@ -573,6 +573,10 @@ static void TestDeaths(Handle port)
 static void TestFiles(void)
 {
     static const char kA[] = "/settings/msgtest.a", kB[] = "/settings/msgtest.b";
+    static const char kDir[] = "/settings/msgtest.d";
+    static const char kLong[] =
+        "/settings/msgtest.d/a name that is much longer than the fifty-five "
+        "characters a directory listing used to keep.txt";
     static uint8_t out[10000], in[sizeof(out)];
     for (uint32_t i = 0; i < sizeof(out); i++)
         out[i] = (uint8_t)(i * 7u + 3u);
@@ -635,6 +639,48 @@ static void TestFiles(void)
     DisconnectFs(&fs); /* leaves the file open: fsd has to close it */
     CHECK_ERR(ConnectFs(&fs, FSD_SHM_MIN), ZUZU_OK);
     CHECK_ERR(DeleteFile(&fs, kB), ZUZU_OK);
+
+    uint32_t reader, other;
+    FsdConn peer = {0};
+    CHECK_ERR(ConnectFs(&peer, FSD_SHM_MIN), ZUZU_OK);
+    CHECK_ERR(OpenFile(&fs, kA, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ZUZU_OK);
+    CHECK_ERR(WriteFile(&fs, fd, out, 100, &n), ZUZU_OK);
+    CHECK_ERR(GetFileStat(&peer, kA, &st), ZUZU_OK);
+    CHECK(st.size == 0);
+    CHECK_ERR(SyncFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(SyncFile(&fs, 1000), ERR_NOENT);
+    CHECK_ERR(GetFileStat(&peer, kA, &st), ZUZU_OK);
+    CHECK(st.size == 100);
+    CHECK_ERR(OpenFile(&peer, kA, FSD_MODE_WRITE | FSD_MODE_OPEN_APPEND, &other), ERR_BUSY);
+    CHECK_ERR(OpenFile(&peer, "/SETTINGS/MSGTEST.A", FSD_MODE_WRITE, &other), ERR_BUSY);
+    CHECK_ERR(OpenFile(&peer, kA, FSD_MODE_READ, &reader), ZUZU_OK);
+    CHECK_ERR(CloseFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(OpenFile(&fs, kA, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ERR_BUSY);
+    CHECK_ERR(DeleteFile(&fs, kA), ERR_BUSY);
+    CHECK_ERR(RenameFile(&fs, kA, kB), ERR_BUSY);
+    CHECK_ERR(OpenFile(&fs, kA, FSD_MODE_WRITE | FSD_MODE_OPEN_APPEND, &fd), ZUZU_OK);
+    CHECK_ERR(CloseFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(OpenFile(&fs, kB, FSD_MODE_WRITE | FSD_MODE_CREATE_ALWAYS, &fd), ZUZU_OK);
+    CHECK_ERR(CloseFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(DeleteFile(&fs, kB), ZUZU_OK);
+    DisconnectFs(&peer);
+    CHECK_ERR(DeleteFile(&fs, kA), ZUZU_OK);
+
+    (void)DeleteFile(&fs, kLong);
+    (void)DeleteFile(&fs, kDir);
+    CHECK_ERR(MakeDirectory(&fs, kDir), ZUZU_OK);
+    CHECK_ERR(MakeDirectory(&fs, kDir), ERR_DUPLICATE);
+    CHECK_ERR(MakeDirectory(&fs, "/settings/none/below"), ERR_NOENT);
+    CHECK_ERR(GetFileStat(&fs, kDir, &st), ZUZU_OK);
+    CHECK(st.type == FSD_TYPE_DIR);
+    CHECK_ERR(OpenFile(&fs, kLong, FSD_MODE_WRITE | FSD_MODE_CREATE_NEW, &fd), ZUZU_OK);
+    CHECK_ERR(CloseFile(&fs, fd), ZUZU_OK);
+    CHECK_ERR(ReadDirectory(&fs, kDir, 0, e, 8, &n), ZUZU_OK);
+    CHECK(n == 1 && strcmp(e[0].name, kLong + sizeof(kDir)) == 0);
+    CHECK_ERR(DeleteFile(&fs, kDir), ERR_NOPERM);
+    CHECK_ERR(DeleteFile(&fs, kLong), ZUZU_OK);
+    CHECK_ERR(DeleteFile(&fs, kDir), ZUZU_OK);
+
     for (uint32_t i = 0; i < 100; i++) {
         FsdConn many = {0};
         if (ConnectFs(&many, FSD_SHM_MIN) != ZUZU_OK ||

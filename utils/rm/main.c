@@ -1,6 +1,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <errno.h>
 #include <string.h>
 
 int remove_path(const char *path, int recursive) {
@@ -14,7 +15,7 @@ int remove_path(const char *path, int recursive) {
    
     if (!S_ISDIR(path_stat.st_mode)) {
         if (unlink(path) != 0) {
-            printf("Error deleting file\n");
+            printf("rm: cannot remove '%s': %s\n", path, strerror(errno));
             return -1;
         }
         
@@ -26,51 +27,51 @@ int remove_path(const char *path, int recursive) {
         return -1;
     }
 
-    DIR *d = opendir(path);
-    if (d == NULL) {
-        printf("Error opening directory\n");
+    int status = 0;
+    int removed;
+    do {
+        DIR *d = opendir(path);
+        if (d == NULL) {
+            printf("Error opening directory\n");
+            return -1;
+        }
+
+        removed = 0;
+        status = 0;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+                continue;
+
+            char child[4096];
+            size_t need = strlen(path) + 1 + strlen(e->d_name) + 1;
+            if (need > sizeof child) {
+                fprintf(stderr, "rm: path too long: %s/%s\n", path, e->d_name);
+                status = -1;
+                continue;
+            }
+            strcpy(child, path);
+            strcat(child, "/");
+            strcat(child, e->d_name);
+
+            if (remove_path(child, recursive) < 0)
+                status = -1;
+            else
+                removed++;
+        }
+
+        closedir(d);
+    } while (removed > 0);
+
+    if (status == 0 && rmdir(path) != 0) {
+        printf("rm: cannot remove '%s': %s\n", path, strerror(errno));
         return -1;
     }
-
-    int status = 0;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-
-        char child[4096];
-        size_t need = strlen(path) + 1 + strlen(e->d_name) + 1;  
-        if (need > sizeof child) {
-            fprintf(stderr, "rm: path too long: %s/%s\n", path, e->d_name);
-            status = -1;
-            continue;
-        }
-        strcpy(child, path);
-        strcat(child, "/");
-        strcat(child, e->d_name);
-
-        if (remove_path(child, recursive) < 0) {
-            status = -1;
-        }
-
-    }
-
-    closedir(d);
-
-    //if (rmdir(path) < 0) { 
-      //      printf("Error removing directory: %s\n", path);
-       //     return -1;
-       // }
-
     return status;
-
 }
 
 int main(int argc, char *argv[])
 {
-    DIR *dir = NULL;
-
-
     if (argc < 2) {
         printf("Usage: rm [-r] <file>\n");
         return 1;

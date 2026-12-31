@@ -191,6 +191,18 @@ Err DeleteFile(FsdConn *c, const char *path)
     return SendPath(c, &req, path, NULL, 0);
 }
 
+Err MakeDirectory(FsdConn *c, const char *path)
+{
+    FsdRequest req = {.op = FSD_MKDIR};
+    return SendPath(c, &req, path, NULL, 0);
+}
+
+Err SyncFile(FsdConn *c, uint32_t fd)
+{
+    FsdRequest req = {.op = FSD_SYNC, .fd = fd};
+    return Send(c, &req, NULL, 0);
+}
+
 Err RenameFile(FsdConn *c, const char *from, const char *to)
 {
     size_t a = strlen(from) + 1, b = strlen(to) + 1;

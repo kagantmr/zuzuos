@@ -14,6 +14,7 @@ grep
 logger
 rndstat
 rm
+mkdir
 termtest
 nc
 vt
