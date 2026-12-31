@@ -17,6 +17,7 @@ lib/libtty/include/tty/*.h
 lib/libgfx/include/gfx/*.h
 lib/librnd/include/rnd/*.h
 lib/libtime/include/time/*.h
+lib/libtls/include/tls/*.h
 lib/libmbox/include/mbox/*.h
 lib/libblock/include/block/*.h
 lib/libdev/include/dev/*.h
