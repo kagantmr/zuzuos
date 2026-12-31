@@ -13,6 +13,8 @@ logs
 grep
 logger
 rndstat
+date
+timezone
 rm
 mkdir
 termtest
