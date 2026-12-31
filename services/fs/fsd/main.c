@@ -248,6 +248,14 @@ static Err OnSync(Request *r, const void *msg)
     return kFs->sync(g_ctx, file);
 }
 
+static Err OnSpace(Request *r, const void *msg)
+{
+    (void)msg;
+    FsdSpaceReply rep = {0};
+    TRY(kFs->space(g_ctx, &rep.space));
+    return ReplyMessage(r, &rep, sizeof(rep));
+}
+
 static Err OnRename(Request *r, const void *msg)
 {
     const FsdRequest *req = msg;
@@ -288,6 +296,7 @@ static const Op kOps[] = {
     FS_OP(FSD_READ_OBJ, OP_HANDLE, OnReadObj),
     FS_OP(FSD_MKDIR, 0, OnMkdir),
     FS_OP(FSD_SYNC, 0, OnSync),
+    FS_OP(FSD_SPACE, 0, OnSpace),
 };
 
 static const SessionClass kSessions = {

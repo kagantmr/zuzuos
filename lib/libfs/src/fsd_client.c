@@ -197,6 +197,15 @@ Err MakeDirectory(FsdConn *c, const char *path)
     return SendPath(c, &req, path, NULL, 0);
 }
 
+Err GetDiskSpace(FsdConn *c, FsdSpace *out)
+{
+    FsdRequest req = {.op = FSD_SPACE};
+    FsdSpaceReply rep;
+    TRY(Send(c, &req, &rep, sizeof(rep)));
+    *out = rep.space;
+    return ZUZU_OK;
+}
+
 Err SyncFile(FsdConn *c, uint32_t fd)
 {
     FsdRequest req = {.op = FSD_SYNC, .fd = fd};

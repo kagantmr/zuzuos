@@ -138,6 +138,15 @@ Err DeleteFile(FsdConn *c, const char *path);
 Err MakeDirectory(FsdConn *c, const char *path);
 
 /**
+ * @brief Tells how big and how full the disk is.
+ *
+ * @param[in,out] c An attached connection.
+ * @param[out] out Receives the numbers.
+ * @return ZUZU_OK, or an error code.
+ */
+Err GetDiskSpace(FsdConn *c, FsdSpace *out);
+
+/**
  * @brief Writes everything about an open file to the disk.
  *
  * @param[in,out] c An attached connection.
