@@ -15,9 +15,9 @@ extern "C" {
 /** @brief zuzuOS minor version. */
 #define ZUZUOS_VERSION_MINOR 8
 /** @brief zuzuOS patch version. */
-#define ZUZUOS_VERSION_PATCH 0
+#define ZUZUOS_VERSION_PATCH 1
 /** @brief zuzuOS version as a display string. */
-#define ZUZUOS_VERSION "v0.8.0"
+#define ZUZUOS_VERSION "v0.8.1"
 /** @brief Oldest kernel major version this userspace runs on. */
 #define ZUZUOS_MIN_KERNEL_MAJOR 2
 
