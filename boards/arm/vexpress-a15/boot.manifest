@@ -10,7 +10,7 @@ bin/rootsvc
 bin/logsvc|none:prio=2,maxprio=2|/svc/log
 bin/ttysvc|none:prio=2,maxprio=2|/svc/tty
 # bin/pl011drv|none:prio=2,maxprio=2
-bin/pl111drv|none:prio=1,maxprio=1
+bin/pl111drv|none:prio=1,maxprio=1,restart
 bin/gfxsvc|none:prio=1,maxprio=1|/svc/gfx
 bin/fbcons|none:prio=1,maxprio=1|/svc/fbcons
 bin/pl050drv|none:late,prio=3,maxprio=3,restart
