@@ -237,6 +237,20 @@ static Err fat_sync(void *ctx, void *file)
     return fres_to_err(f_sync(&((FatFile *)file)->fil));
 }
 
+static Err fat_space(void *ctx, FsdSpace *out)
+{
+    (void)ctx;
+    DWORD free = 0;
+    FATFS *vol = NULL;
+    FRESULT rc = f_getfree("", &free, &vol);
+    if (rc != FR_OK)
+        return fres_to_err(rc);
+    out->block_size = (uint32_t)vol->csize * FF_MIN_SS;
+    out->total = (uint64_t)(vol->n_fatent - 2) * out->block_size;
+    out->free = (uint64_t)free * out->block_size;
+    return ZUZU_OK;
+}
+
 static Err fat_mount(void **ctx_out)
 {
     FRESULT rc = f_mount(&fs, "", 1);
@@ -262,6 +276,7 @@ const fs_backend_t fat_backend = {
     .rename = fat_rename,
     .mkdir = fat_mkdir,
     .sync = fat_sync,
+    .space = fat_space,
     .mount = fat_mount,
     .unmount = fat_unmount,
     .file_size = sizeof(FatFile),
