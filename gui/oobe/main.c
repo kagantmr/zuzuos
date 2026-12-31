@@ -1,15 +1,16 @@
 #include <zgfx/lv_win.h>
-#include <zgfx/zz_theme.h>
+#include <zgfx/zz_widgets.h>
 
 #include <fs/fsd_client.h>
 #include <net/config.h>
 #include <string.h>
+#include <wm/logo.h>
 #include <zuzu/zuzu.h>
 
 #define SETUP_DONE_PATH "/settings/setup"
-#define BANNER_W 150
-#define PAGES 4
-#define MAX_THEMES 16
+#define BANNER_W 176
+#define PAGES 5
+#define SMALL_LOGO 160 /* 256 is full size. */
 
 static lv_obj_t *g_banner;
 static lv_obj_t *g_heading;
@@ -17,7 +18,8 @@ static lv_obj_t *g_body;
 static lv_obj_t *g_back;
 static lv_obj_t *g_next;
 static lv_obj_t *g_next_label;
-static lv_obj_t *g_theme_rows[MAX_THEMES];
+static lv_obj_t *g_steps[PAGES];
+static lv_obj_t *g_logo;
 static lv_obj_t *g_net_labels[3];
 static lv_timer_t *g_net_timer;
 static Handle g_netd = -1;
@@ -48,58 +50,42 @@ static lv_obj_t *Paragraph(const char *text)
     return label;
 }
 
-static void MarkTheme(void)
+static lv_obj_t *Logo(lv_obj_t *parent, uint32_t rgb)
 {
-    for (uint32_t i = 0; i < GetThemeCount() && i < MAX_THEMES; i++) {
-        if (g_theme_rows[i] == NULL)
-            continue;
-        if (strcmp(GetThemeAt(i)->name, GetZzTheme()->name) == 0)
-            lv_obj_add_state(g_theme_rows[i], LV_STATE_CHECKED);
-        else
-            lv_obj_remove_state(g_theme_rows[i], LV_STATE_CHECKED);
-    }
+    static const lv_image_dsc_t kLogo = {
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = LOGO_W,
+                   .h = LOGO_H, .stride = LOGO_W},
+        .data_size = sizeof(k_logo),
+        .data = k_logo,
+    };
+    lv_obj_t *image = lv_image_create(parent);
+    lv_image_set_src(image, &kLogo);
+    lv_obj_set_style_image_recolor(image, GetZzColor(rgb), 0);
+    lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
+    return image;
 }
 
-static void ThemePicked(lv_event_t *e)
+static lv_obj_t *Hero(void)
 {
-    const Theme *t = GetThemeAt((uint32_t)(uintptr_t)lv_event_get_user_data(e));
-    if (SetWmTheme(GetLvWinConn(), t->name) == ZUZU_OK)
-        SaveTheme(t->name);
+    lv_obj_t *box = lv_obj_create(g_body);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_width(box, LV_PCT(100));
+    lv_obj_set_flex_grow(box, 1);
+    return box;
 }
 
-static void Swatch(lv_obj_t *parent, uint32_t rgb)
+static void WelcomePage(void)
 {
-    lv_obj_t *s = lv_obj_create(parent);
-    lv_obj_remove_style_all(s);
-    lv_obj_set_size(s, 14, 14);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s, GetZzColor(rgb), 0);
-    lv_obj_set_style_border_width(s, 1, 0);
-    lv_obj_set_style_border_color(s, lv_color_black(), 0);
-    lv_obj_set_clickable(s, false);
+    Paragraph("Welcome to the zuzuOS Out-of-Box-Experience wizard! This wizard will help you configure and personalize"
+              " your zuzuOS to your personal needs.");
+    g_logo = Logo(Hero(), GetZzTheme()->accent);
+    lv_obj_center(g_logo);
 }
 
 static void ThemePage(void)
 {
-    Paragraph("Pick the colours you like. You can change them later with Appearance.");
-    for (uint32_t i = 0; i < GetThemeCount() && i < MAX_THEMES; i++) {
-        const Theme *t = GetThemeAt(i);
-        lv_obj_t *row = lv_button_create(g_body);
-        lv_obj_set_size(row, LV_PCT(100), 32);
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(row, 4, 0);
-        Swatch(row, t->desktop);
-        Swatch(row, t->face);
-        Swatch(row, t->title);
-        Swatch(row, t->accent);
-        lv_obj_t *name = lv_label_create(row);
-        lv_label_set_text(name, t->name);
-        lv_obj_set_style_pad_left(name, 8, 0);
-        lv_obj_add_event_cb(row, ThemePicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
-        g_theme_rows[i] = row;
-    }
-    MarkTheme();
+    Paragraph("Select a theme to preview how it would look on your Desktop.");
+    CreateZzThemePicker(g_body, NULL);
 }
 
 static void NetRefresh(lv_timer_t *timer)
@@ -115,61 +101,94 @@ static void NetRefresh(lv_timer_t *timer)
             CloseHandle(&g_netd);
     }
     if (rc != ZUZU_OK) {
-        lv_label_set_text(g_net_labels[0], "No network service is running.");
-        lv_label_set_text(g_net_labels[1], "");
-        lv_label_set_text(g_net_labels[2], "");
+        lv_label_set_text(g_net_labels[0], "none");
+        lv_label_set_text(g_net_labels[1], "-");
+        lv_label_set_text(g_net_labels[2], "-");
         return;
     }
     char ip[20];
     FormatIpv4(nif.ip, ip);
-    lv_label_set_text_fmt(g_net_labels[0], "Adapter: %s", nif.name[0] ? nif.name : "none");
-    lv_label_set_text_fmt(g_net_labels[1], "Cable: %s", nif.link_up ? "connected" : "unplugged");
-    lv_label_set_text_fmt(g_net_labels[2], "Address: %s", ip);
+    lv_label_set_text_fmt(g_net_labels[0], "%s", nif.name[0] ? nif.name : "none");
+    lv_label_set_text_fmt(g_net_labels[1], "%s", nif.link_up ? "connected" : "unplugged");
+    lv_label_set_text(g_net_labels[2], nif.ip ? ip : "waiting for IP");
 }
 
 static void NetPage(void)
 {
-    Paragraph("zuzuOS sets up the network by itself. This is what it found:");
+    Paragraph("zuzuOS sets up the network by itself. If the information below doesn't look right, make sure"
+              " your network devices are configured correctly.");
     lv_obj_t *box = CreateZzGroup(g_body, NULL);
     lv_obj_set_width(box, LV_PCT(100));
+    static const char *const kKeys[] = {"Adapter", "Cable", "Address"};
     for (int i = 0; i < 3; i++)
-        g_net_labels[i] = lv_label_create(box);
+        g_net_labels[i] = CreateZzKeyValue(box, kKeys[i]);
     NetRefresh(NULL);
     g_net_timer = lv_timer_create(NetRefresh, 1000, NULL);
 }
 
+static void ZonePage(void)
+{
+    Paragraph("Pick the region and city closest to you.");
+    CreateZzZonePicker(g_body);
+}
+
+static void ReadyPage(void)
+{
+    Paragraph("Double-click an icon on the desktop to open a program.");
+    Paragraph("The Welcome icon will re-run this wizard.");
+    lv_obj_t *tick = lv_label_create(Hero());
+    lv_obj_set_style_text_font(tick, &lv_font_montserrat_28, 0);
+    lv_label_set_text(tick, LV_SYMBOL_OK);
+    lv_obj_set_size(tick, 72, 72);
+    lv_obj_set_style_pad_top(tick, 20, 0);
+    lv_obj_set_style_text_align(tick, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_radius(tick, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(tick, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(tick, GetZzColor(GetZzTheme()->accent), 0);
+    lv_obj_set_style_text_color(tick, GetZzColor(GetZzTheme()->text_on_accent), 0);
+    lv_obj_center(tick);
+}
+
+static const struct {
+    const char *step;
+    const char *heading;
+    void (*build)(void);
+} k_pages[PAGES] = {
+    {"Welcome", "Welcome to zuzuOS", WelcomePage}, {"Look", "Choose a look", ThemePage},
+    {"Clock", "Set your time", ZonePage},         {"Network", "Network", NetPage},
+    {"Ready", "You're all set!", ReadyPage},
+};
+
+static void MarkSteps(void)
+{
+    const Theme *t = GetZzTheme();
+    for (int i = 0; i < PAGES; i++) {
+        lv_label_set_text_fmt(g_steps[i], "%s  %s", i < g_page ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT,
+                              k_pages[i].step);
+        lv_obj_set_style_text_color(g_steps[i], GetZzColor(t->title_text), 0);
+        lv_obj_set_style_text_opa(g_steps[i], i == g_page ? LV_OPA_COVER : 140, 0);
+        lv_obj_set_state(g_steps[i], LV_STATE_CHECKED, i == g_page);
+    }
+}
+
 static void ShowPage(int page)
 {
+    int32_t from = page > g_page ? 28 : page < g_page ? -28 : 0;
     g_page = page;
     if (g_net_timer) {
         lv_timer_delete(g_net_timer);
         g_net_timer = NULL;
     }
-    memset(g_theme_rows, 0, sizeof(g_theme_rows));
     memset(g_net_labels, 0, sizeof(g_net_labels));
+    g_logo = NULL;
     lv_obj_clean(g_body);
-    switch (page) {
-    case 0:
-        lv_label_set_text(g_heading, "Welcome to zuzuOS");
-        Paragraph("This wizard sets up a few things before you start.");
-        Paragraph("To continue, click Next.");
-        break;
-    case 1:
-        lv_label_set_text(g_heading, "Choose a look");
-        ThemePage();
-        break;
-    case 2:
-        lv_label_set_text(g_heading, "Network");
-        NetPage();
-        break;
-    default:
-        lv_label_set_text(g_heading, "You're all set");
-        Paragraph("Double-click an icon on the desktop to open a program.");
-        Paragraph("You can see this wizard again from the Welcome icon.");
-        break;
-    }
+    lv_label_set_text(g_heading, k_pages[page].heading);
+    k_pages[page].build();
+    if (from)
+        EnterZz(g_body, from, 0);
+    MarkSteps();
     lv_obj_set_state(g_back, LV_STATE_DISABLED, page == 0);
-    lv_label_set_text(g_next_label, page == PAGES - 1 ? "Finish" : "Next >");
+    lv_label_set_text(g_next_label, page == PAGES - 1 ? "Finish" : "Next");
 }
 
 static void Back(lv_event_t *e)
@@ -212,8 +231,15 @@ static lv_obj_t *Button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, lv
 static void Rethemed(void)
 {
     const Theme *t = GetZzTheme();
+    bool glass = t->shape == THEME_SHAPE_GLASS;
     lv_obj_set_style_bg_color(g_banner, GetZzColor(t->title), 0);
-    MarkTheme();
+    lv_obj_set_style_bg_grad_color(g_banner, GetZzColor(t->title_end), 0);
+    lv_obj_set_style_bg_opa(g_banner, glass ? 150 : LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(g_banner, GetZzColor(t->title_text), 0);
+    lv_obj_set_style_image_recolor(lv_obj_get_child(g_banner, 0), GetZzColor(t->title_text), 0);
+    if (g_logo)
+        lv_obj_set_style_image_recolor(g_logo, GetZzColor(t->accent), 0);
+    MarkSteps();
 }
 
 static void Build(lv_obj_t *root)
@@ -230,16 +256,23 @@ static void Build(lv_obj_t *root)
     g_banner = lv_obj_create(top);
     lv_obj_remove_style_all(g_banner);
     lv_obj_set_size(g_banner, BANNER_W, LV_PCT(100));
-    lv_obj_set_style_bg_opa(g_banner, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_all(g_banner, 14, 0);
-    lv_obj_t *word = lv_label_create(g_banner);
-    lv_obj_set_style_text_font(word, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(word, lv_color_white(), 0);
-    lv_label_set_text(word, "zuzuOS");
-    lv_obj_t *sub = lv_label_create(g_banner);
-    lv_obj_set_style_text_color(sub, lv_color_white(), 0);
-    lv_label_set_text(sub, "Setup");
-    lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 2, 36);
+    lv_obj_set_style_bg_grad_dir(g_banner, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_pad_all(g_banner, 12, 0);
+    lv_obj_set_style_pad_row(g_banner, 6, 0);
+    lv_obj_set_flex_flow(g_banner, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scrollable(g_banner, false);
+    lv_obj_t *mark = Logo(g_banner, 0xffffff);
+    lv_obj_set_size(mark, LOGO_W * SMALL_LOGO / 256, LOGO_H * SMALL_LOGO / 256);
+    lv_image_set_inner_align(mark, LV_IMAGE_ALIGN_CENTER);
+    lv_image_set_scale(mark, SMALL_LOGO);
+    lv_obj_set_style_margin_bottom(mark, 14, 0);
+    for (int i = 0; i < PAGES; i++) {
+        g_steps[i] = lv_label_create(g_banner);
+        lv_obj_set_width(g_steps[i], LV_PCT(100));
+        lv_obj_set_style_pad_hor(g_steps[i], 10, 0);
+        lv_obj_set_style_pad_ver(g_steps[i], 6, 0);
+        AddZzSelectable(g_steps[i]);
+    }
 
     lv_obj_t *page = lv_obj_create(top);
     lv_obj_remove_style_all(page);
@@ -249,7 +282,7 @@ static void Build(lv_obj_t *root)
     lv_obj_set_style_pad_all(page, 18, 0);
     lv_obj_set_style_pad_row(page, 14, 0);
     g_heading = lv_label_create(page);
-    lv_obj_set_style_text_font(g_heading, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(g_heading, &lv_font_montserrat_28, 0);
     g_body = lv_obj_create(page);
     lv_obj_remove_style_all(g_body);
     lv_obj_set_width(g_body, LV_PCT(100));
@@ -269,8 +302,8 @@ static void Build(lv_obj_t *root)
     lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_all(buttons, 10, 0);
     lv_obj_set_style_pad_column(buttons, 6, 0);
-    g_back = Button(buttons, "< Back", Back, NULL);
-    g_next = Button(buttons, "Next >", Next, &g_next_label);
+    g_back = Button(buttons, "Back", Back, NULL);
+    g_next = Button(buttons, "Next", Next, &g_next_label);
     lv_obj_t *cancel = Button(buttons, "Cancel", Cancel, NULL);
     lv_obj_set_style_margin_left(cancel, 8, 0);
 
@@ -280,7 +313,7 @@ static void Build(lv_obj_t *root)
 
 int main(void)
 {
-    WinSpec spec = {.width = 560, .height = 380, .layer = WM_LAYER_NORMAL, .title = "Welcome"};
+    WinSpec spec = {.width = 660, .height = 440, .layer = WM_LAYER_NORMAL, .title = "Welcome"};
     if (OpenLvWin(&spec) != ZUZU_OK)
         return 1;
     Build(CreateZzRoot());

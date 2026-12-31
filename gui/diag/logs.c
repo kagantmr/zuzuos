@@ -1,5 +1,4 @@
-#include <zgfx/lv_win.h>
-#include <zgfx/zz_theme.h>
+#include "diag.h"
 
 #include <log/client.h>
 #include <util/log.h>
@@ -121,7 +120,7 @@ static void LevelChanged(lv_event_t *e)
     Reopen();
 }
 
-static void Build(lv_obj_t *parent)
+void BuildLogs(lv_obj_t *parent)
 {
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 8, 0);
@@ -159,14 +158,4 @@ static void Build(lv_obj_t *parent)
     Reopen();
     Poll(NULL);
     lv_timer_create(Poll, POLL_MS, NULL);
-}
-
-int main(void)
-{
-    WinSpec spec = {.width = 880, .height = 560, .layer = WM_LAYER_NORMAL, .title = "Logs"};
-    if (OpenLvWin(&spec) != ZUZU_OK)
-        return 1;
-    Build(CreateZzRoot());
-    RunLvWin();
-    return 0;
 }
