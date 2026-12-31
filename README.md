@@ -107,6 +107,8 @@ cmake --build build/hello
 | ----------- | -------------------------- | ------------- | -------------------------------------------------- |
 | LVGL        | `vendor/lvgl/` (submodule) | MIT           | [lvgl/lvgl](https://github.com/lvgl/lvgl)          |
 | Monocypher  | `vendor/monocypher/`       | CC0 / BSD-2   | [LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher) (4.0.2) |
+| Mbed TLS    | fetched by `cmake/mbedtls.cmake` | Apache-2.0 / GPL-2.0+ | [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls) (4.1.2 LTS) |
+| Root certificates | `sdroot/system/tls/` | MPL 2.0       | Mozilla, from [certifi](https://github.com/certifi/python-certifi) |
 | FatFs R0.16 | `services/fsd/fatfs/`      | FatFs license | [elm-chan.org/fsw/ff](http://elm-chan.org/fsw/ff/) |
 
 ## Credits
