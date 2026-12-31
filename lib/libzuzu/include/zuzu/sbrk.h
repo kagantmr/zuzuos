@@ -6,6 +6,7 @@
 #ifndef SBRK_H
 #define SBRK_H
 
+#include <stddef.h>
 #include <zuzu/types.h>
 
 #ifdef __cplusplus
@@ -20,9 +21,14 @@ typedef struct arena {
 } Arena;
 
 /**
+ * @brief Size of the heap's reservation in bytes: 32 MiB, unless the program defines its own.
+ */
+extern const size_t zuzu_heap_reserve;
+
+/**
  * @brief Moves the program break by @p incr bytes.
  *
- * The first call reserves 32 MiB of anonymous memory, filled on demand; the
+ * The first call reserves zuzu_heap_reserve bytes of anonymous memory, filled on demand; the
  * break moves within that reservation only.
  *
  * @param[in] incr Bytes to grow by, or a negative number to shrink by.
