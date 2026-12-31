@@ -20,7 +20,7 @@ string(JOIN " " _ns_cflags ${_ns_cflags})
 find_program(ZUZUOS_GMAKE NAMES gmake make REQUIRED)
 file(GLOB _ns_patches CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch)
 set(_ns_archives nsfb css dom hubbub parserutils wapcaplet nsgif nsbmp nsutils nspsl
-  utf8proc png jpeg z)
+  svgtiny expat utf8proc png jpeg webpdecoder freetype z)
 list(TRANSFORM _ns_archives PREPEND ${_ns_lib}/lib)
 list(TRANSFORM _ns_archives APPEND .a)
 add_custom_command(
@@ -39,8 +39,8 @@ list(GET _ns_archives 0 _nsfb)
 list(SUBLIST _ns_archives 1 -1 _ns_rest)
 zuzu_add_program(netsurf
   LIBC newlib
-  LIBS zuzu::dev zuzu::net zuzu::tls zuzu::zgfx
-  SOURCES http.c iconv.c resolve.c surface.c
+  LIBS zuzu::net zuzu::rnd zuzu::tls zuzu::zgfx
+  SOURCES entropy.c http.c iconv.c path.c resolve.c surface.c
   LINK -Wl,--gc-sections -Wl,--start-group ${_ns_out}/libnetsurf.a
        -Wl,--whole-archive ${_nsfb} -Wl,--no-whole-archive ${_ns_rest} -lm -Wl,--end-group)
 add_dependencies(netsurf netsurf-libs)
@@ -48,6 +48,7 @@ target_compile_definitions(netsurf PRIVATE __zuzu__ _GNU_SOURCE)
 target_compile_options(netsurf PRIVATE -Wno-unused-parameter)
 target_include_directories(netsurf PRIVATE
   ${_ns_src}/netsurf ${_ns_src}/netsurf/include ${_ns_src}/netsurf/frontends
-  ${_ns_src}/libnsfb/src ${_ns_src}/libnsfb/include ${_ns_out}/prefix/include ${_compat})
+  ${_ns_src}/libnsfb/src ${_ns_src}/libnsfb/include ${_ns_out}/prefix/include
+  ${_ns_out}/prefix/include/freetype2 ${_compat})
 set_target_properties(netsurf PROPERTIES ZUZUOS_SD_COPY
   "system/netsurf=${_ns_out}/res;system/netsurf=${CMAKE_CURRENT_SOURCE_DIR}/res")

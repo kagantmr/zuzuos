@@ -29,6 +29,151 @@ index 1fcc3f9..9fa8c8f 100644
  	ret = fetch_data_register();
  	if (ret != NSERROR_OK) {
  		return ret;
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 3912821..4ccf64f 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -53,6 +53,10 @@ typedef struct fb_faceid_s {
+         char *fontfile; /* path to font */
+         int index; /* index of font */
+         int cidx; /* character map index for unicode */
++#ifdef __zuzu__
++        FT_Byte *data; /* the whole font file, once it is used */
++        size_t size; /* length of data */
++#endif
+ } fb_faceid_t;
+ 
+ 
+@@ -75,6 +79,41 @@ enum fb_face_e {
+ 
+ static fb_faceid_t *fb_faces[FB_FACE_COUNT];
+ 
++#ifdef __zuzu__
++/**
++ * Open a face from memory, reading its file the first time.
++ *
++ * FreeType reads fonts in small pieces from all over the file, which takes
++ * seconds from an SD card.
++ */
++static FT_Error
++fb_open_face(FT_Library library, fb_faceid_t *fb_face, FT_Face *face)
++{
++	if (fb_face->data == NULL) {
++		FILE *f = fopen(fb_face->fontfile, "rb");
++		long size;
++
++		if (f == NULL)
++			return FT_Err_Cannot_Open_Resource;
++		setvbuf(f, NULL, _IONBF, 0);
++		if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 0 &&
++		    fseek(f, 0, SEEK_SET) == 0 &&
++		    (fb_face->data = malloc(size)) != NULL) {
++			fb_face->size = fread(fb_face->data, 1, size, f);
++			if (fb_face->size != (size_t)size) {
++				free(fb_face->data);
++				fb_face->data = NULL;
++			}
++		}
++		fclose(f);
++		if (fb_face->data == NULL)
++			return FT_Err_Cannot_Open_Stream;
++	}
++	return FT_New_Memory_Face(library, fb_face->data, fb_face->size,
++				  fb_face->index, face);
++}
++#endif
++
+ /**
+  * map cache manager handle to face id
+  */
+@@ -88,7 +127,11 @@ ft_face_requester(FTC_FaceID face_id,
+         fb_faceid_t *fb_face = (fb_faceid_t *)face_id;
+         int cidx;
+ 
++#ifdef __zuzu__
++        error = fb_open_face(library, fb_face, face);
++#else
+         error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
++#endif
+         if (error) {
+                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
+         } else {
+@@ -148,7 +191,11 @@ bool fb_font_init(void)
+ {
+         FT_Error error;
+         FT_ULong max_cache_size;
++#ifdef __zuzu__
++        FT_UInt max_faces = FB_FACE_COUNT;
++#else
+         FT_UInt max_faces = 6;
++#endif
+ 	fb_faceid_t *fb_face;
+ 
+         /* freetype library initialise */
+@@ -330,6 +377,9 @@ bool fb_font_finalise(void)
+ 				fb_faces[j] = NULL;
+ 		}
+ 
++#ifdef __zuzu__
++		free(fb_faces[i]->data);
++#endif
+ 		free(fb_faces[i]->fontfile);
+ 		free(fb_faces[i]);
+ 
+@@ -470,8 +520,11 @@ fb_font_position(const plot_font_style_t *fstyle,
+                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+ 
+                 glyph = fb_getglyph(fstyle, ucs4);
+-                if (glyph == NULL)
++                if (glyph == NULL) {
++                        /* move on, or this would never end */
++                        nxtchr = utf8_next(string, length, nxtchr);
+                         continue;
++                }
+ 
+                 *actual_x += glyph->advance.x >> 16;
+                 if (*actual_x > x)
+@@ -528,8 +581,11 @@ fb_font_split(const plot_font_style_t *fstyle,
+                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+ 
+                 glyph = fb_getglyph(fstyle, ucs4);
+-                if (glyph == NULL)
++                if (glyph == NULL) {
++                        /* move on, or this would never end */
++                        nxtchr = utf8_next(string, length, nxtchr);
+                         continue;
++                }
+ 
+                 if (ucs4 == 0x20) {
+                         last_space_x = *actual_x;
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 52afdbf..538b828 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -251,6 +251,11 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
+ }
+ 
+ 
++#ifdef __zuzu__
++void PathPlot(nsfb_t *nsfb, const plot_style_t *style, const float *p,
++		unsigned int n, const float transform[6]);
++#endif
++
+ /**
+  * Plots a path.
+  *
+@@ -271,7 +276,11 @@ framebuffer_plot_path(const struct redraw_context *ctx,
+ 		unsigned int n,
+ 		const float transform[6])
+ {
++#ifdef __zuzu__
++	PathPlot(nsfb, pstyle, p, n, transform);
++#else
+ 	NSLOG(netsurf, INFO, "path unimplemented");
++#endif
+ 	return NSERROR_OK;
+ }
+ 
 diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
 index 934ba05..ebf498d 100644
 --- a/frontends/framebuffer/gui.c
