@@ -30,4 +30,19 @@ ResolveStatus ResolverLookup(const char *host, uint32_t *ip);
 /** @brief Reads DNS answers that have arrived and resends queries that went unanswered. */
 void ResolverPoll(void);
 
+struct nsfb_s;
+struct plot_style_s;
+
+/**
+ * @brief Draws a path; the framebuffer frontend's path plotter.
+ *
+ * @param[in] nsfb      Surface to draw on, within its clip rectangle.
+ * @param[in] style     Fill colour, stroke colour and stroke width.
+ * @param[in] p         Commands (enum path_command) and their coordinates.
+ * @param[in] n         Number of elements in @p p.
+ * @param[in] transform Matrix from path to surface coordinates: {a, b, c, d, e, f}.
+ */
+void PathPlot(struct nsfb_s *nsfb, const struct plot_style_s *style, const float *p, unsigned int n,
+              const float transform[6]);
+
 #endif
