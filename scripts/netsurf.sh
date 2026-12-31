@@ -105,6 +105,9 @@ PREFIX=$OUT/prefix
 NSSHARED=$PREFIX/share/netsurf-buildsystem
 TOOLS=$OUT/tools
 export PATH=$TOOLS/bin:$PATH
+for dir in /opt/homebrew/opt/bison/bin /usr/local/opt/bison/bin; do
+    [ -x "$dir/bison" ] && PATH=$dir:$PATH
+done
 export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
 export PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig
 
@@ -233,7 +236,7 @@ freetype() {
 }
 
 # Runs on the build machine: makes the JavaScript bindings from their WebIDL. Needs flex and
-# bison 3 (macOS ships 2.3; Homebrew's is found if it is on PATH first).
+# bison 3 (macOS ships 2.3; Homebrew's is used if it is installed).
 nsgenbind() {
     [ -x "$TOOLS/bin/nsgenbind" ] && return
     say NSTOOL nsgenbind
