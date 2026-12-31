@@ -20,6 +20,7 @@
 #include <dev/hid.h>
 #include <zgfx/win.h>
 #include <zuzu/sbrk.h>
+#include "zuzu_netsurf.h"
 #include <zuzu/zuzu.h>
 
 #define CONNECT_WAIT_MS 2000U
@@ -237,6 +238,7 @@ static int ZuzuInitialise(nsfb_t *nsfb)
         return -1;
     }
     s->open = true;
+    UseZuzuClipboard(&s->conn);
 
     nsfb->width = (int)s->win.width;
     nsfb->height = (int)s->win.height;

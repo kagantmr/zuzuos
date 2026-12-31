@@ -12,6 +12,7 @@
 #include <util/log.h>
 
 #define SPLASH_FRAME_MS 33
+#define ANIM_FRAME_MS 16
 #define DISPLAY_WAIT_MS 5000
 #define INPUT_BATCH 16
 
@@ -20,6 +21,8 @@ int32_t g_screen_h;
 
 static Loop g_loop;
 static LoopTimer g_splash_timer;
+static LoopTimer g_anim_timer;
+static bool g_anim_armed;
 static GfxConn g_gfx;
 static bool g_active;
 
@@ -94,9 +97,20 @@ static void SignalFrames(void)
     }
 }
 
+static void OnAnimFrame(void *ctx)
+{
+    (void)ctx;
+    g_anim_armed = false;
+    AnimTick();
+}
+
 static void Compose(void *ctx)
 {
     (void)ctx;
+    if (!g_anim_armed && AnimRunning()) {
+        g_anim_armed = true;
+        SetLoopTimer(&g_loop, &g_anim_timer, ANIM_FRAME_MS, OnAnimFrame, NULL);
+    }
     if (!ComposeDirty())
         return;
     ComposeFlush(g_active);

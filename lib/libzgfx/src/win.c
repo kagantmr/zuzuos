@@ -80,12 +80,14 @@ Err CreateWindow(const WinConn *conn, const WinSpec *spec, Handle event, uint32_
                           .x = spec->x,
                           .y = spec->y,
                           .width = spec->width,
-                          .height = spec->height};
+                          .height = spec->height,
+                          .flags = spec->alpha ? WM_WINDOW_ALPHA : 0};
     if (spec->title)
         strncpy(req.title, spec->title, WM_TEXT_MAX - 1);
     WmStartReply rep;
     CallSpec start = {.req = &req, .req_len = sizeof(req), .rep = &rep, .rep_size = sizeof(rep)};
-    size_t pixels = (size_t)spec->width * spec->height * sizeof(uint16_t);
+    size_t count = (size_t)spec->width * spec->height;
+    size_t pixels = count * (spec->alpha ? 3u : 2u);
     TRY(OpenConnection(&win->conn, &(ConnSpec){.service = WM_SERVICE,
                                                .shm_size = WM_PIXELS_OFFSET + pixels,
                                                .start = &start,
@@ -93,6 +95,7 @@ Err CreateWindow(const WinConn *conn, const WinSpec *spec, Handle event, uint32_
                                                .event_bits = bits}));
     win->shm = win->conn.shm.ptr;
     win->px = (uint16_t *)((uint8_t *)win->conn.shm.ptr + WM_PIXELS_OFFSET);
+    win->alpha = spec->alpha ? (uint8_t *)(win->px + count) : NULL;
     win->event = event;
     win->bits = bits;
     win->id = rep.id;
@@ -178,4 +181,66 @@ Err GetWmTheme(const WinConn *conn, Theme *theme)
 Err SetWmTheme(const WinConn *conn, const char *name)
 {
     return CallText(conn->port, WM_SET_THEME, name);
+}
+
+Err SetClipboard(const WinConn *conn, const char *text, size_t len)
+{
+    if (len == 0 || len > WM_CLIPBOARD_MAX)
+        return ERR_BADARG;
+    Shm shm;
+    TRY(CreateSharedMemory(&shm, len));
+    memcpy(shm.ptr, text, len);
+    WmClipboardRequest req = {.op = WM_SET_CLIPBOARD, .len = (uint32_t)len};
+    CallSpec call = {
+        .req = &req, .req_len = sizeof(req), .give = &shm.mem, .give_perms = PERM_MAP};
+    Err rc = CallServiceEx(conn->port, &call);
+    FreeSharedMemory(&shm);
+    return rc;
+}
+
+Err GetClipboard(const WinConn *conn, ClipboardText *out)
+{
+    *out = (ClipboardText){0};
+    ProtoRequest req = {.op = WM_GET_CLIPBOARD};
+    WmClipboardReply rep;
+    Handle mem = HANDLE_NONE;
+    CallSpec call = {.req = &req,
+                     .req_len = sizeof(req),
+                     .rep = &rep,
+                     .rep_size = sizeof(rep),
+                     .take = &mem};
+    TRY(CallServiceEx(conn->port, &call));
+    Err rc = MapSharedMemory(&out->shm, mem, PROT_READ);
+    if (rc != ZUZU_OK) {
+        SysCloseHandle(mem);
+        return rc;
+    }
+    if (rep.len > out->shm.size) {
+        FreeClipboard(out);
+        return ERR_MALFORMED;
+    }
+    out->text = out->shm.ptr;
+    out->len = rep.len;
+    return ZUZU_OK;
+}
+
+void FreeClipboard(ClipboardText *clip)
+{
+    FreeSharedMemory(&clip->shm);
+    *clip = (ClipboardText){0};
+}
+
+Err SetWmWallpaper(const WinConn *conn, uint32_t kind)
+{
+    WmWallpaperRequest req = {.op = WM_SET_WALLPAPER, .kind = kind};
+    return CallService(conn->port, &req, sizeof(req), NULL, 0);
+}
+
+Err SetWmWallpaperImage(const WinConn *conn, const Shm *px, uint32_t width, uint32_t height)
+{
+    WmWallpaperRequest req = {
+        .op = WM_SET_WALLPAPER, .kind = WM_WALLPAPER_IMAGE, .width = width, .height = height};
+    CallSpec call = {
+        .req = &req, .req_len = sizeof(req), .give = &px->mem, .give_perms = PERM_MAP};
+    return CallServiceEx(conn->port, &call);
 }

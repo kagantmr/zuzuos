@@ -2,8 +2,8 @@
  * @file
  * @brief GUI themes: the colours and metrics wm and LVGL programs draw with.
  *
- * Every theme has the same Windows 98 shape (raised bevels, gradient title bars, square
- * corners); themes differ in colour.
+ * A theme sets colours and a shape: "zuzu" is see-through with round corners, the others are
+ * Windows 98 style bevels.
  *
  * wm owns the current theme; programs read it with GetWmTheme() and are told about a change by
  * WM_EVT_THEME. Colours are 0xRRGGBB.

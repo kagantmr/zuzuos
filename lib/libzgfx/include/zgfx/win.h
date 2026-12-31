@@ -16,6 +16,7 @@ extern "C" {
 
 #include <msg/client.h>
 #include <proto/wm.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <zuzu/types.h>
 
@@ -34,6 +35,7 @@ typedef struct {
     int32_t x;         /**< Desktop and panel layers: left edge on screen. */
     int32_t y;         /**< Desktop and panel layers: top edge on screen. */
     const char *title; /**< Window title. */
+    bool alpha;        /**< Give the window an alpha plane. */
 } WinSpec;
 
 /** @brief An open window. A zeroed Win is closed. */
@@ -46,6 +48,7 @@ typedef struct {
     uint32_t width;  /**< Width in pixels. */
     uint32_t height; /**< Height in pixels. */
     uint16_t *px;    /**< width * height RGB565 pixels. */
+    uint8_t *alpha;  /**< width * height opacities, or NULL without an alpha plane. */
 } Win;
 
 /**
@@ -191,6 +194,60 @@ Err GetWmTheme(const WinConn *conn, Theme *theme);
  * @return ZUZU_OK, or ERR_NOENT if there is no such theme.
  */
 Err SetWmTheme(const WinConn *conn, const char *name);
+
+/**
+ * @brief Shows one of the wallpapers wm draws itself.
+ *
+ * @param[in] conn Connection from ConnectWm().
+ * @param[in] kind A WM_WALLPAPER_* value other than WM_WALLPAPER_IMAGE.
+ * @return ZUZU_OK or an error.
+ */
+Err SetWmWallpaper(const WinConn *conn, uint32_t kind);
+
+/**
+ * @brief Shows a picture as the wallpaper, centred.
+ *
+ * @param[in] conn   Connection from ConnectWm().
+ * @param[in] px     Memory with width * height RGB565 pixels; wm keeps its own handle to it.
+ * @param[in] width  Width in pixels, at most the screen's.
+ * @param[in] height Height in pixels, at most the screen's.
+ * @return ZUZU_OK or an error.
+ */
+Err SetWmWallpaperImage(const WinConn *conn, const Shm *px, uint32_t width, uint32_t height);
+
+/**
+ * @brief Puts text on the clipboard, replacing what was there.
+ *
+ * @param[in] conn Connection from ConnectWm().
+ * @param[in] text The text, UTF-8.
+ * @param[in] len  Its length in bytes, 1 to WM_CLIPBOARD_MAX.
+ * @return ZUZU_OK, ERR_BADARG if it is empty or too long, or another error code.
+ */
+Err SetClipboard(const WinConn *conn, const char *text, size_t len);
+
+/** @brief The clipboard's text, as GetClipboard() returns it. */
+typedef struct {
+    Shm shm;          /**< Memory the text is in. */
+    const char *text; /**< The text; not NUL-terminated. */
+    size_t len;       /**< Its length in bytes. */
+} ClipboardText;
+
+/**
+ * @brief Reads the clipboard.
+ *
+ * @param[in]  conn Connection from ConnectWm().
+ * @param[out] out  Receives the text; free it with FreeClipboard().
+ * @return ZUZU_OK, ERR_NOENT if the clipboard is empty, or another error code; @p out is empty on
+ *         failure.
+ */
+Err GetClipboard(const WinConn *conn, ClipboardText *out);
+
+/**
+ * @brief Frees the text from GetClipboard(). Safe on an empty one.
+ *
+ * @param[in,out] clip The text; empty afterwards.
+ */
+void FreeClipboard(ClipboardText *clip);
 
 #ifdef __cplusplus
 }
