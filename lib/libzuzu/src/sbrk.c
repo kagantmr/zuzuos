@@ -6,8 +6,8 @@
 #include <zuzu/sbrk.h>
 #include <zuzu/zuzu.h>
 
-/** @brief Size of the heap reservation; demand-paged, so it costs no RAM until touched. */
-#define HEAP_RESERVE (32 * 1024 * 1024)
+/* Demand-paged, so it costs no RAM until touched. */
+__attribute__((weak)) const size_t zuzu_heap_reserve = 32 * 1024 * 1024;
 
 /** @brief This process's heap. */
 static Arena heap;
@@ -15,12 +15,12 @@ static Arena heap;
 void *sbrk(intptr_t incr)
 {
     if (!heap.base) {
-        VirtAddr p = (VirtAddr)MapAnonMem(HEAP_RESERVE, 0, PROT_READ | PROT_WRITE);
+        VirtAddr p = (VirtAddr)MapAnonMem(zuzu_heap_reserve, 0, PROT_READ | PROT_WRITE);
         if (IsErrPtr((void *)p))
             return (void *)-1;
         heap.base = p;
         heap.brk = p;
-        heap.mapped = p + HEAP_RESERVE;
+        heap.mapped = p + zuzu_heap_reserve;
     }
 
     VirtAddr old = heap.brk;
