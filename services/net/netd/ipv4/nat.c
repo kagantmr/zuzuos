@@ -12,7 +12,7 @@
 #define NAT_LAN_HEADS 256
 #define NAT_EXT_HEADS 256
 #define NAT_SESS_HEADS 512
-#define NAT_TIMEOUT_MS 120000u
+#define NAT_TIMEOUT_MS 240000u
 #define NAT_SWEEP_MS 5000u
 
 static NatMapping g_maps[NAT_MAPPINGS];
