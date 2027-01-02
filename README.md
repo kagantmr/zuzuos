@@ -117,3 +117,4 @@ cmake --build build/hello
 ## Credits
 
 - zuzuFONT designed by Esther
+- zuzu logo designed by Zoz

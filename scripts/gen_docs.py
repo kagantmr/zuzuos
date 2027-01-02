@@ -71,6 +71,9 @@ GROUPS = [
 STRUCTURED_TAGS = {"parameterlist", "simplesect", "xrefsect"}
 ADMONITIONS = {"note", "warning", "attention", "remark", "pre", "post"}
 
+# Doxygen links any word that is also a type name, such as "Request" at the start of a sentence.
+PLAIN_WORD = re.compile(r"[A-Z][a-z]+")
+
 LINKS: dict[str, tuple[Path, str]] = {}
 CUR: Path = Path()
 
@@ -108,7 +111,8 @@ def flatten(node: ET.Element | None) -> str:
         elif tag in ("bold", "strong"):
             out.append(f"**{''.join(el.itertext())}**")
         elif tag == "ref":
-            out.append(link("".join(el.itertext())))
+            text = "".join(el.itertext())
+            out.append(text if PLAIN_WORD.fullmatch(text) else link(text))
         elif tag == "programlisting":
             lines = [_codeline(c) for c in el.findall("codeline")]
             out.append("\n```c\n" + "\n".join(lines) + "\n```\n\n")
